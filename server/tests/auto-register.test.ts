@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { KEY_STR_SEEDS } from "../src/crypto/cipher.ts";
 import { PacketReader, PacketWriter } from "../src/crypto/packet-io.ts";
 import { GameDatabase } from "../src/db/database.ts";
+import { StageId } from "../src/models/types.ts";
 import { handleAuthPacket } from "../src/handlers/auth-handler.ts";
 import { BnbTwV22Server } from "../src/server.ts";
 import { newC2SPacket, SimulatedBnbClient } from "../src/net/client-simulator.ts";
@@ -23,10 +24,12 @@ function readerFor(opcode: number, id: string): PacketReader {
   return new PacketReader(packet.toPayloadBytes(), 0);
 }
 
-function fixture(db: GameDatabase, autoRegister: boolean) {
+function fixture(db: GameDatabase, autoRegister: boolean, role: "login" | "channel" = "login") {
   const sent: PacketWriter[] = [];
   let disconnected = false;
   const session = {
+    role,
+    stageId: StageId.Login,
     accounts: [],
     sendPacket: (packet: PacketWriter) => sent.push(packet),
     disconnect: () => { disconnected = true; },
@@ -46,7 +49,7 @@ describe("auto-registration configuration", () => {
     try {
       for (const opcode of opcodes) {
         const id = `disabled-${opcode}`;
-        const f = fixture(db, false);
+        const f = fixture(db, false, opcode === 6 ? "channel" : "login");
         expect(handleAuthPacket(f.session, opcode, readerFor(opcode, id), f.world)).toBe(true);
         expect(db.getAccountByLoginId(id)).toBeNull();
         expect(f.session.accounts).toHaveLength(0);
@@ -64,7 +67,7 @@ describe("auto-registration configuration", () => {
     try {
       for (const enabled of [true, false]) {
         for (const opcode of opcodes) {
-          const f = fixture(db, enabled);
+          const f = fixture(db, enabled, opcode === 6 ? "channel" : "login");
           const id = `forward-${opcode}`;
           expect(handleAuthPacket(f.session, opcode, readerFor(opcode, id), f.world)).toBe(true);
           expect(auth).toHaveBeenCalledTimes(1);

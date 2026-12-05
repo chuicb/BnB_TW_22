@@ -171,7 +171,7 @@ CLIENT_AUDIT = {
     2: {
         'name': '主登入／同機多帳號認證',
         'wire': 'u8 數量；每組依條件為 keyStr 帳密，或 u32 長度加 raw；帳密分支另可能附 str、u8；最後 raw(16)、u32。',
-        'server': '目前僅按每組 keyStr 帳密解析，再讀取末尾 raw(16)、u32；條件分支尚未覆蓋。',
+        'server': '目前僅按每組 keyStr 帳密解析，再讀取末尾 raw(16)、u32；條件分支尚未覆蓋。只在登入角色連線處理，頻道與商城連線忽略（客戶端建包限登入路由）。',
         'evidence': [('005D8BD8', ['possible_ctor_or_dtor_2(v17, 2, 2u)', 'if ( sub_5CDBD9(2) )', 'if ( sub_5CDBD9(4) )', 'sub_695710(v17, v19, 16)'])],
     },
     3: {
@@ -230,7 +230,7 @@ CLIENT_AUDIT = {
     33: {
         'name': 'CEKeyDlg 動態密碼登入提交',
         'wire': 'u8 數量、u8 隨機值，每項 keyStr、keyStr、str、u8。',
-        'server': '讀數量、隨機值及每組 keyStr 帳密；未消耗各組後面的 str、u8，雙帳號解析可能錯位。',
+        'server': '讀數量、隨機值及每組 keyStr 帳密；未消耗各組後面的 str、u8，雙帳號解析可能錯位。只在登入角色連線處理（CLoginStageChina 分派 eKey 挑戰時建構），頻道與商城連線忽略。',
         'evidence': [('00561394', ['possible_ctor_or_dtor_1(v16, 33, 2u)', 'sub_695630(v16, n2)', 'sub_695630(v16, *(int *)v22)', 'sub_6956E0(v16, (int)v15, 287454020)', 'sub_6956E0(v16, (int)v12, 1144201745)', 'sub_6956C0(v16, (int)v13)', 'sub_695630(v16, n0xB_0[n277])'])],
     },
     40: {
@@ -267,7 +267,7 @@ CLIENT_AUDIT.update({
     6: {
         'name': '連線帳號／頻道交接',
         'wire': '5D8879：u8 count、每項 str/u32；5D893D：u8 count、每項 str/u32/u32，後接 u8/u32/u32；5D8A3F：u8 count、每項 str/u32，後接 u8。5D893D 第一、第二 u32 分別取自 5D92A8/5D92F2，與 566E08 讀取 S→C 4 後以 5D92B6/5D9300 寫入的兩個欄位對應。',
-        'server': '伺服器 S→C 4 在該兩欄分別寫 uid 與 session key；C→S 6 卻把第一欄當 token，忽略第二欄。token 驗證失敗仍查詢帳號（啟用 autoRegister 時可自動建立）並進入頻道；精確比對拒絕零，但無到期、消耗或速率限制，不能視為安全認證；選定頻道可能不生效。',
+        'server': '伺服器 S→C 4 的兩欄為 uid、session key；符合 5D893D 結構的交接現在以 nickname、uid 及第二欄 key 作頻道選擇提示，2P 要求目標一致。預設相容模式完整格式提示比對失敗仍查詢帳號（啟用 autoRegister 時可自動建立）並可能進入預設頻道；短形式僅在符合已觀察結構且所有帳號提示指向不同 UID 與相同目標時使用舊式 token 提示；客戶端短形式該欄取自 UID 位置，是否為 token 未獲證實，且短形式與截斷的完整形式可能無法區分。數量仍限制為 1–2，缺少要處理的帳號字串或 u32 的初次交接在自動建帳前斷線；初次交接帳號解析與建帳共用資料庫交易，無法載入、停權或 UID 重複則拒絕並回滾此次建帳及道具，但交易不涵蓋後續大廳與網路操作。同連線重入僅在頻道選頻階段、無房間且帳號索引和順序不變、帳號未停權時處理；strict PE 錯誤在自動建帳前拒絕，但短形式無 PE 欄位仍可通過。預設模式初次交接現在另加角色與階段閘門：僅頻道連線且 stage=Login 才解析，證據為所有客户端發送點（0x004C55BA 內聯、sub_5D893D 經 0x0056C0C8、sub_5D8A3F 經 0x004B3BF9/0x004B7B3E；sub_5D8879 無文字呼叫點）都在關閉舊 socket、以頻道表重設路由並重連成功（sub_5AC031 -> sub_5D847C -> sub_5D82E1）之後才在非空 socket 檢查下建包。預設模式比對不強制且無到期或消耗。實驗性嚴格模式只接受完整格式、檢查同批 1P/2P 的 nickname/UID/key 與目標及停權，120 秒內一次性整批消耗；短格式及同連線重入不支援。無速率限制、其他入口未保護，也未驗證實機相容，不可公開部署。',
         'evidence': [('005D8879', ['possible_ctor_or_dtor_2(v6, 6, 2u)', 'sub_695630(v6, v2)', 'sub_6956C0(v6, (int)v7)', 'sub_695670(v6, v5)']),
                      ('005D893D', ['possible_ctor_or_dtor_2(v9, 6, 2u)', 'sub_6956C0(v9, (int)v10)', 'sub_695670(v9, v7)', 'sub_695670(v9, v8)', 'sub_695630(v9, *(unsigned __int8 *)(this + 8))', 'sub_695670(v9, a2)', 'sub_695670(v9, a3)']),
                      ('005D8A3F', ['possible_ctor_or_dtor_2(v7, 6, 2u)', 'sub_6956C0(v7, (int)v8)', 'sub_695670(v7, v6)', 'sub_695630(v7, a2)']),
@@ -302,7 +302,7 @@ CLIENT_AUDIT.update({
     10: {
         'name': '登入階段伺服器／頻道選擇',
         'wire': '563721、5B2878 各寫入 str；567400 發送空負載。',
-        'server': '將負載作為整數頻道索引解析，空負載選用預設頻道；含字串的呼叫點與此解析不一致。選頻不再替換已發出的 key；僅所有記錄均屬該登入連線時更新目標，其他情況仍回成功但不更新。C→S 6 欄位錯誤可使目標不生效，頻道重入尚待修復。',
+        'server': '將負載作為整數頻道索引解析，空負載選用預設頻道；含字串的呼叫點與此解析不一致。選頻不再替換已發出的 key；僅所有記錄均屬該登入連線時更新目標，其他情況仍回成功但不更新。C→S 6 完整格式匹配時可選對頻道，但失敗仍可能放行至預設頻道；頻道重入尚待修復。',
         'evidence': [('00563721', ['possible_ctor_or_dtor_2(v88, 10)', 'sub_6956C0(v88, (int)v74)']),
                      ('00567400', ['possible_ctor_or_dtor_2(v48, 10)', 'sub_57B757(v48)']),
                      ('005B2878', ['possible_ctor_or_dtor_2(v8, 10)', 'sub_6956C0(v8, (int)v9)'])],
@@ -310,7 +310,7 @@ CLIENT_AUDIT.update({
     11: {
         'name': 'Beanfun Web 憑證登入',
         'wire': 'keyStr(seed 0x11223344)、keyStr(seed 0xAABBCCDD)、raw(16)、u32；第一個字串的構造包含 GI=。',
-        'server': '將兩個字串作本地帳號／密碼使用並可自動建帳；沒有對外 Beanfun token 驗證。',
+        'server': '將兩個字串作本地帳號／密碼使用並可自動建帳；沒有對外 Beanfun token 驗證。只在登入角色連線處理，頻道與商城連線忽略。',
         'evidence': [('005D85A0', ['"GI="', 'possible_ctor_or_dtor_2(v8, 11, 2u)', 'sub_6956E0(v8, (int)v11, 287454020)', 'sub_6956E0(v8, (int)v12, -1430532899)', 'sub_695710(v8, v9, 16)', 'sub_695670(v8, a4)'])],
     },
     12: {
@@ -348,7 +348,7 @@ CLIENT_AUDIT.update({
     31: {
         'name': '同機多帳號憑證提交',
         'wire': 'u8 count，每項 keyStr(seed 0x11223344)、keyStr(seed 0x44332211)。',
-        'server': '讀取 1–2 組帳密，驗證成功後補入 session.accounts；實際帳號與階段限制須另驗證。',
+        'server': '讀取 1–2 組帳密，驗證成功後補入 session.accounts；停權帳號拒絕。刻意不設角色閘門：建包器 0x005D8494 有 login 路由守衛但反編譯無呼叫點，既有 E2E 建模為大廳 2P 追加，真實發送情境未定。',
         'evidence': [('005D8494', ['possible_ctor_or_dtor_2(v5, 31, 2u)', 'sub_695630(v5, i_1)', 'sub_6956E0(v5, (int)v7, 287454020)', 'sub_6956E0(v5, (int)v6, 1144201745)'])],
     },
     34: {
@@ -379,7 +379,7 @@ CLIENT_AUDIT.update({
     38: {
         'name': '商城連線身分資料',
         'wire': 'u8 mode、u8 count、每組 str/u32、u8、u32；可由 sub_5AA68F 傳送，另有 C→S 318 分支。',
-        'server': '解析 mode、count 及 str/u32；不驗證該 u32，也未處理尾端 u8/u32。',
+        'server': '解析 mode、count 及 str/u32；不驗證該 u32，也未處理尾端 u8/u32。該字串與 u32 一律不作為身分證據：連線若無已附加帳號則拒絕入場，不依字串綁定帳號；商城入場只接受既有頻道交接帳號，獨立商城埠因此無可用驗證流程，遊戲內 C→S 316/318 直通隧道為支援路徑。商城／自由市場階段生命週期封包（C→S 269/316/317/319/321/324/325/328）同樣要求已附加帳號，未附加帳號的連線不能開啟隧道或偽造 Shop／UserMarket 階段。',
         'evidence': [('00529D8E', ['possible_ctor_or_dtor_2(v7, 38)', 'sub_695630(v7, *(this + 8))', 'sub_695630(v7, v2)', 'sub_6956C0(v7, (int)v9)', 'sub_695670(v7, v5)', 'sub_695630(v7, *(this + 28))', 'sub_695670(v7, *(_DWORD *)(dword_92AAF4 + 8))', 'sub_5AA68F((_DWORD *)dword_929D6C, (int)v7)'])],
     },
     72: {

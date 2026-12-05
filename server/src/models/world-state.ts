@@ -97,6 +97,8 @@ export class PlayerSession {
   public lastGamePongAtMs = 0;
   public packetsIn = 0;
   public packetsOut = 0;
+  /** Set synchronously before requesting socket shutdown. */
+  public disconnectRequested = false;
 
   private sendRawFn: (bytes: Uint8Array) => void;
   private closeFn: () => void;
@@ -149,6 +151,8 @@ export class PlayerSession {
   }
 
   public disconnect(): void {
+    if (this.disconnectRequested) return;
+    this.disconnectRequested = true;
     this.closeFn();
   }
 }
@@ -161,6 +165,9 @@ export interface SessionTokenRecord {
   issuedAtMs: number;
   /** Session that received S2C 4; not proof of channel authentication. */
   issuingSessionId: number | null;
+  /** Issuance batch and ordered local accounts from one S2C 4 response. */
+  batchId: number | null;
+  batchUids: readonly number[] | null;
 }
 
 export class WorldState {
@@ -182,6 +189,7 @@ export class WorldState {
   public readonly recentMegaphones: Array<{ ts: number; sender: string; message: string; megType: number }> = [];
 
   private nextSessionId = 1;
+  private nextHandoffBatchId = 1;
   private nextRoomUid = 10001;
   private nextMatchId = 1;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -255,7 +263,10 @@ export class WorldState {
     return this.nextSessionId++;
   }
 
-  public issueSessionToken(account: AccountModel, targetChannelId = 1, issuingSessionId: number | null = null): number {
+  public issueSessionToken(
+    account: AccountModel, targetChannelId = 1, issuingSessionId: number | null = null,
+    batch: { id: number; uids: readonly number[] } | null = null,
+  ): number {
     // Protocol permits only a 32-bit field. A cryptographic generator avoids
     // Math.random's predictability, but this size, absent rate limits, expiry,
     // and one-time consumption are still insufficient for secure credentials.
@@ -269,8 +280,16 @@ export class WorldState {
       targetChannelId,
       issuedAtMs: Date.now(),
       issuingSessionId,
+      batchId: batch?.id ?? null,
+      batchUids: batch ? [...batch.uids] : null,
     });
     return token;
+  }
+
+  /** Issue one batch for the ordered local accounts in a single S2C 4. */
+  public issueSessionTokenBatch(accounts: AccountModel[], issuingSessionId: number): number[] {
+    const batch = { id: this.nextHandoffBatchId++, uids: accounts.map((account) => account.uid) };
+    return accounts.map((account) => this.issueSessionToken(account, 1, issuingSessionId, batch));
   }
 
   /** Exact comparison only; this does not expire or consume the record. */

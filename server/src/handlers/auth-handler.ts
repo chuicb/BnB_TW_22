@@ -30,6 +30,8 @@ import {
   writeRoomListEntryPacket,
 } from "../models/types.ts";
 import type { PlayerSession, WorldState } from "../models/world-state.ts";
+import { inspectFullChannelHandoff, inspectShortChannelHandoff } from "../protocol/channel-handoff.ts";
+import { consumeStrictChannelHandoff } from "../protocol/strict-channel-handoff.ts";
 import { sendQuestLogPacketS2C248 } from "./shop-social-handler.ts";
 
 export function sendChannelListAndCounts(session: PlayerSession, world: WorldState): void {
@@ -54,8 +56,9 @@ export function sendLoginSuccessS2C4(session: PlayerSession, world: WorldState):
   w.writeU8(0); // result_code = 0 (Success)
   w.writeU16(1); // auth_mask != 0 (required by 0x566E08)
   w.writeU8(session.accounts.length);
-  for (const acct of session.accounts) {
-    const skey = world.issueSessionToken(acct, 1, session.sessionId);
+  const keys = world.issueSessionTokenBatch(session.accounts, session.sessionId);
+  for (const [index, acct] of session.accounts.entries()) {
+    const skey = keys[index]!;
     w.writeU32(acct.wins);
     w.writeU32(acct.draws);
     w.writeU32(acct.losses);
@@ -90,7 +93,63 @@ export function sendLoginSuccessS2C4(session: PlayerSession, world: WorldState):
   }
 }
 
+/**
+ * Bind `uid` to `session` for an authenticated attach. If a different live
+ * session already holds the index, the newer binding wins and that session
+ * is disconnected: the reviewed client closes its gateway socket
+ * (`sub_5AA9A8` -> `sub_5D8157`) before the channel handoff, so only one
+ * live owner is expected — kicking instead of rejecting also tolerates the
+ * FIN/handoff race between that close and a fast C->S 6. `removeSession`
+ * deletes index entries conditionally, so the kicked session's close cleanup
+ * can never unbind the newer owner.
+ */
+function bindAccountSession(world: WorldState, uid: number, session: PlayerSession): void {
+  const existing = world.sessionsByUid.get(uid);
+  if (existing && existing.sessionId !== session.sessionId) existing.disconnect();
+  world.sessionsByUid.set(uid, session);
+}
+
+/**
+ * Replace the session's account list with `next`, releasing any UID held in
+ * `previous` but absent from `next` (only while this session still owns its
+ * index) before rebinding. Without the release, a same-connection re-login
+ * would leave the index pointing at a session whose `removeSession` no longer
+ * walks those accounts — a permanent stale entry until that UID logs in
+ * elsewhere.
+ */
+function rebindAccountSessions(
+  world: WorldState,
+  session: PlayerSession,
+  previous: AccountModel[],
+  next: AccountModel[],
+): void {
+  const nextUids = new Set(next.map((acct) => acct.uid));
+  for (const acct of previous) {
+    if (nextUids.has(acct.uid)) continue;
+    if (world.sessionsByUid.get(acct.uid) === session) {
+      world.sessionsByUid.delete(acct.uid);
+    }
+    // A same-connection re-login swaps the account list without ever
+    // disconnecting, so removeSession never walks the released UID: drop its
+    // UDP endpoints here or the old addr:port entry keeps authenticating as
+    // that uid (`uidByAddrKey`) until server stop. Mirrors removeSession —
+    // another live session holding the UID (e.g. shop) keeps its endpoints.
+    const stillConnected = [...world.sessions.values()].some((other) =>
+      other.accounts.some((a) => a.uid === acct.uid),
+    );
+    if (!stillConnected) {
+      world.loginUdp?.removePeer(acct.uid);
+      world.channelUdp?.removePeer(acct.uid);
+    }
+  }
+  for (const acct of next) bindAccountSession(world, acct.uid, session);
+}
+
 export function enterChannelLobby(session: PlayerSession, world: WorldState, channelId: number): void {
+  // Central choke point: only an established session (accounts attached via
+  // C->S 6) may enter the lobby — unbound sockets must not receive the entry
+  // welcome, S->C 263 shop flag or the S->C 66 online-user list.
+  if (!session.primaryAccount) return;
   const targetCh = world.config.channels.find((c) => c.id === channelId) ? channelId : 1;
   session.channelId = targetCh;
   session.roomNo = 0;
@@ -338,6 +397,16 @@ export function handleAuthPacket(
 
     // C->S 2: Classic 1P/2P Password Login (`0x005D8BD8`)
     case 2: {
+      // Login-connection only. The client builds this packet exclusively from
+      // login-stage code (`CLoginStageChina` region, `sub_5645E8` /
+      // `sub_568075` login dialogs) through the shared facade send
+      // (`sub_5D842A` on `dword_92E2E8`), and the builder itself requires
+      // facade route state `+20 == -1` — the login route `sub_5D828F(1, -1,
+      // ...)` resolves to structurally, while channel routes resolve to a
+      // table index. Without this gate, any password holder on a channel or
+      // shop socket could replace a live session's accounts, reset it to
+      // SelectServer, and overwrite `sessionsByUid`.
+      if (session.role !== "login") return true;
       const acctCnt = Math.max(1, Math.min(2, r.readU8()));
       const starterAvatars = [...world.assets.validAvatarAssets].slice(0, 3);
       const authed: AccountModel[] = [];
@@ -363,16 +432,19 @@ export function handleAuthPacket(
       if (r.remaining >= 16) r.readRaw(16);
       if (r.remaining >= 4) r.readU32();
 
+      const previousAccounts = session.accounts;
       session.accounts = authed;
-      for (const acct of authed) {
-        world.sessionsByUid.set(acct.uid, session);
-      }
+      rebindAccountSessions(world, session, previousAccounts, authed);
       sendLoginSuccessS2C4(session, world);
       return true;
     }
 
     // C->S 11: Taiwan Beanfun Web OTP Login (`GI=...`, `0x005D85A0`)
     case 11: {
+      // Login-connection only: built by the Beanfun launch/login flow
+      // (`sub_5AA522` callers) with the same `facade+20 == -1` login-route
+      // guard as C->S 2; see the C->S 2 case for details.
+      if (session.role !== "login") return true;
       const rawServiceId = r.readKeyStr(KEY_STR_SEEDS.LOGIN_ID);
       const otpToken = r.readKeyStr(KEY_STR_SEEDS.BEANFUN_EXT);
       if (r.remaining >= 16) r.readRaw(16);
@@ -392,23 +464,43 @@ export function handleAuthPacket(
         session.sendPacket(fail);
         return true;
       }
+      const previousAccounts = session.accounts;
       session.accounts = [auth.account];
-      world.sessionsByUid.set(auth.account.uid, session);
+      rebindAccountSessions(world, session, previousAccounts, session.accounts);
       sendLoginSuccessS2C4(session, world);
       return true;
     }
 
-    // C->S 31: Add 2P sub-account login in lobby/room (`0x005D8494`)
+    // C->S 31: Add 2P sub-account login (`0x005D8494`, "同機多帳號憑證提交")
+    // NOTE: unlike C->S 2/11/33 this one has NO socket-role gate. The client
+    // builder carries the same `facade+20 == -1` login-route guard, but no
+    // call site for `sub_5D8494` exists in the reviewed decompile and our E2E
+    // models a lobby (channel-socket) 2P add — the real send context is
+    // unresolved, so gating could break an unknown-but-legit flow. It stays
+    // password-gated (authenticateOrAutoCreate, incl. active-ban check) and
+    // append-only (`accounts.length < 2`); see
+    // `tests/cross-role-auth-observations.test.ts`.
     case 31: {
       const cnt = Math.max(1, Math.min(2, r.readU8()));
       for (let i = 0; i < cnt; i++) {
         const id = r.readKeyStr(KEY_STR_SEEDS.LOGIN_ID);
         const pw = r.readKeyStr(KEY_STR_SEEDS.LOGIN_PW);
         const auth = world.db.authenticateOrAutoCreate(id, pw, world.config.autoRegister);
-        if (auth.status === 0 && auth.account && session.accounts.length < 2) {
+        // Skip UIDs already attached (same credential twice in one packet, or
+        // re-submitting the C->S 6 account): a duplicate would seat the same
+        // uid into two room slots via joinRoomAndNotify's neededSlots loop.
+        const alreadyAttached =
+          auth.account !== undefined &&
+          session.accounts.some((acct) => acct.uid === auth.account!.uid);
+        if (
+          auth.status === 0 &&
+          auth.account &&
+          session.accounts.length < 2 &&
+          !alreadyAttached
+        ) {
           const lp = session.accounts.length;
           session.accounts.push(auth.account);
-          world.sessionsByUid.set(auth.account.uid, session);
+          bindAccountSession(world, auth.account.uid, session);
 
           // Hydrate 2P local slot (`lp = 1`) via S->C 16 + S->C 232 + S->C 235
           const equipped = world.db.getEquippedItems(auth.account.uid);
@@ -446,6 +538,11 @@ export function handleAuthPacket(
     // C->S 33: In-Client Secondary Login / Registration Dialog (`0x00495...`)
     // `[u8 cnt, u8 randByte, cnt × [keyStr(id, 0x11223344), keyStr(pw, 0x44332211), ...]]`
     case 33: {
+      // Login-connection only: the packet is constructed inside
+      // `CEKeyClientHandler` (`0x00561394`) while `CLoginStageChina`
+      // dispatches an eKey challenge — channel-stage code never builds it;
+      // see the C->S 2 case for the shared rationale.
+      if (session.role !== "login") return true;
       const cnt = Math.max(1, Math.min(2, r.readU8()));
       /* randByte */ if (r.remaining >= 1) r.readU8();
       const authed: AccountModel[] = [];
@@ -458,10 +555,9 @@ export function handleAuthPacket(
         }
       }
       if (authed.length > 0) {
+        const previousAccounts = session.accounts;
         session.accounts = authed;
-        for (const acct of authed) {
-          world.sessionsByUid.set(acct.uid, session);
-        }
+        rebindAccountSessions(world, session, previousAccounts, authed);
         sendLoginSuccessS2C4(session, world);
       } else {
         const fail = new PacketWriter(4);
@@ -562,57 +658,116 @@ export function handleAuthPacket(
 
     // C->S 6: ChannelServer Entry Handshake + PE Section CRC Verification (`0x005D893D` / `0x005D8879`)
     case 6: {
-      const cnt = Math.max(1, Math.min(2, r.readU8()));
+      if (world.config.strictChannelHandoff) {
+        // This experimental mode protects this packet only. Same-connection
+        // re-entry is deliberately unsupported rather than replaying a key.
+        if (session.accounts.length > 0) return true;
+        if (session.role !== "channel" || session.stageId !== StageId.Login || session.roomNo !== 0 || r.remaining < 1) {
+          session.disconnect();
+          return true;
+        }
+        const count = r.readU8();
+        const full = inspectFullChannelHandoff(r, count);
+        if (!full || (world.config.strictPeCrc &&
+          (full.crcCombined !== TW_CONSTANTS.PE_CRC_SECTIONS_DISK || full.crcText !== TW_CONSTANTS.PE_CRC_TEXT_DISK))) {
+          session.disconnect();
+          return true;
+        }
+        const accepted = consumeStrictChannelHandoff(world, full);
+        if (!accepted) {
+          session.disconnect();
+          return true;
+        }
+        session.accounts = accepted.accounts;
+        for (const account of accepted.accounts) bindAccountSession(world, account.uid, session);
+        enterChannelLobby(session, world, accepted.channelId);
+        return true;
+      }
+
+      const reentry = session.accounts.length > 0;
+      // Re-entry on the same channel connection is only expected after
+      // returning to server selection. Ignore it elsewhere, especially while
+      // in a room, so it cannot overwrite accounts or bypass room cleanup.
+      if (reentry && (session.role !== "channel" || session.stageId !== StageId.SelectServer || session.roomNo !== 0 ||
+        session.accounts.some((account) => world.sessionsByUid.get(account.uid) !== session))) {
+        return true;
+      }
+      // The initial handoff is only ever sent on a fresh channel connection.
+      // Every client send point runs after the old socket is closed
+      // (sub_5AA9A8/sub_5D8157), the route is re-resolved from the channel
+      // table (sub_5D828F -> sub_5D409A on dword_92E6EC) and a fresh connect
+      // to the channel address succeeds (sub_5AC031 -> sub_5D847C ->
+      // sub_5D82E1) — the builders themselves only fire behind a non-null
+      // socket check: inline build at 0x004C55BA, sub_5D893D via 0x0056C0C8,
+      // sub_5D8A3F via 0x004B3BF9/0x004B7B3E; sub_5D8879 has no call sites.
+      // A real client therefore never sends C->S 6 on the login or shop
+      // connection, nor from a non-login channel stage (first entry is
+      // immediate; re-entry carries accounts and is the branch above).
+      if (!reentry && (session.role !== "channel" || session.stageId !== StageId.Login)) return true;
+      const requestedCount = r.readU8();
+      const cnt = Math.max(1, Math.min(2, requestedCount));
       const authedAccounts: AccountModel[] = [];
       let targetChId = 1;
 
-      // Heuristically distinguish the selected 0x005D893D two-u32 form from
-      // shorter forms by remaining length; malformed input can be ambiguous.
-      // In the reviewed client path the first u32 comes from the S2C 4 uid
-      // position and the second from the later session-key position. This
-      // legacy handler instead checks the first and ignores the second; the
-      // check below is non-enforcing. Do not treat this as authentication.
-      const startPos = r.position;
-      let is5D893DFormat = true;
-      for (let i = 0; i < cnt; i++) {
-        if (r.remaining < 2) {
-          is5D893DFormat = false;
-          break;
+      // Only a structurally exact 0x005D893D form is considered for this
+      // routing hint. Match nickname, uid and key to the same account and
+      // require all local players to agree on the target channel. This does
+      // NOT authenticate the handoff: the legacy account fallback below
+      // still admits invalid and short forms, so keep this server isolated.
+      const full = inspectFullChannelHandoff(r, requestedCount);
+      const is5D893DFormat = full !== null;
+      if (full) {
+        const records = full.accounts.map(({ nickname, uid, key }) => {
+          const account = world.db.getAccountByNickname(nickname);
+          if (!account || account.uid !== uid) return null;
+          const rec = world.verifySessionToken(account.loginId, key);
+          return rec?.uid === uid ? rec : null;
+        });
+        const first = records[0];
+        if (first && records.every((rec) => rec && rec.targetChannelId === first.targetChannelId)
+          && new Set(full.accounts.map((acct) => acct.uid)).size === full.accounts.length
+          && world.config.channels.some((channel) => channel.id === first.targetChannelId)) {
+          targetChId = first.targetChannelId;
         }
-        const strLen = r.readU16();
-        if (strLen === 0 || strLen + 8 > r.remaining) {
-          is5D893DFormat = false;
-          break;
+      } else {
+        // The short forms are ambiguous and still accepted by the fallback.
+        // Only exact observed shapes can suggest a route, and all local
+        // accounts must match distinct records with a common valid target.
+        const short = inspectShortChannelHandoff(r, requestedCount);
+        if (short) {
+          const matches = short.accounts.map(({ userId, value }) => {
+            const acct = world.db.getAccountByNickname(userId) ?? world.db.getAccountByLoginId(userId);
+            const rec = world.verifySessionToken(userId, value);
+            return acct && rec?.uid === acct.uid ? rec : null;
+          });
+          const first = matches[0];
+          if (first && matches.every((rec) => rec && rec.targetChannelId === first.targetChannelId)
+            && new Set(matches.map((rec) => rec!.uid)).size === matches.length
+            && world.config.channels.some((channel) => channel.id === first.targetChannelId)) {
+            targetChId = first.targetChannelId;
+          }
         }
-        r.readRaw(strLen);
-        r.readU32(); // first field
-        r.readU32(); // second field
       }
-      if (is5D893DFormat && r.remaining !== 9) {
-        is5D893DFormat = false;
-      }
-      r.seek(startPos);
 
+      // Read all input and check the optional PE fields before account lookup
+      // can auto-create anything. PacketReader is intentionally permissive; this
+      // does not by itself establish that an ambiguous legacy packet is valid.
+      const userIds: string[] = [];
       for (let i = 0; i < cnt; i++) {
+        // Unlike PacketReader's permissive defaults, do not turn a missing
+        // entry or u32 into a partial login or an automatic account creation.
+        if (r.remaining < 2) {
+          if (!reentry) session.disconnect();
+          return true;
+        }
         const userId = r.readStr();
-        const tokenA = r.remaining >= 4 ? r.readU32() : 0;
-        if (is5D893DFormat && r.remaining >= 4) {
-          r.readU32(); // second field (ignored by the current server)
+        if (!userId || r.remaining < 4) {
+          if (!reentry) session.disconnect();
+          return true;
         }
-        const tokenRec = world.verifySessionToken(userId, tokenA);
-        if (tokenRec) {
-          targetChId = tokenRec.targetChannelId;
-        }
-        let acct =
-          world.db.getAccountByNickname(userId) ??
-          world.db.getAccountByLoginId(userId);
-        if (!acct) {
-          const created = world.db.authenticateOrAutoCreate(userId, "channel_handoff", world.config.autoRegister);
-          acct = created.account ?? null;
-        }
-        if (acct) {
-          authedAccounts.push(acct);
-        }
+        userIds.push(userId);
+        r.readU32();
+        if (is5D893DFormat) r.readU32(); // full inspection guarantees this field
       }
 
       // Optional PE Anti-Cheat CRC check (`0x5D893D`)
@@ -629,15 +784,32 @@ export function handleAuthPacket(
         }
       }
 
+      if (reentry) {
+        // Keep the exact ordered set of local accounts on this connection.
+        // Do not create accounts or accept partial/mismatched sets here. This
+        // is a state-consistency guard, not proof of handoff authentication.
+        if (requestedCount !== session.accounts.length || userIds.length !== session.accounts.length) return true;
+        for (let i = 0; i < userIds.length; i++) {
+          const userId = userIds[i]!;
+          const acct = world.db.getAccountByNickname(userId) ?? world.db.getAccountByLoginId(userId);
+          if (!acct || acct.uid !== session.accounts[i]!.uid || acct.bannedUntil > Math.floor(Date.now() / 1000)) return true;
+          authedAccounts.push(acct);
+        }
+      } else {
+        // All account lookups and optional creations must succeed together.
+        // The database transaction rolls back newly created accounts and
+        // starter items on missing, banned or duplicate accounts. This is not auth.
+        const resolved = world.db.resolveChannelHandoffAccounts(userIds, world.config.autoRegister);
+        if (resolved) authedAccounts.push(...resolved);
+      }
+
       if (authedAccounts.length === 0) {
         session.disconnect();
         return true;
       }
 
       session.accounts = authedAccounts;
-      for (const acct of authedAccounts) {
-        world.sessionsByUid.set(acct.uid, session);
-      }
+      for (const acct of authedAccounts) bindAccountSession(world, acct.uid, session);
 
       enterChannelLobby(session, world, targetChId);
       return true;
@@ -659,6 +831,9 @@ export function handleAuthPacket(
     // Verified in `CA.exe.c` (`sub_52A129` `0x0052A129`): `u8(0)` shows `"CannotConnectToShopServer"`,
     // whereas `u8(1)` unlocks `*(this + 12) == 2` and transitions `CA.exe` into `CShopStageNew`!
     case 261: {
+      // Shop availability handshake also unlocks the Shop stage + tunnel
+      // flag: same established-session requirement as C->S 269/316.
+      if (!session.primaryAccount) return true;
       session.shopTunnelOpen = true;
       session.stageId = StageId.Shop;
       const p261 = new PacketWriter(261);

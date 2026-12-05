@@ -483,6 +483,38 @@ export class GameDatabase {
     return { status: 0, account: existing };
   }
 
+  /**
+   * Resolve the legacy channel handoff accounts as one database transaction.
+   * This deliberately preserves the existing lookup/auto-registration behavior;
+   * it does NOT authenticate the handoff. A missing, actively banned or
+   * duplicate account rolls back all account and starter-item writes.
+   */
+  public resolveChannelHandoffAccounts(userIds: string[], autoRegister: boolean): AccountModel[] | null {
+    if (userIds.length < 1 || userIds.length > 2) return null;
+    const rejected = Symbol("incomplete channel handoff");
+    const resolve = this.db.transaction(() => {
+      const accounts: AccountModel[] = [];
+      const seen = new Set<number>();
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const userId of userIds) {
+        let acct = this.getAccountByNickname(userId) ?? this.getAccountByLoginId(userId);
+        if (!acct) {
+          acct = this.authenticateOrAutoCreate(userId, "channel_handoff", autoRegister).account ?? null;
+        }
+        if (!acct || acct.bannedUntil > nowSec || seen.has(acct.uid)) throw rejected;
+        seen.add(acct.uid);
+        accounts.push(acct);
+      }
+      return accounts;
+    });
+    try {
+      return resolve();
+    } catch (error) {
+      if (error === rejected) return null;
+      throw error;
+    }
+  }
+
   public registerNewAccount(
     loginId: string,
     password: string,

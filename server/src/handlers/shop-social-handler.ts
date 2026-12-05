@@ -291,13 +291,25 @@ export function handleInnerShopPacket(
       /* mode */ if (r.remaining >= 1) r.readU8();
       const cnt = r.remaining >= 1 ? r.readU8() : 0;
       for (let i = 0; i < cnt && r.remaining >= 2; i++) {
-        const userId = r.readStr();
+        r.readStr();
+        // The trailing u32 is a client-supplied hint: the only reviewed
+        // builder (`sub_529D8E`) writes the public per-account UID (player
+        // table offset 95, the slot S->C 4 fills) — never a secret, never
+        // server-verified evidence.
         if (r.remaining >= 4) r.readU32();
-        if (!session.primaryAccount) {
-          const acct = world.db.getAccountByNickname(userId) ?? world.db.getAccountByLoginId(userId);
-          if (acct) session.accounts = [acct];
-        }
       }
+
+      // Fail closed: C->S 38 must never BIND an account by a client-supplied
+      // nickname/loginId. Before this guard, any TCP role (login gateway,
+      // channel, standalone shop) could attach an arbitrary existing account
+      // just by naming it — bypassing C->S 6 / BNB_STRICT_CHANNEL_HANDOFF and
+      // operating on that account's assets from an unauthenticated socket.
+      // Shop entry now requires accounts already attached by an established
+      // channel handoff (C->S 6) on this same session. The standalone `:3850`
+      // port has no verified handoff path, so it stays unusable until a real
+      // token-echo flow is proven from the client; in-band C->S 316/318
+      // (direct shop mode, S->C 263 flag 1) is the supported shop path.
+      if (!session.primaryAccount) return true;
 
       session.stageId = StageId.Shop;
       world.refreshShopCachesFromDb();
@@ -341,6 +353,7 @@ export function handleInnerShopPacket(
 
     // C->S 269 (`0x00589DB9`): Re-enter / Refresh Shop Stage
     case 269: {
+      if (!session.primaryAccount) return true; // stage lifecycle, see C->S 316
       session.stageId = StageId.Shop;
       sendToSessionAndMainChannel(session, world, new PacketWriter(17));
       sendShopLoginResultS2C224(session, world);
@@ -408,6 +421,10 @@ export function handleInnerShopPacket(
     // C->S 273 (`sub_5816F4` `0x005816F4`):
     // `[u8 subOp(0=Basket/Gacha, 1=LeaveShop, 2=ApplyEquip, 4=CloseMyRoom), u8 lp, u16 dirtyCnt, dirtyCnt × [u8 equipSlot1Based(0=unequip, 1..12=slot), u32 itemUid], (if subOp==1||4: u8 localCnt, u8 flag)]`
     case 273: {
+      // Equip sync + close-tunnel stage transitions (subOp 1/4 sets
+      // Lobby/Prepare): established sessions only; an unbound socket must
+      // not spoof stage (empty payloads default to subOp 1).
+      if (!session.primaryAccount) return true;
       const subOp = r.remaining >= 1 ? r.readU8() : 1;
       const lp = r.remaining >= 1 ? r.readU8() : 0;
       const dirtyCnt = r.remaining >= 2 ? r.readU16() : 0;
@@ -855,6 +872,12 @@ export function handleShopAndSocialPacket(
   switch (opcode) {
     // C->S 316 (`0x00529AFB`): Enter Channel-Multiplexed TW Shop (`*(dword_929D6C + 228) == 1`) -> Reply S->C 0 (u8 == 11!)
     case 316: {
+      // Shop/market stage lifecycle (269, 316, 317, 319, 321, 324, 325, 328)
+      // fail-closed on an established session, mirroring the C->S 38 guard:
+      // the client only reaches this UI after C->S 6 attached accounts, and an
+      // unbound socket must not open the tunnel or spoof Shop/UserMarket
+      // stage (affects find-user status and room-exit routing).
+      if (!session.primaryAccount) return true;
       /* entryStageId */ if (r.remaining >= 1) r.readU8();
       session.shopTunnelOpen = true;
       const p0 = new PacketWriter(0);
@@ -869,6 +892,7 @@ export function handleShopAndSocialPacket(
 
     // C->S 317 (`0x00529A40`): Close TW Shop Session (`[u8 closeFlag]`)
     case 317: {
+      if (!session.primaryAccount) return true; // stage lifecycle, see C->S 316
       /* closeFlag */ if (r.remaining >= 1) r.readU8();
       session.shopTunnelOpen = false;
       if (session.roomNo > 0) {
@@ -915,6 +939,7 @@ export function handleShopAndSocialPacket(
     //  - `S->C 282` (`0x004BAD83` Unsettled Summary): `[u16 cnt, cnt × u32 shopItemId, u32 totalNetLucci]`
     case 321:
     case 324: {
+      if (!session.primaryAccount) return true; // stage lifecycle, see C->S 316
       if (opcode === 321) {
         if (r.remaining >= 1) r.readU8(); // maxSlots
         if (r.remaining >= 1) r.readU8(); // localIdx
@@ -945,6 +970,7 @@ export function handleShopAndSocialPacket(
 
     // C->S 325 (`0x005713F1`): Browse Category / Sort Page `[u8 mainCat, u8 subCat, u16 page, u8 sortMode]` -> S->C 272
     case 325: {
+      if (!session.primaryAccount) return true; // stage lifecycle, see C->S 316
       const mainCat = r.remaining >= 1 ? r.readU8() : 0;
       /* subCat */ if (r.remaining >= 1) r.readU8();
       const page = r.remaining >= 2 ? r.readU16() : 0;
@@ -970,6 +996,7 @@ export function handleShopAndSocialPacket(
 
     // C->S 328 (`0x0056EF5B`): Search User Market `[str keyword, u16 page, u8 searchMode]` -> S->C 275 (`0` = `"UMItemNotFound"`)
     case 328: {
+      if (!session.primaryAccount) return true; // stage lifecycle, see C->S 316
       const keyword = r.remaining >= 2 ? r.readStr() : "";
       const page = r.remaining >= 2 ? r.readU16() : 0;
       const searchMode = r.remaining >= 1 ? r.readU8() : 0;
@@ -1873,6 +1900,7 @@ export function handleShopAndSocialPacket(
     // C->S 319 (`BtUserMarket` Button ID `30` -> `0x004BC642`): Request Enter Free Market Stage (`Stage 20`)
     // -> `S->C 269 [u8 ok]` (`1` = calls `sub_5AAA5C(..., 20)` `CUserMarketStage`; `0` = `"UMCannotConnectToUserMarket"`)
     case 319: {
+      if (!session.primaryAccount) return true; // stage lifecycle, see C->S 316
       session.stageId = StageId.UserMarket;
       const p269 = new PacketWriter(269);
       p269.writeU8(1);

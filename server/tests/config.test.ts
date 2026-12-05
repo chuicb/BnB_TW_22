@@ -12,6 +12,7 @@ describe("server configuration", () => {
     expect(a.bindHost).toBe(SERVER_DEFAULTS.bindHost);
     expect(a.publicIp).toBe(SERVER_DEFAULTS.publicIp);
     expect(a.udpDatagramMode).toBe("compat");
+    expect(a.strictChannelHandoff).toBe(false);
     expect([a.gatewayTcpPort, a.gatewayUdpPort, a.channelTcpPort, a.channelUdpPort, a.guildTcpPort, a.adminHttpPort])
       .toEqual([3838, 3839, 3840, 3841, 3850, -1]);
     a.channels[0]!.name = "changed";
@@ -28,6 +29,7 @@ describe("server configuration", () => {
       BNB_ADMIN_PORT: "-1",
       BNB_AUTO_REGISTER: "1",
       BNB_STRICT_PE_CRC: "true",
+      BNB_STRICT_CHANNEL_HANDOFF: "1",
       BNB_SQLITE_PATH: ":memory:",
       BNB_CLIENT_ROOT_DIR: ".",
     });
@@ -39,6 +41,8 @@ describe("server configuration", () => {
     expect(config.clientRootDir).toBe(resolve("."));
     expect(config.autoRegister).toBe(false);
     expect(config.strictPeCrc).toBe(true);
+    expect(config.strictChannelHandoff).toBe(true);
+    expect(createDefaultConfig({ strictChannelHandoff: false }, { BNB_STRICT_CHANNEL_HANDOFF: "invalid" }).strictChannelHandoff).toBe(false);
     expect(createDefaultConfig({}, { BNB_ADMIN_PORT: "8080" }).adminHttpPort).toBe(8080);
     expect(createDefaultConfig({ adminHttpPort: -1 }, { BNB_ADMIN_PORT: "8080" }).adminHttpPort).toBe(-1);
     expect(createDefaultConfig({}, { BNB_GATEWAY_PORT: "5000" }).gatewayUdpPort).toBe(5001);
@@ -66,6 +70,7 @@ describe("server configuration", () => {
     expect(validatePort(65535, "endpoint")).toBe(65535);
     expect(() => createDefaultConfig({}, { BNB_ADMIN_PORT: "-2" })).toThrow();
     expect(() => createDefaultConfig({}, { BNB_AUTO_REGISTER: "maybe" })).toThrow();
+    expect(() => createDefaultConfig({}, { BNB_STRICT_CHANNEL_HANDOFF: "maybe" })).toThrow();
     expect(() => createDefaultConfig({}, { BNB_BIND_HOST: " " })).toThrow();
   });
 

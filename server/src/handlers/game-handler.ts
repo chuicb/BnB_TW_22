@@ -1919,7 +1919,10 @@ export function handleGamePacket(
 
     // Other in-game auxiliary sync packets (`114..153`)
     default: {
-      session.stageId = StageId.Game;
+      // Only a session actually occupying a room may be pushed into Game
+      // stage by an unhandled in-range opcode (e.g. C->S 151/152, which no
+      // case lists): unbound sockets have roomNo = 0 and must not spoof stage.
+      if (room) session.stageId = StageId.Game;
       return true;
     }
   }

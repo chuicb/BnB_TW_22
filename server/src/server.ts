@@ -103,7 +103,7 @@ export class BnbTwV22Server {
         },
         data: (socket, data) => {
           const session = socket.data?.session;
-          if (!session) return;
+          if (!session || session.disconnectRequested) return;
           session.lastActiveMs = Date.now();
           const chunk = new Uint8Array(data);
           // Gracefully respond if an HTTP healthcheck/browser probes a binary BnB TCP port
@@ -132,6 +132,9 @@ export class BnbTwV22Server {
               session.packetsIn++;
               this.world.logPacket("C->S", session, pkt.opcode, pkt.reader.remaining + 2);
               this.router.dispatch(session, pkt.opcode, pkt.reader, this.world);
+              // socket.end() is asynchronous; do not dispatch later frames
+              // already decoded from this chunk after a handler rejects it.
+              if (session.disconnectRequested) break;
             }
           } catch (err) {
             console.warn(

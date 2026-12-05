@@ -14,6 +14,7 @@ export class PacketRouter {
   public failedOpcodes = new Map<number, number>();
 
   public dispatch(session: PlayerSession, opcode: number, reader: PacketReader, world: WorldState): void {
+    if (session.disconnectRequested) return;
     this.totalPacketsHandled++;
     try {
       if (handleAuthPacket(session, opcode, reader, world)) return;

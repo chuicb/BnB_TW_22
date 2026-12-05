@@ -29,16 +29,16 @@
 | ID | 客戶端已檢視的欄位 | 對照目前伺服器 | 反編譯來源 |
 |---|---|---|---|
 | C2S_000 | 4 × u32，且在 sub_5CDBF2(4) 非零時再寫入第 5 個 u32。 | 依序讀取最多 4 個 u32 並回應快取資料，第 5 個欄位目前不解析。 | CA.exe.c:389973-390042 (0x005A1E40) |
-| C2S_002 | u8 數量；每組依條件為 keyStr 帳密，或 u32 長度加 raw；帳密分支另可能附 str、u8；最後 raw(16)、u32。 | 目前僅按每組 keyStr 帳密解析，再讀取末尾 raw(16)、u32；條件分支尚未覆蓋。 | CA.exe.c:439541-439643 (0x005D8BD8) |
+| C2S_002 | u8 數量；每組依條件為 keyStr 帳密，或 u32 長度加 raw；帳密分支另可能附 str、u8；最後 raw(16)、u32。 | 目前僅按每組 keyStr 帳密解析，再讀取末尾 raw(16)、u32；條件分支尚未覆蓋。只在登入角色連線處理，頻道與商城連線忽略（客戶端建包限登入路由）。 | CA.exe.c:439541-439643 (0x005D8BD8) |
 | C2S_003 | sub_496AA6 為 str、u8；sub_498367 為 str。 | 讀取一個 str，未使用第一路徑所帶的 u8。 | CA.exe.c:153800-153938 (0x00496AA6), CA.exe.c:154900-155040 (0x00498367) |
 | C2S_004 | sub_496D15 依旗標寫入 u8 開頭及多組 str/u8；sub_4985CD 寫入 5 個 str 和 u8。不同分支不可合併為單一固定結構。 | 固定讀取 str、str、str、str、u8，與上述分支不一致；尚未證明可互通。 | CA.exe.c:153939-154130 (0x00496D15), CA.exe.c:155041-155210 (0x004985CD) |
 | C2S_005 | u8、u32；sub_5CEA88(6) 非零時再寫入 u16。 | 作為可選伺服器名稱字串並回覆 S→C 11，與已檢視的客戶端分支不同。 | CA.exe.c:339254-340092 (0x0056AF39) |
-| C2S_006 | 5D8879：u8 count、每項 str/u32；5D893D：u8 count、每項 str/u32/u32，後接 u8/u32/u32；5D8A3F：u8 count、每項 str/u32，後接 u8。5D893D 第一、第二 u32 分別取自 5D92A8/5D92F2，與 566E08 讀取 S→C 4 後以 5D92B6/5D9300 寫入的兩個欄位對應。 | 伺服器 S→C 4 在該兩欄分別寫 uid 與 session key；C→S 6 卻把第一欄當 token，忽略第二欄。token 驗證失敗仍查詢帳號（啟用 autoRegister 時可自動建立）並進入頻道；精確比對拒絕零，但無到期、消耗或速率限制，不能視為安全認證；選定頻道可能不生效。 | CA.exe.c:439390-439424 (0x005D8879), CA.exe.c:439425-439465 (0x005D893D), CA.exe.c:439466-439500 (0x005D8A3F), CA.exe.c:335863-336158 (0x00566E08), CA.exe.c:439862-439867 (0x005D92A8), CA.exe.c:439868-439874 (0x005D92B6), CA.exe.c:439887-439892 (0x005D92F2), CA.exe.c:439893-439899 (0x005D9300) |
+| C2S_006 | 5D8879：u8 count、每項 str/u32；5D893D：u8 count、每項 str/u32/u32，後接 u8/u32/u32；5D8A3F：u8 count、每項 str/u32，後接 u8。5D893D 第一、第二 u32 分別取自 5D92A8/5D92F2，與 566E08 讀取 S→C 4 後以 5D92B6/5D9300 寫入的兩個欄位對應。 | 伺服器 S→C 4 的兩欄為 uid、session key；符合 5D893D 結構的交接現在以 nickname、uid 及第二欄 key 作頻道選擇提示，2P 要求目標一致。預設相容模式完整格式提示比對失敗仍查詢帳號（啟用 autoRegister 時可自動建立）並可能進入預設頻道；短形式僅在符合已觀察結構且所有帳號提示指向不同 UID 與相同目標時使用舊式 token 提示；客戶端短形式該欄取自 UID 位置，是否為 token 未獲證實，且短形式與截斷的完整形式可能無法區分。數量仍限制為 1–2，缺少要處理的帳號字串或 u32 的初次交接在自動建帳前斷線；初次交接帳號解析與建帳共用資料庫交易，無法載入、停權或 UID 重複則拒絕並回滾此次建帳及道具，但交易不涵蓋後續大廳與網路操作。同連線重入僅在頻道選頻階段、無房間且帳號索引和順序不變、帳號未停權時處理；strict PE 錯誤在自動建帳前拒絕，但短形式無 PE 欄位仍可通過。預設模式初次交接現在另加角色與階段閘門：僅頻道連線且 stage=Login 才解析，證據為所有客户端發送點（0x004C55BA 內聯、sub_5D893D 經 0x0056C0C8、sub_5D8A3F 經 0x004B3BF9/0x004B7B3E；sub_5D8879 無文字呼叫點）都在關閉舊 socket、以頻道表重設路由並重連成功（sub_5AC031 -> sub_5D847C -> sub_5D82E1）之後才在非空 socket 檢查下建包。預設模式比對不強制且無到期或消耗。實驗性嚴格模式只接受完整格式、檢查同批 1P/2P 的 nickname/UID/key 與目標及停權，120 秒內一次性整批消耗；短格式及同連線重入不支援。無速率限制、其他入口未保護，也未驗證實機相容，不可公開部署。 | CA.exe.c:439390-439424 (0x005D8879), CA.exe.c:439425-439465 (0x005D893D), CA.exe.c:439466-439500 (0x005D8A3F), CA.exe.c:335863-336158 (0x00566E08), CA.exe.c:439862-439867 (0x005D92A8), CA.exe.c:439868-439874 (0x005D92B6), CA.exe.c:439887-439892 (0x005D92F2), CA.exe.c:439893-439899 (0x005D9300) |
 | C2S_007 | 兩個呼叫點均發送一個 str，內容分別讀取 CA_Crash_info.nfo 與 Crash_CA.dmp.log。 | 被通用分支接收並直接返回，未讀取或保存當機文字。 | CA.exe.c:395982-396016 (0x005A885A), CA.exe.c:432806-432839 (0x005D090B) |
 | C2S_008 | 5D06FA：u8(1)、u32 長度、raw(長度)；5D137C：u8(0)、u32。兩路徑均處理 Crash_CA.dmp。 | 不解析當機報告，僅回覆 S→C 9 的時間值；不是完整檔案接收實作。 | CA.exe.c:432708-432755 (0x005D06FA), CA.exe.c:433296-433329 (0x005D137C) |
 | C2S_009 | 已檢視的三個呼叫點均寫入一個 u32；數值業務意義待核對。 | 把 u32 視為 sessionKey，回傳頻道清單及人數，非零時另回 S→C 76。 | CA.exe.c:184501-184537 (0x004B94A6), CA.exe.c:335863-336158 (0x00566E08), CA.exe.c:404623-404775 (0x005B21B5) |
-| C2S_010 | 563721、5B2878 各寫入 str；567400 發送空負載。 | 將負載作為整數頻道索引解析，空負載選用預設頻道；含字串的呼叫點與此解析不一致。選頻不再替換已發出的 key；僅所有記錄均屬該登入連線時更新目標，其他情況仍回成功但不更新。C→S 6 欄位錯誤可使目標不生效，頻道重入尚待修復。 | CA.exe.c:333196-333778 (0x00563721), CA.exe.c:336159-336521 (0x00567400), CA.exe.c:404950-404999 (0x005B2878) |
-| C2S_011 | keyStr(seed 0x11223344)、keyStr(seed 0xAABBCCDD)、raw(16)、u32；第一個字串的構造包含 GI=。 | 將兩個字串作本地帳號／密碼使用並可自動建帳；沒有對外 Beanfun token 驗證。 | CA.exe.c:439256-439321 (0x005D85A0) |
+| C2S_010 | 563721、5B2878 各寫入 str；567400 發送空負載。 | 將負載作為整數頻道索引解析，空負載選用預設頻道；含字串的呼叫點與此解析不一致。選頻不再替換已發出的 key；僅所有記錄均屬該登入連線時更新目標，其他情況仍回成功但不更新。C→S 6 完整格式匹配時可選對頻道，但失敗仍可能放行至預設頻道；頻道重入尚待修復。 | CA.exe.c:333196-333778 (0x00563721), CA.exe.c:336159-336521 (0x00567400), CA.exe.c:404950-404999 (0x005B2878) |
+| C2S_011 | keyStr(seed 0x11223344)、keyStr(seed 0xAABBCCDD)、raw(16)、u32；第一個字串的構造包含 GI=。 | 將兩個字串作本地帳號／密碼使用並可自動建帳；沒有對外 Beanfun token 驗證。只在登入角色連線處理，頻道與商城連線忽略。 | CA.exe.c:439256-439321 (0x005D85A0) |
 | C2S_012 | u8 狀態；成功時接 5 個 str、2 個 u32，失敗時僅 u8(0)。 | 讀取狀態與最多 5 個 str、2 個 u32 後丟棄資料；未保存或驗證。 | CA.exe.c:196135-196228 (0x004C667A) |
 | C2S_013 | 兩個大廳呼叫點均送出空負載。 | 空負載分支移出房間、切換至選單並發送 S→C 75；另有非空的相容分支。 | CA.exe.c:190120-190134 (0x004BF661), CA.exe.c:192014-192029 (0x004C1944) |
 | C2S_014 | u32 timeGetTime、u32 全域狀態值；後者是否固定為磁碟 PE CRC 需另行追蹤。 | 讀取兩個 u32，依 strictPeCrc 選擇驗證並回傳 S→C 18。 | CA.exe.c:397933-397963 (0x005AA9CC) |
@@ -48,14 +48,14 @@
 | C2S_027 | u32、u16；圖示 ID／版本的含意來自呼叫上下文，仍屬語意推定。 | 6B 分支以公會 ID／版本處理；另有 1B 地區分支，此呼叫點未證明該分支。 | CA.exe.c:383094-383116 (0x0059A700), CA.exe.c:385674-385796 (0x0059CE8B) |
 | C2S_028 | u32、u16；呼叫者在接收的版本高於原始版本時呼叫；確切協定用途仍待驗證。 | 以物品 UID 裝備／公會 ID 判斷分支；與客戶端該圖示版本呼叫點的用途可能不同。 | CA.exe.c:384096-384110 (0x0059B5A2), CA.exe.c:385797-385864 (0x0059D0D4) |
 | C2S_029 | 兩個 str；第二個字串依 sub_5CDBF2(64) 條件可使用 MD5 處理後的值。 | 當作帳號復原並回 S→C 61；與 NexonClub 對話框呼叫點不一致。 | CA.exe.c:119931-119978 (0x0046BABD), CA.exe.c:120353-120362 (0x0046C265) |
-| C2S_031 | u8 count，每項 keyStr(seed 0x11223344)、keyStr(seed 0x44332211)。 | 讀取 1–2 組帳密，驗證成功後補入 session.accounts；實際帳號與階段限制須另驗證。 | CA.exe.c:439212-439255 (0x005D8494) |
+| C2S_031 | u8 count，每項 keyStr(seed 0x11223344)、keyStr(seed 0x44332211)。 | 讀取 1–2 組帳密，驗證成功後補入 session.accounts；停權帳號拒絕。刻意不設角色閘門：建包器 0x005D8494 有 login 路由守衛但反編譯無呼叫點，既有 E2E 建模為大廳 2P 追加，真實發送情境未定。 | CA.exe.c:439212-439255 (0x005D8494) |
 | C2S_032 | u8 數量，接著每項 str、u8、u32。 | 當作兩個字串的身分預檢並回 S→C 62，並未處理此 EKey 負載。 | CA.exe.c:329998-330093 (0x0055FB0B) |
-| C2S_033 | u8 數量、u8 隨機值，每項 keyStr、keyStr、str、u8。 | 讀數量、隨機值及每組 keyStr 帳密；未消耗各組後面的 str、u8，雙帳號解析可能錯位。 | CA.exe.c:331392-331533 (0x00561394) |
+| C2S_033 | u8 數量、u8 隨機值，每項 keyStr、keyStr、str、u8。 | 讀數量、隨機值及每組 keyStr 帳密；未消耗各組後面的 str、u8，雙帳號解析可能錯位。只在登入角色連線處理（CLoginStageChina 分派 eKey 挑戰時建構），頻道與商城連線忽略。 | CA.exe.c:331392-331533 (0x00561394) |
 | C2S_034 | 兩條路徑均為 u8 分支（0 或 1）、str。 | 共用 34–36 的字串解析分支，將首個 u8 當作 str 長度開頭，與已檢視負載不一致。 | CA.exe.c:156450-156570 (0x0049A5CA), CA.exe.c:156571-156691 (0x0049A7F4) |
 | C2S_035 | 依序 5 個 str、u8、2 個 str；各字串業務意義需另核對。 | 共用 34–36 的字串解析分支，僅讀取最多 3 個字串，未處理剩餘欄位。 | CA.exe.c:156739-156799 (0x0049AB07) |
 | C2S_036 | 2 個 str，接著一個 u8；各欄位語意待確認。 | 舊實作未經認證即可更新任意密碼；現一律回覆 S→C 59 失敗，不再更新。密碼變更不可用，客戶端欄位語意仍待確認。 | CA.exe.c:157228-157460 (0x0049B6E4) |
 | C2S_037 | u8(11)、u32(0)；相同函式在另一分支發送 C→S 316。 | 忽略負載，回覆 S→C 36 的商城位址。 | CA.exe.c:285202-285246 (0x00529AFB) |
-| C2S_038 | u8 mode、u8 count、每組 str/u32、u8、u32；可由 sub_5AA68F 傳送，另有 C→S 318 分支。 | 解析 mode、count 及 str/u32；不驗證該 u32，也未處理尾端 u8/u32。 | CA.exe.c:285368-285420 (0x00529D8E) |
+| C2S_038 | u8 mode、u8 count、每組 str/u32、u8、u32；可由 sub_5AA68F 傳送，另有 C→S 318 分支。 | 解析 mode、count 及 str/u32；不驗證該 u32，也未處理尾端 u8/u32。該字串與 u32 一律不作為身分證據：連線若無已附加帳號則拒絕入場，不依字串綁定帳號；商城入場只接受既有頻道交接帳號，獨立商城埠因此無可用驗證流程，遊戲內 C→S 316/318 直通隧道為支援路徑。商城／自由市場階段生命週期封包（C→S 269/316/317/319/321/324/325/328）同樣要求已附加帳號，未附加帳號的連線不能開啟隧道或偽造 Shop／UserMarket 階段。 | CA.exe.c:285368-285420 (0x00529D8E) |
 | C2S_040 | u8(0)，sub_4A29A1 以 sub_57B68E 指定 opcode 40。 | 讀取可選 u8 並回傳 S→C 50；舊規格表將其命名為個人設定變更。 | CA.exe.c:164403-164418 (0x004A29A1), CA.exe.c:164419-164427 (0x004A29EC) |
 | C2S_044 | u8、u32、u32；具體數值意義需進一步核對。 | 解讀成玩家索引、任務 ID、獎勵位置並執行領取；欄位業務意義未完全驗證。 | CA.exe.c:317869-318000 (0x00551AE2) |
 | C2S_046 | 3 個 str；第二個字串依 sub_5CDBF2(64) 條件可使用 MD5 處理後的值。 | 按三個字串尋找帳號並回 S→C 61；與此呼叫點的欄位數量一致，業務語意尚需驗證。 | CA.exe.c:153133-153186 (0x00495C32), CA.exe.c:153187-153221 (0x00495D4F) |
@@ -133,25 +133,25 @@
 | C2S_146 | 第 1 個 u8 | 4 | 定時炸彈狀態事件 [selected-client-sender-and-server] | 已檢視呼叫點只寫 4；伺服器引爆持有者。 | CA.exe.c:254870-254929 (0x0050AA67), server/src/handlers/game-handler.ts:1876-1921 |
 | C2S_146 | 第 1 個 u8 | 5 | 定時炸彈目標狀態回報 [selected-client-sender-and-server] | 客戶端寫 u32 *(this+5)；伺服器解讀為新持有者席位，舊規格稱剩餘毫秒，兩者不同。 | CA.exe.c:255628-255685 (0x0050B6D7), server/src/handlers/game-handler.ts:1876-1921 |
 | C2S_146 | 第 1 個 u8 | 6 | 定時炸彈字串事件 [selected-client-sender-and-server] | 客戶端寫 str a1；伺服器讀取後不處理。 | CA.exe.c:253806-253821 (0x00509822), server/src/handlers/game-handler.ts:1876-1921 |
-| C2S_273 | 第 1 個 u8 | 0 | 購物操作／異動清單 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:295757-295785 (0x0053614A), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:410-489 |
-| C2S_273 | 第 1 個 u8 | 1 | 離開商城 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:295813-295842 (0x005363A0), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:410-489 |
-| C2S_273 | 第 1 個 u8 | 2 | 套用裝備異動 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:300883-301019 (0x0053C550), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:410-489 |
-| C2S_273 | 第 1 個 u8 | 4 | 關閉個人小屋 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:307428-307467 (0x0054467A), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:410-489 |
+| C2S_273 | 第 1 個 u8 | 0 | 購物操作／異動清單 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:295757-295785 (0x0053614A), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:423-506 |
+| C2S_273 | 第 1 個 u8 | 1 | 離開商城 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:295813-295842 (0x005363A0), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:423-506 |
+| C2S_273 | 第 1 個 u8 | 2 | 套用裝備異動 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:300883-301019 (0x0053C550), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:423-506 |
+| C2S_273 | 第 1 個 u8 | 4 | 關閉個人小屋 [selected-client-sender-and-server] | 所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。 | CA.exe.c:307428-307467 (0x0054467A), CA.exe.c:358833-358894 (0x005816F4), server/src/handlers/shop-social-handler.ts:423-506 |
 | C2S_100 | 交易房第 1 個 u8 | 0 | 重設交易（伺服器） [server-handler-only] | 與 1 共用分支，清除報價及確認狀態。 | server/src/handlers/room-handler.ts:1056-1289 |
 | C2S_100 | 交易房第 1 個 u8 | 1 | 取消交易鎖定（伺服器） [server-handler-only] | 與 0 共用分支，清除報價及確認狀態。 | server/src/handlers/room-handler.ts:1056-1289 |
 | C2S_100 | 交易房第 1 個 u8 | 2 | 交易狀態操作 2 [selected-client-sender-and-server] | 伺服器視為確認；客戶端交易對話框回傳值不是 3 時送出 2，不能逕定兩者語意相同。 | server/src/handlers/room-handler.ts:1056-1289, CA.exe.c:323741-323761 (0x00558142), CA.exe.c:323801-323825 (0x00558278) |
 | C2S_100 | 交易房第 1 個 u8 | 3 | 提交交易報價 [selected-client-sender-and-server] | 客戶端 n3=3 時附加報價資料；伺服器讀取金額、數量和物品資料。 | server/src/handlers/room-handler.ts:1056-1289, CA.exe.c:323741-323761 (0x00558142), CA.exe.c:326189-326303 (0x0055B374) |
 | C2S_100 | 交易房第 1 個 u8 | 255 | 錯誤提示（伺服器） [server-handler-only] | 讀可選 u8 並送 S→C 34。 | server/src/handlers/room-handler.ts:1056-1289 |
 | C2S_100 | 交易房第 1 個 u8 | 5 | 交易對話框結果 5 [selected-client-sender-and-server] | 客戶端對話框回傳值為 3 時送出 5，發送函式對 5 不附報價；伺服器未專門處理此值，語意與完整流程待確認。 | CA.exe.c:323741-323761 (0x00558142), CA.exe.c:323801-323825 (0x00558278), server/src/handlers/room-handler.ts:1056-1289 |
-| C2S_298 | str 後的 u8 | 0 | 訊息／通知請求旗標 0 [selected-client-sender-and-server] | 訊息對話框發送 str 後寫 0。 伺服器讀取該欄位後不區分，均按目前帳號讀取郵件；語意及相容性待確認。 | CA.exe.c:135453-135468 (0x0047F58F), server/src/handlers/shop-social-handler.ts:1314-1363 |
-| C2S_298 | str 後的 u8 | 1 | 訊息／通知請求旗標 1 [selected-client-sender-and-server] | 通知路徑逐帳號發送 str 後寫 1。 伺服器讀取該欄位後不區分，均按目前帳號讀取郵件；語意及相容性待確認。 | CA.exe.c:450284-450337 (0x005E415C), server/src/handlers/shop-social-handler.ts:1314-1363 |
-| C2S_072 | 第 1 個 u8 | 0 | 新增好友（伺服器） [server-handler-only] | 伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。 | server/src/handlers/shop-social-handler.ts:1226-1247 |
-| C2S_072 | 第 1 個 u8 | 1 | 新增好友（伺服器） [server-handler-only] | 伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。 | server/src/handlers/shop-social-handler.ts:1226-1247 |
-| C2S_072 | 第 1 個 u8 | ≥2 | 刪除好友（伺服器；值 2 以上） [server-handler-only] | 伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。 | server/src/handlers/shop-social-handler.ts:1226-1247 |
+| C2S_298 | str 後的 u8 | 0 | 訊息／通知請求旗標 0 [selected-client-sender-and-server] | 訊息對話框發送 str 後寫 0。 伺服器讀取該欄位後不區分，均按目前帳號讀取郵件；語意及相容性待確認。 | CA.exe.c:135453-135468 (0x0047F58F), server/src/handlers/shop-social-handler.ts:1341-1390 |
+| C2S_298 | str 後的 u8 | 1 | 訊息／通知請求旗標 1 [selected-client-sender-and-server] | 通知路徑逐帳號發送 str 後寫 1。 伺服器讀取該欄位後不區分，均按目前帳號讀取郵件；語意及相容性待確認。 | CA.exe.c:450284-450337 (0x005E415C), server/src/handlers/shop-social-handler.ts:1341-1390 |
+| C2S_072 | 第 1 個 u8 | 0 | 新增好友（伺服器） [server-handler-only] | 伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。 | server/src/handlers/shop-social-handler.ts:1253-1274 |
+| C2S_072 | 第 1 個 u8 | 1 | 新增好友（伺服器） [server-handler-only] | 伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。 | server/src/handlers/shop-social-handler.ts:1253-1274 |
+| C2S_072 | 第 1 個 u8 | ≥2 | 刪除好友（伺服器；值 2 以上） [server-handler-only] | 伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。 | server/src/handlers/shop-social-handler.ts:1253-1274 |
 | S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 1 | 兔子跳躍／位置 [client-receiver-and-server-builder-partial] | 接收端讀 3 個 u16，呼叫 sub_52218E。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321 |
 | S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 2 | 兔子狀態 2 [client-receiver-and-server-builder-partial] | 接收端讀 2 個 u16，呼叫 sub_52291D。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321 |
 | S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 3 | 兔子狀態 3 [client-receiver-and-server-builder-partial] | 接收端讀 2 個 u16，切換物件狀態。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321 |
-| S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 4 | 兔子捕獲狀態 [client-receiver-and-server-builder-partial] | 接收端讀 2 個 u16、1 個 u32，切換物件狀態。 通用 component builder 亦可產出 [4, id, 4] 而沒有尾欄；只有當物件解析實際進入此兔子分支時才可能欠缺資料，不能證明所有 type 4 都是兔子。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321, CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2209-2224, server/src/models/world-state.ts:1022-1084, CA.exe.c:562945-562978 (0x00697510), CA.exe.c:562978-563011 (0x00697580) |
+| S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 4 | 兔子捕獲狀態 [client-receiver-and-server-builder-partial] | 接收端讀 2 個 u16、1 個 u32，切換物件狀態。 通用 component builder 亦可產出 [4, id, 4] 而沒有尾欄；只有當物件解析實際進入此兔子分支時才可能欠缺資料，不能證明所有 type 4 都是兔子。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321, CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2209-2224, server/src/models/world-state.ts:1041-1103, CA.exe.c:562945-562978 (0x00697510), CA.exe.c:562978-563011 (0x00697580) |
 | S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 5 | 兔子狀態 5 [client-receiver-and-server-builder-partial] | 接收端讀 2 個 u16。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321 |
 | S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 6 | 兔子狀態 6 [client-receiver-and-server-builder-partial] | 接收端設定狀態欄位，無直接尾欄位讀取。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321 |
 | S2C_149 | componentType=4、物件 id u16 之後的 u16（僅所檢視兔子物件路徑） | 7 | 兔子移除狀態 [client-receiver-and-server-builder-partial] | 接收端依條件移除／停用物件。 | CA.exe.c:227880-227904 (0x004EB0BB), CA.exe.c:279206-279241 (0x00523BE5), CA.exe.c:278323-278439 (0x00522E6C), server/src/models/types.ts:2297-2321 |
@@ -208,78 +208,78 @@
 | S2C_127 | 交易舞台的子碼 u8 | 11 | 交易者離開 [client-receiver-partial] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC) |
 | S2C_127 | 交易舞台的子碼 u8 | 12 | 交易者加入 [client-receiver-partial] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC) |
 | S2C_127 | 交易舞台的子碼 u8 | 13 | 交易錯誤重設 [client-receiver-and-selected-server] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289 |
-| S2C_127 | 交易舞台的子碼 u8 | 14 | 交易稅結果 [client-receiver-and-selected-server] | 直接讀取：str、u32、u32；僅描述交易舞台該接收分支，不排除其他階段用途。 客戶端以第 1 個 u32 減第 2 個 u32 作顯示參數。 伺服器先送已扣稅淨額，再送稅額，顯示可能重複扣稅。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289, CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289, server/src/db/database.ts:1423-1527 |
+| S2C_127 | 交易舞台的子碼 u8 | 14 | 交易稅結果 [client-receiver-and-selected-server] | 直接讀取：str、u32、u32；僅描述交易舞台該接收分支，不排除其他階段用途。 客戶端以第 1 個 u32 減第 2 個 u32 作顯示參數。 伺服器先送已扣稅淨額，再送稅額，顯示可能重複扣稅。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289, CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289, server/src/db/database.ts:1455-1559 |
 | S2C_127 | 交易舞台的子碼 u8 | 15 | 交易數量超限 [client-receiver-and-selected-server] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289 |
 | S2C_127 | 交易舞台的子碼 u8 | 16 | 物品已持有 [client-receiver-partial] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC) |
 | S2C_127 | 交易舞台的子碼 u8 | 17 | 交易金額錯誤 [client-receiver-and-selected-server] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC), server/src/handlers/room-handler.ts:1056-1289 |
 | S2C_127 | 交易舞台的子碼 u8 | 18 | 對方背包已滿 [client-receiver-partial] | 直接讀取：無直接欄位讀取；僅描述交易舞台該接收分支，不排除其他階段用途。 | CA.exe.c:327241-327365 (0x0055C714), CA.exe.c:325133-325745 (0x00559DCC) |
-| S2C_242 | 訊息對話框路徑第 1 個 u8 | 10 | 訊息發送成功 [client-receiver-and-selected-server] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8), server/src/handlers/shop-social-handler.ts:1247-1314 |
+| S2C_242 | 訊息對話框路徑第 1 個 u8 | 10 | 訊息發送成功 [client-receiver-and-selected-server] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8), server/src/handlers/shop-social-handler.ts:1274-1341 |
 | S2C_242 | 訊息對話框路徑第 1 個 u8 | 11 | 收件 ID 錯誤 [client-receiver-partial] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8) |
 | S2C_242 | 訊息對話框路徑第 1 個 u8 | 12 | 不能傳訊給自己 [client-receiver-partial] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8) |
 | S2C_242 | 訊息對話框路徑第 1 個 u8 | 13 | 訊息長度錯誤 [client-receiver-partial] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8) |
-| S2C_242 | 訊息對話框路徑第 1 個 u8 | 14 | 收件者信箱已滿 [client-receiver-and-selected-server] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8), server/src/handlers/shop-social-handler.ts:1247-1314 |
+| S2C_242 | 訊息對話框路徑第 1 個 u8 | 14 | 收件者信箱已滿 [client-receiver-and-selected-server] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8), server/src/handlers/shop-social-handler.ts:1274-1341 |
 | S2C_242 | 訊息對話框路徑第 1 個 u8 | 17 | 金額不足 [client-receiver-partial] | 接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139087-139440 (0x004838E8) |
-| S2C_243 | 訊息對話框路徑第 1 個 u8 | 15 | 訊息信箱清單 [client-receiver-and-selected-server] | 已檢視訊息對話框讀 u8 count，逐筆讀 u32、兩個 str、四個 u16、u8，四個 u16 用於月日時間顯示。伺服器同子碼另送公會資料，將等位置填為等級／勝負；不能證明該接收路徑支援公會名冊。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139656-139759 (0x00484465), server/src/handlers/shop-social-handler.ts:1314-1363 |
+| S2C_243 | 訊息對話框路徑第 1 個 u8 | 15 | 訊息信箱清單 [client-receiver-and-selected-server] | 已檢視訊息對話框讀 u8 count，逐筆讀 u32、兩個 str、四個 u16、u8，四個 u16 用於月日時間顯示。伺服器同子碼另送公會資料，將等位置填為等級／勝負；不能證明該接收路徑支援公會名冊。 | CA.exe.c:139759-139794 (0x00484668), CA.exe.c:139656-139759 (0x00484465), server/src/handlers/shop-social-handler.ts:1341-1390 |
 
 ## C→S（187 個聯集項目）
 
 | ID | 工作名稱（來源） | 清單 | 靜態 handler 位置 | 已知差異 |
 |---|---|---|---|---|
-| C2S_000 | 客戶端快取雜湊同步（TCP） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:283 | 所檢視的客戶端呼叫點條件性寫入第 5 個 u32，伺服器只解析 4 個。 |
-| C2S_001 | 伺服器相容指令 1（用途待確認；§6.1 所列為 UDP） [spec-server-curated] | 相容, §6.1 | server/src/handlers/auth-handler.ts:841 | 規格 §6.1 的 1 是 UDP；伺服器 TCP case 1 僅作通用保持連線處理。 |
-| C2S_002 | 主登入／同機多帳號認證 [client-decompiled-partial] | 相容, §6.1 | server/src/handlers/auth-handler.ts:340 | 客戶端有條件式非帳密／OTP 欄位，伺服器目前只解析帳密分支。 |
-| C2S_003 | 帳號 ID 檢查／對話框查詢 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:687 | 一條客戶端路徑附帶 u8，伺服器僅讀取 str。 |
-| C2S_004 | 新帳號／使用者對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:701 | 客戶端依分支寫入多種結構，伺服器按固定格式讀取。 |
-| C2S_005 | 伺服器／頻道切換請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:718 | 規格表：重連／憑證；auth-handler：伺服器資訊請求。 |
-| C2S_006 | 連線帳號／頻道交接 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:564 | — |
-| C2S_007 | 客戶端當機文字資訊通報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:842 | — |
-| C2S_008 | 客戶端當機檔案通報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:843 | — |
-| C2S_009 | 伺服器／頻道資料請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:495 | — |
-| C2S_010 | 登入階段伺服器／頻道選擇 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:513 | — |
-| C2S_011 | Beanfun Web 憑證登入 [client-decompiled-partial] | 相容, §6.1 | server/src/handlers/auth-handler.ts:375 | — |
-| C2S_012 | 客戶端系統資訊收集結果 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:844 | — |
-| C2S_013 | 大廳返回頻道選單 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:514 | — |
-| C2S_014 | 客戶端心跳與數值回報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:476 | — |
-| C2S_015 | 頻道選擇／導向（伺服器） [server-manual] | 相容 | server/src/handlers/auth-handler.ts:515 | — |
-| C2S_016 | 玩家名稱查詢（好友操作後） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1995 | — |
-| C2S_018 | 通用保持連線／系統處理（實際用途待確認） [server-manual] | 相容 | server/src/handlers/auth-handler.ts:845 | — |
-| C2S_020 | 聊天對象／訊息提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2020 | CA.exe.c 的已檢視呼叫點為聊天上下文的兩個 str；舊規格表稱好友清單刷新。 |
-| C2S_021 | 聊天文字提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:468 | 多個未認證管理聊天指令已停用，天梯指令限房主連線，其他指令及封包尚未全面審核。 |
-| C2S_022 | 角色表情符號 (Emotion) 觸發廣播（共 7 處呼叫點） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:511 | — |
-| C2S_027 | 動態公會圖示資料請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:732 | CA.exe.c 直接呼叫點屬動態公會圖示；舊規格表稱消耗品。伺服器 1B 分支未由該呼叫點驗證。 |
+| C2S_000 | 客戶端快取雜湊同步（TCP） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:342 | 所檢視的客戶端呼叫點條件性寫入第 5 個 u32，伺服器只解析 4 個。 |
+| C2S_001 | 伺服器相容指令 1（用途待確認；§6.1 所列為 UDP） [spec-server-curated] | 相容, §6.1 | server/src/handlers/auth-handler.ts:1016 | 規格 §6.1 的 1 是 UDP；伺服器 TCP case 1 僅作通用保持連線處理。 |
+| C2S_002 | 主登入／同機多帳號認證 [client-decompiled-partial] | 相容, §6.1 | server/src/handlers/auth-handler.ts:399 | 客戶端有條件式非帳密／OTP 欄位，伺服器目前只解析帳密分支。 |
+| C2S_003 | 帳號 ID 檢查／對話框查詢 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:862 | 一條客戶端路徑附帶 u8，伺服器僅讀取 str。 |
+| C2S_004 | 新帳號／使用者對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:876 | 客戶端依分支寫入多種結構，伺服器按固定格式讀取。 |
+| C2S_005 | 伺服器／頻道切換請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:893 | 規格表：重連／憑證；auth-handler：伺服器資訊請求。 |
+| C2S_006 | 連線帳號／頻道交接 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:660 | — |
+| C2S_007 | 客戶端當機文字資訊通報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:1017 | — |
+| C2S_008 | 客戶端當機檔案通報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:1018 | — |
+| C2S_009 | 伺服器／頻道資料請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:591 | — |
+| C2S_010 | 登入階段伺服器／頻道選擇 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:609 | — |
+| C2S_011 | Beanfun Web 憑證登入 [client-decompiled-partial] | 相容, §6.1 | server/src/handlers/auth-handler.ts:443 | — |
+| C2S_012 | 客戶端系統資訊收集結果 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:1019 | — |
+| C2S_013 | 大廳返回頻道選單 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:610 | — |
+| C2S_014 | 客戶端心跳與數值回報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:572 | — |
+| C2S_015 | 頻道選擇／導向（伺服器） [server-manual] | 相容 | server/src/handlers/auth-handler.ts:611 | — |
+| C2S_016 | 玩家名稱查詢（好友操作後） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2023 | — |
+| C2S_018 | 通用保持連線／系統處理（實際用途待確認） [server-manual] | 相容 | server/src/handlers/auth-handler.ts:1020 | — |
+| C2S_020 | 聊天對象／訊息提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2048 | CA.exe.c 的已檢視呼叫點為聊天上下文的兩個 str；舊規格表稱好友清單刷新。 |
+| C2S_021 | 聊天文字提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:473 | 多個未認證管理聊天指令已停用，天梯指令限房主連線，其他指令及封包尚未全面審核。 |
+| C2S_022 | 角色表情符號 (Emotion) 觸發廣播（共 7 處呼叫點） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:516 | — |
+| C2S_027 | 動態公會圖示資料請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:907 | CA.exe.c 直接呼叫點屬動態公會圖示；舊規格表稱消耗品。伺服器 1B 分支未由該呼叫點驗證。 |
 | C2S_028 | 動態圖示資料版本回報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/room-handler.ts:780 | CA.exe.c 的已檢視呼叫點屬動態圖示版本分支；舊規格表稱裝備，伺服器另分流裝備／公會圖示。 |
-| C2S_029 | NexonClub 對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:746 | CA.exe.c 的已檢視呼叫點為 NexonClub 兩字串提交；舊規格稱廣播，伺服器作帳號復原。 |
-| C2S_031 | 同機多帳號憑證提交 [client-decompiled-partial] | 相容, §6.1 | server/src/handlers/auth-handler.ts:402 | — |
-| C2S_032 | CEKeyDlg 動態密碼挑戰回覆 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:765 | CA.exe.c 發送 EKey 回覆；舊版規格 §6.1 欄位與反編譯結果不一致；現已修正。auth-handler：姓名／序號預檢，尚非 EKey 處理。 |
-| C2S_033 | CEKeyDlg 動態密碼登入提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:448 | CA.exe.c 發送 EKey 回覆；舊版規格 §6.1 欄位與反編譯結果不一致；現已修正。auth-handler：帳密登入。 |
-| C2S_034 | 使用者對話框 ID／PT ID 檢查 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:792 | 舊規格稱角色名稱；已檢視客戶端為 ID／PT ID 對話框，伺服器按字串解析，欄位格式不同。 |
-| C2S_035 | 新使用者／PT 對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:793 | 舊規格稱建立角色；已檢視客戶端為使用者對話框提交，伺服器未消費所有欄位。 |
-| C2S_036 | 新使用者／PT 對話框字串提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:786 | 已檢視客戶端為兩字串與 u8；舊伺服器的未認證密碼更新已停用，一律回覆失敗。實際語意與合法密碼變更流程仍待確認。 |
-| C2S_037 | 獨立商城連線請求（舊路徑） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:647 | — |
+| C2S_029 | NexonClub 對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:921 | CA.exe.c 的已檢視呼叫點為 NexonClub 兩字串提交；舊規格稱廣播，伺服器作帳號復原。 |
+| C2S_031 | 同機多帳號憑證提交 [client-decompiled-partial] | 相容, §6.1 | server/src/handlers/auth-handler.ts:483 | — |
+| C2S_032 | CEKeyDlg 動態密碼挑戰回覆 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:940 | CA.exe.c 發送 EKey 回覆；舊版規格 §6.1 欄位與反編譯結果不一致；現已修正。auth-handler：姓名／序號預檢，尚非 EKey 處理。 |
+| C2S_033 | CEKeyDlg 動態密碼登入提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:540 | CA.exe.c 發送 EKey 回覆；舊版規格 §6.1 欄位與反編譯結果不一致；現已修正。auth-handler：帳密登入。 |
+| C2S_034 | 使用者對話框 ID／PT ID 檢查 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:967 | 舊規格稱角色名稱；已檢視客戶端為 ID／PT ID 對話框，伺服器按字串解析，欄位格式不同。 |
+| C2S_035 | 新使用者／PT 對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:968 | 舊規格稱建立角色；已檢視客戶端為使用者對話框提交，伺服器未消費所有欄位。 |
+| C2S_036 | 新使用者／PT 對話框字串提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:961 | 已檢視客戶端為兩字串與 u8；舊伺服器的未認證密碼更新已停用，一律回覆失敗。實際語意與合法密碼變更流程仍待確認。 |
+| C2S_037 | 獨立商城連線請求（舊路徑） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:819 | — |
 | C2S_038 | 商城連線身分資料 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:290 | — |
-| C2S_040 | 權限管理器初始化 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:810 | CA.exe.c 的已檢視呼叫點為權限管理器初始化；舊規格稱個人設定變更。 |
-| C2S_044 | 任務視窗選擇／操作 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:821 | CA.exe.c 的已檢視呼叫點為任務視窗；舊規格稱道具交換／合成。伺服器欄位業務語意仍待驗證。 |
-| C2S_046 | 找回密碼對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:747 | CA.exe.c 找回密碼對話框的已檢視呼叫點有 3 個字串；舊規格稱活動序號且記為 4 個字串。 |
-| C2S_047 | 實名／序號檢查對話框提交 [client-decompiled-partial] | 清單 | server/src/handlers/auth-handler.ts:774 | — |
-| C2S_064 | 查詢指定頻道詳細資訊 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1125 | — |
-| C2S_065 | 個人小屋 (MyRoom) 裝潢與個人檔案儲存 (0x5495CD) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1086 | — |
-| C2S_066 | 查詢玩家詳細個人檔案（觸發伺服器回傳 S->C 70 PUserInfoResult） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2045 | — |
-| C2S_067 | 大廳分頁請求 / 房間區段捲動 ([u16 page_idx, u32 filter_mask]) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:534 | — |
-| C2S_068 | 進入/重整指定玩家之個人小屋與背包資料 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:953 | — |
-| C2S_069 | 點擊玩家 UID 查詢簡要狀態 ([u32 uid]) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:991 | — |
-| C2S_070 | 密語 (/w) 或尋找玩家位置 ([u8 cmd_type, str target_id]) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:816 | — |
-| C2S_071 | 大廳模式篩選分頁切換 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1021 | — |
-| C2S_072 | 好友操作與群組設定 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1226 | — |
-| C2S_073 | 角色穿戴部位批次變更 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1147 | — |
-| C2S_074 | P2P / NAT 連線輔助狀態回報 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1162 | — |
-| C2S_075 | 建立遊戲房間（含房名 str、密碼 str、席位陣列，4 種變體詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:576 | — |
-| C2S_076 | 加入指定房間（含密碼房與單機雙人席位請求，詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:671 | — |
-| C2S_077 | 觀戰進房 / 隊伍批次進房請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1174 | — |
-| C2S_078 | 快速配對 (Quick Join) 請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:768 | 規格表：快速配對；程式註解及 room-handler：離開房間／返回大廳。 |
-| C2S_079 | 條件篩選進房 / 建立特殊配對房（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:704 | — |
-| C2S_080 | 懸停/點擊房號查詢房間內成員預覽 ([u16 room_no] -> S->C 65) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1044 | — |
-| C2S_081 | 大廳批次邀請 / 快速組隊請求（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:787 | — |
-| C2S_082 | 商城 / 自由市場物品詳情查詢 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:987 | — |
+| C2S_040 | 權限管理器初始化 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:985 | CA.exe.c 的已檢視呼叫點為權限管理器初始化；舊規格稱個人設定變更。 |
+| C2S_044 | 任務視窗選擇／操作 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:996 | CA.exe.c 的已檢視呼叫點為任務視窗；舊規格稱道具交換／合成。伺服器欄位業務語意仍待驗證。 |
+| C2S_046 | 找回密碼對話框提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/auth-handler.ts:922 | CA.exe.c 找回密碼對話框的已檢視呼叫點有 3 個字串；舊規格稱活動序號且記為 4 個字串。 |
+| C2S_047 | 實名／序號檢查對話框提交 [client-decompiled-partial] | 清單 | server/src/handlers/auth-handler.ts:949 | — |
+| C2S_064 | 查詢指定頻道詳細資訊 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1135 | — |
+| C2S_065 | 個人小屋 (MyRoom) 裝潢與個人檔案儲存 (0x5495CD) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1096 | — |
+| C2S_066 | 查詢玩家詳細個人檔案（觸發伺服器回傳 S->C 70 PUserInfoResult） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2073 | — |
+| C2S_067 | 大廳分頁請求 / 房間區段捲動 ([u16 page_idx, u32 filter_mask]) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:539 | — |
+| C2S_068 | 進入/重整指定玩家之個人小屋與背包資料 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:961 | — |
+| C2S_069 | 點擊玩家 UID 查詢簡要狀態 ([u32 uid]) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:999 | — |
+| C2S_070 | 密語 (/w) 或尋找玩家位置 ([u8 cmd_type, str target_id]) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:824 | — |
+| C2S_071 | 大廳模式篩選分頁切換 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1030 | — |
+| C2S_072 | 好友操作與群組設定 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1253 | — |
+| C2S_073 | 角色穿戴部位批次變更 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1157 | — |
+| C2S_074 | P2P / NAT 連線輔助狀態回報 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1172 | — |
+| C2S_075 | 建立遊戲房間（含房名 str、密碼 str、席位陣列，4 種變體詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:582 | — |
+| C2S_076 | 加入指定房間（含密碼房與單機雙人席位請求，詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:677 | — |
+| C2S_077 | 觀戰進房 / 隊伍批次進房請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1185 | — |
+| C2S_078 | 快速配對 (Quick Join) 請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:775 | 規格表：快速配對；程式註解及 room-handler：離開房間／返回大廳。 |
+| C2S_079 | 條件篩選進房 / 建立特殊配對房（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:711 | — |
+| C2S_080 | 懸停/點擊房號查詢房間內成員預覽 ([u16 room_no] -> S->C 65) [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:1053 | — |
+| C2S_081 | 大廳批次邀請 / 快速組隊請求（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/lobby-handler.ts:795 | — |
+| C2S_082 | 商城 / 自由市場物品詳情查詢 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1014 | — |
 | C2S_083 | 離開當前階段返回上一層 (LeaveStage) [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:411 | — |
 | C2S_084 | 備戰室房主修改房名與房間密碼 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:439 | — |
 | C2S_086 | 備戰室開關席位格子（開放/封閉）或強制踢出玩家 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:498 | — |
@@ -299,7 +299,7 @@
 | C2S_100 | 交易舞台動作提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/room-handler.ts:1056 | 客戶端對話框可送子碼 5 或 2；伺服器未專門處理 5，並將 2 作最終確認。 |
 | C2S_101 | 交換階段對話或取消交易原因 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:1035 | — |
 | C2S_103 | 個人小屋拜訪權限切換 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:998 | — |
-| C2S_104 | 舊規格稱進房邀請回覆；舊 Server 房間管理分支未驗證權限，現一律停用，客戶端語意待核實 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:1442 | 舊版伺服器的房間管理操作未驗證 GM 權限，現已停用所有 C→S 104；合法管理功能與客戶端相容性未確認。 |
+| C2S_104 | 舊規格稱進房邀請回覆；舊 Server 房間管理分支未驗證權限，現一律停用，客戶端語意待核實 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:1443 | 舊版伺服器的房間管理操作未驗證 GM 權限，現已停用所有 C→S 104；合法管理功能與客戶端相容性未確認。 |
 | C2S_105 | 系統檢舉不當言行封包 (0x476AD6) [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:1418 | — |
 | C2S_106 | 動態圖示快取 (fxdynimginfo) 重新請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:1289 | — |
 | C2S_107 | **放置水球 (PlaceBomb, 0x4E8AEF)**（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:203 | — |
@@ -347,106 +347,106 @@
 | C2S_149 | 請求伺服器切換為 UDP Relay 中繼模式 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1865 | — |
 | C2S_150 | 結算畫面結束返回備戰室確認 (ReturnToRoom) [spec-6.1] | 清單, §6.1 | server/src/handlers/room-handler.ts:412 | — |
 | C2S_153 | 回應 S->C 266 之隊伍過關/復活狀態回報 (0x50E705) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1835 | 不足 3 bytes 的負載不再觸發結算；完整負載仍可能在未充分驗證權限或對局狀態下觸發結算。 |
-| C2S_255 | 通用保持連線／系統處理（實際用途待確認） [server-manual] | 相容 | server/src/handlers/auth-handler.ts:846 | — |
-| C2S_261 | 客戶端熱鍵與偏好設定同步請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:661 | — |
-| C2S_269 | 進入商城查詢樂豆點數 (Cash) 與保管箱 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:343 | — |
-| C2S_270 | **商城單一商品購買請求 (CShopStageNew -> 回應 S->C 199 [u8(0), raw(8) VariantTime] 0x0058EBFE)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:521 | — |
-| C2S_271 | **背包持有道具刪除請求 ("SureToDelete" -> 回應 S->C 202 [u8(2), u32 deleted_uid, u32(0)] 0x00547038)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:556 | — |
-| C2S_273 | 商城試穿 / 預覽與離開商城 (sub_op = 1 -> S->C 13) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:410 | — |
-| C2S_274 | 商城/個人小屋單一紙娃娃欄位穿脫 (-> S->C 78 + 196) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:391 | — |
-| C2S_275 | **對話框氣泡道具自訂文字刻印 (CShopTextDlg -> 寫入 UserItem.memo +108)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:646 | — |
-| C2S_276 | 查詢商城購物車 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:318 | — |
-| C2S_277 | 查詢商城持有道具欄 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:352 | — |
-| C2S_278 | 查詢商城收禮紀錄 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:327 | — |
-| C2S_279 | **商城贈送禮物結帳 -> 回應 S->C 238 [str target, u32 shop_id, raw(8) nowVT, u8(0\|23), raw(8) expVT] (0x00537B1C)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:665 | — |
-| C2S_280 | **商城優惠序號兌換 ("UseItemCoupon" -> 回應 S->C 204 0x0053A6F1；嚴禁回傳開啟網頁之 S->C 201)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:489 | — |
-| C2S_281 | 離開商城通知 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:335 | — |
-| C2S_282 | 請求更新動態地圖清單 (fxdynmapinfo.ssd -> 回應 S->C 205) [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:332 | — |
-| C2S_283 | **背包道具 50% Lucci 折價回收 ("SureToSellThis" -> 回應 S->C 212 [u8(0), str name, u32 uid, u32(0), u32 refund] 0x00546D3F)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:611 | — |
-| C2S_284 | CNexonClubDlg 俱樂部綁定 / 變更請求 (0x4BCB70) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2085 | — |
-| C2S_285 | 商城 VIP / 套餐清單查詢 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:360 | — |
-| C2S_286 | 優惠券欄位 / 禮盒開啟請求 (CCouponSlotWnd 0x005B621F) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2071 | — |
-| C2S_288 | 商城購物車多筆批次結帳（隨後伴隨 C->S 337 ["/sc", "UpdateFxItem"] 稽核通知） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:717 | — |
-| C2S_289 | CMyPageDialogBase 開啟個人頁面查詢 (-> S->C 224 + 248) 或全服大聲公廣播 (-> S->C 77) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1922 | — |
-| C2S_290 | 個人資訊視窗 (CUserInfoDlg) 查詢目標 3D 紙娃娃與勝敗場次 -> 回應 S->C 221 (0x0053E0E5) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1840 | — |
-| C2S_292 | CMyPageDialog 儲存玩家自訂自我介紹文字（持久化於 accounts.bio_text，連動 C->S 293 -> S->C 222） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1884 | — |
-| C2S_293 | 個人資訊視窗 (CUserInfoDlg) 查詢目標自介 / 公會與情侶簽名 -> 回應 S->C 222 (0x0053EC90) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1901 | — |
-| C2S_294 | 大廳頻道公告重新查詢 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2107 | — |
-| C2S_295 | 商城推薦商品分頁請求 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:353 | — |
-| C2S_296 | 查詢離線訊息 / 郵件匣 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1624 | — |
-| C2S_297 | 訊息對話框文字提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1247 | 已檢視客戶端為訊息文字提交；伺服器依字串與目標另分流建立公會。 |
-| C2S_298 | 訊息／通知資料請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1314 | 客戶端有 str/u8(0) 及 str/u8(1) 兩種；伺服器忽略後者旗標，另將空負載作公會名冊。 |
-| C2S_299 | 訊息對話框項目操作 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1363 | 所檢視呼叫點為訊息列表 str/u32 操作；伺服器另有公會加入分支。 |
-| C2S_300 | 訊息對話框批次操作 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1406 | 所檢視呼叫點為訊息對話框 str 操作；伺服器另有空負載退出公會分支。 |
-| C2S_301 | 大廳條件式空通知 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1431 | 已檢視大廳呼叫點為條件式空通知，伺服器按關閉商城隧道處理；用途待確認。 |
-| C2S_302 | 情侶系統狀態查詢 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1446 | — |
-| C2S_303 | 商城活動簽到 / 頁面請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1639 | — |
-| C2S_304 | 情侶戒指求婚 / 紀念日留言操作 (0x5BA82D) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1467 | — |
-| C2S_305 | 情侶求婚申請回覆（接受 / 拒絕） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1498 | — |
-| C2S_306 | 解除情侶關係請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1585 | — |
-| C2S_307 | **幸運抽獎卡翻牌 ("RollingGachaponCard%d" -> 回應 S->C 255 0x0053BBD8 SmartStream 單筆獎品 + 4 組卡池展示)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:764 | — |
-| C2S_308 | 關閉幸運抽獎卡 / 樂爆轉蛋視窗通知 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:833 | — |
-| C2S_309 | **商城組合包 / 時效道具續期購買 (-> S->C 199 [u8(0), raw(8) VariantTime])** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:522 | — |
-| C2S_310 | 商城禮物盒清理通知 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2128 | — |
-| C2S_311 | 開啟任務日誌 "OnShowQuest" -> 回應 S->C 248 (0x00551D3C, 28B QuestRecord[] 依 questId 遞減排序) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1648 | — |
-| C2S_312 | 樂爆轉蛋機 (CGachaponDlg / "BasketDlgDefault00") 投券抽獎 -> 回應 S->C 257 (SmartStream 單筆 ShopItem) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1666 | — |
-| C2S_313 | 樂爆轉蛋機 (CGachaponDlg) 查詢卡池清單 -> 回應 S->C 258 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1772 | — |
-| C2S_314 | 樂爆轉蛋機 (CGachaponDlg) 查詢首頁預覽大獎 -> 回應 S->C 259 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1773 | — |
-| C2S_315 | 樂爆轉蛋機 (CGachaponDlg) 切換指定卡池預覽獎項 -> 回應 S->C 259 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1774 | — |
-| C2S_316 | 開啟遊戲內商城隧道請求（台灣版 perm(16)==1，觸發伺服器回傳 S->C 0） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:857 | — |
-| C2S_317 | 關閉遊戲內商城隧道通知 (0x529A40) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:871 | — |
-| C2S_318 | 商城隧道封包外層容器（承載所有 SEND_SHOP 封包，詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:885 | — |
-| C2S_319 | 進入自由市場（伺服器） [server-manual] | 相容 | server/src/handlers/shop-social-handler.ts:1875 | — |
-| C2S_320 | 自由市場快速上架 / 憑證提交 (0x4BB408 -> 回應 S->C 273) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1014 | — |
-| C2S_321 | 進入自由市場 (CUserMarketStage 0x00574380) -> 回應 S->C 270 + 271 + 272 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:916 | — |
-| C2S_322 | 查詢自由市場離線售出結算摘要 -> 回應 S->C 282 (0x004BAD83) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1181 | — |
-| C2S_323 | 查詢自由市場未領取銷售收益明細 -> 回應 S->C 282 (0x004BAD83) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1204 | — |
-| C2S_324 | 進入/離開自由市場狀態同步 (0x5722B3) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:917 | — |
-| C2S_325 | 自由市場分類瀏覽翻頁請求 (0x570B4D -> 回應 S->C 272) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:947 | — |
-| C2S_326 | 自由市場登錄販售商品 (CRegisterItemDlg -> 回應 S->C 273 [u16 err, u32 item_uid]) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1015 | — |
-| C2S_327 | 自由市場取消上架 / 取回商品 (0x56EE29 -> 回應 S->C 274 + 277 + 280) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1124 | — |
-| C2S_328 | 自由市場關鍵字/賣家搜尋商品 (0x56EF5B -> 回應 S->C 275) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:972 | — |
-| C2S_329 | 自由市場領取已售出 Lucci 款項 (CChangeLucciDlg -> 回應 S->C 276 [u16 err, u32 new_lucci, u32 remain]) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1051 | — |
-| C2S_330 | 自由市場一口價購買商品 (0x577C7E -> 買家 S->C 277 + 280、賣家 S->C 279 + 271) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1080 | — |
-| C2S_332 | 全域狀態校驗回應 (0x4B8F3F) [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:671 | — |
-| C2S_333 | 動態 Shellcode 虛擬機執行結果上報（回應 S->C 284） [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:679 | — |
-| C2S_337 | GM 處分視窗提交；Server 現一律忽略 337，包含商城稽核形式，合法處分暫停 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1991 | 舊伺服器以預設為 1 的 vipFlag 當 GM 權限，處分分支可封鎖其他玩家；現一律忽略 337，包含原本已忽略的商城稽核形式。 |
-| C2S_338 | 離開階段附加通知（僅 perm(32)!=0 時發送；台灣版 perm(32)==0 不觸發） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2135 | — |
+| C2S_255 | 通用保持連線／系統處理（實際用途待確認） [server-manual] | 相容 | server/src/handlers/auth-handler.ts:1021 | — |
+| C2S_261 | 客戶端熱鍵與偏好設定同步請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:833 | — |
+| C2S_269 | 進入商城查詢樂豆點數 (Cash) 與保管箱 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:355 | — |
+| C2S_270 | **商城單一商品購買請求 (CShopStageNew -> 回應 S->C 199 [u8(0), raw(8) VariantTime] 0x0058EBFE)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:538 | — |
+| C2S_271 | **背包持有道具刪除請求 ("SureToDelete" -> 回應 S->C 202 [u8(2), u32 deleted_uid, u32(0)] 0x00547038)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:573 | — |
+| C2S_273 | 商城試穿 / 預覽與離開商城 (sub_op = 1 -> S->C 13) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:423 | — |
+| C2S_274 | 商城/個人小屋單一紙娃娃欄位穿脫 (-> S->C 78 + 196) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:404 | — |
+| C2S_275 | **對話框氣泡道具自訂文字刻印 (CShopTextDlg -> 寫入 UserItem.memo +108)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:663 | — |
+| C2S_276 | 查詢商城購物車 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:330 | — |
+| C2S_277 | 查詢商城持有道具欄 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:365 | — |
+| C2S_278 | 查詢商城收禮紀錄 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:339 | — |
+| C2S_279 | **商城贈送禮物結帳 -> 回應 S->C 238 [str target, u32 shop_id, raw(8) nowVT, u8(0\|23), raw(8) expVT] (0x00537B1C)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:682 | — |
+| C2S_280 | **商城優惠序號兌換 ("UseItemCoupon" -> 回應 S->C 204 0x0053A6F1；嚴禁回傳開啟網頁之 S->C 201)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:506 | — |
+| C2S_281 | 離開商城通知 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:347 | — |
+| C2S_282 | 請求更新動態地圖清單 (fxdynmapinfo.ssd -> 回應 S->C 205) [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:391 | — |
+| C2S_283 | **背包道具 50% Lucci 折價回收 ("SureToSellThis" -> 回應 S->C 212 [u8(0), str name, u32 uid, u32(0), u32 refund] 0x00546D3F)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:628 | — |
+| C2S_284 | CNexonClubDlg 俱樂部綁定 / 變更請求 (0x4BCB70) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2113 | — |
+| C2S_285 | 商城 VIP / 套餐清單查詢 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:373 | — |
+| C2S_286 | 優惠券欄位 / 禮盒開啟請求 (CCouponSlotWnd 0x005B621F) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2099 | — |
+| C2S_288 | 商城購物車多筆批次結帳（隨後伴隨 C->S 337 ["/sc", "UpdateFxItem"] 稽核通知） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:734 | — |
+| C2S_289 | CMyPageDialogBase 開啟個人頁面查詢 (-> S->C 224 + 248) 或全服大聲公廣播 (-> S->C 77) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1950 | — |
+| C2S_290 | 個人資訊視窗 (CUserInfoDlg) 查詢目標 3D 紙娃娃與勝敗場次 -> 回應 S->C 221 (0x0053E0E5) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1867 | — |
+| C2S_292 | CMyPageDialog 儲存玩家自訂自我介紹文字（持久化於 accounts.bio_text，連動 C->S 293 -> S->C 222） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1912 | — |
+| C2S_293 | 個人資訊視窗 (CUserInfoDlg) 查詢目標自介 / 公會與情侶簽名 -> 回應 S->C 222 (0x0053EC90) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1929 | — |
+| C2S_294 | 大廳頻道公告重新查詢 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2135 | — |
+| C2S_295 | 商城推薦商品分頁請求 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:366 | — |
+| C2S_296 | 查詢離線訊息 / 郵件匣 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1651 | — |
+| C2S_297 | 訊息對話框文字提交 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1274 | 已檢視客戶端為訊息文字提交；伺服器依字串與目標另分流建立公會。 |
+| C2S_298 | 訊息／通知資料請求 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1341 | 客戶端有 str/u8(0) 及 str/u8(1) 兩種；伺服器忽略後者旗標，另將空負載作公會名冊。 |
+| C2S_299 | 訊息對話框項目操作 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1390 | 所檢視呼叫點為訊息列表 str/u32 操作；伺服器另有公會加入分支。 |
+| C2S_300 | 訊息對話框批次操作 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1433 | 所檢視呼叫點為訊息對話框 str 操作；伺服器另有空負載退出公會分支。 |
+| C2S_301 | 大廳條件式空通知 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1458 | 已檢視大廳呼叫點為條件式空通知，伺服器按關閉商城隧道處理；用途待確認。 |
+| C2S_302 | 情侶系統狀態查詢 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1473 | — |
+| C2S_303 | 商城活動簽到 / 頁面請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1666 | — |
+| C2S_304 | 情侶戒指求婚 / 紀念日留言操作 (0x5BA82D) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1494 | — |
+| C2S_305 | 情侶求婚申請回覆（接受 / 拒絕） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1525 | — |
+| C2S_306 | 解除情侶關係請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1612 | — |
+| C2S_307 | **幸運抽獎卡翻牌 ("RollingGachaponCard%d" -> 回應 S->C 255 0x0053BBD8 SmartStream 單筆獎品 + 4 組卡池展示)** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:781 | — |
+| C2S_308 | 關閉幸運抽獎卡 / 樂爆轉蛋視窗通知 (SEND_SHOP) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:850 | — |
+| C2S_309 | **商城組合包 / 時效道具續期購買 (-> S->C 199 [u8(0), raw(8) VariantTime])** [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:539 | — |
+| C2S_310 | 商城禮物盒清理通知 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2156 | — |
+| C2S_311 | 開啟任務日誌 "OnShowQuest" -> 回應 S->C 248 (0x00551D3C, 28B QuestRecord[] 依 questId 遞減排序) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1675 | — |
+| C2S_312 | 樂爆轉蛋機 (CGachaponDlg / "BasketDlgDefault00") 投券抽獎 -> 回應 S->C 257 (SmartStream 單筆 ShopItem) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1693 | — |
+| C2S_313 | 樂爆轉蛋機 (CGachaponDlg) 查詢卡池清單 -> 回應 S->C 258 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1799 | — |
+| C2S_314 | 樂爆轉蛋機 (CGachaponDlg) 查詢首頁預覽大獎 -> 回應 S->C 259 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1800 | — |
+| C2S_315 | 樂爆轉蛋機 (CGachaponDlg) 切換指定卡池預覽獎項 -> 回應 S->C 259 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1801 | — |
+| C2S_316 | 開啟遊戲內商城隧道請求（台灣版 perm(16)==1，觸發伺服器回傳 S->C 0） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:874 | — |
+| C2S_317 | 關閉遊戲內商城隧道通知 (0x529A40) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:894 | — |
+| C2S_318 | 商城隧道封包外層容器（承載所有 SEND_SHOP 封包，詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:909 | — |
+| C2S_319 | 進入自由市場（伺服器） [server-manual] | 相容 | server/src/handlers/shop-social-handler.ts:1902 | — |
+| C2S_320 | 自由市場快速上架 / 憑證提交 (0x4BB408 -> 回應 S->C 273) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1041 | — |
+| C2S_321 | 進入自由市場 (CUserMarketStage 0x00574380) -> 回應 S->C 270 + 271 + 272 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:940 | — |
+| C2S_322 | 查詢自由市場離線售出結算摘要 -> 回應 S->C 282 (0x004BAD83) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1208 | — |
+| C2S_323 | 查詢自由市場未領取銷售收益明細 -> 回應 S->C 282 (0x004BAD83) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1231 | — |
+| C2S_324 | 進入/離開自由市場狀態同步 (0x5722B3) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:941 | — |
+| C2S_325 | 自由市場分類瀏覽翻頁請求 (0x570B4D -> 回應 S->C 272) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:972 | — |
+| C2S_326 | 自由市場登錄販售商品 (CRegisterItemDlg -> 回應 S->C 273 [u16 err, u32 item_uid]) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1042 | — |
+| C2S_327 | 自由市場取消上架 / 取回商品 (0x56EE29 -> 回應 S->C 274 + 277 + 280) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1151 | — |
+| C2S_328 | 自由市場關鍵字/賣家搜尋商品 (0x56EF5B -> 回應 S->C 275) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:998 | — |
+| C2S_329 | 自由市場領取已售出 Lucci 款項 (CChangeLucciDlg -> 回應 S->C 276 [u16 err, u32 new_lucci, u32 remain]) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1078 | — |
+| C2S_330 | 自由市場一口價購買商品 (0x577C7E -> 買家 S->C 277 + 280、賣家 S->C 279 + 271) [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:1107 | — |
+| C2S_332 | 全域狀態校驗回應 (0x4B8F3F) [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:846 | — |
+| C2S_333 | 動態 Shellcode 虛擬機執行結果上報（回應 S->C 284） [spec-6.1] | 清單, §6.1 | server/src/handlers/auth-handler.ts:854 | — |
+| C2S_337 | GM 處分視窗提交；Server 現一律忽略 337，包含商城稽核形式，合法處分暫停 [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2019 | 舊伺服器以預設為 1 的 vipFlag 當 GM 權限，處分分支可封鎖其他玩家；現一律忽略 337，包含原本已忽略的商城稽核形式。 |
+| C2S_338 | 離開階段附加通知（僅 perm(32)!=0 時發送；台灣版 perm(32)==0 不觸發） [spec-6.1] | 清單, §6.1 | server/src/handlers/shop-social-handler.ts:2163 | — |
 
 ## S→C（245 個聯集項目）
 
 | ID | 工作名稱（來源） | 清單 | 客戶端規格路由 | 靜態 builder／寫入位置 | 已知差異 |
 |---|---|---|---|---|---|
-| S2C_000 | 商城隧道握手 [server-manual] | 清單, §7.1 | ShopTunnel(vt+180), CStage:VSLOT+180(0x4B9CE2) | server/src/handlers/shop-social-handler.ts:860 | — |
-| S2C_001 | multisvr.ssd 同步 [server-manual] | §7.1 | SyncInit(0x5A1E40) | server/src/handlers/auth-handler.ts:310 | — |
-| S2C_002 | csysstr.ssd 同步 [server-manual] | 清單, §7.1 | SyncInit(0x5A1E40) | server/src/handlers/auth-handler.ts:300 | — |
-| S2C_004 | LoginSuccess [server-builder-name] | 清單, §7.1 | CLoginStageChina:0x563721 ; CLoginStage:0x567400 ; CWebLoginProc:0x5B2878 | sendLoginSuccessS2C4 @ server/src/handlers/auth-handler.ts:52 | — |
+| S2C_000 | 商城隧道握手 [server-manual] | 清單, §7.1 | ShopTunnel(vt+180), CStage:VSLOT+180(0x4B9CE2) | server/src/handlers/shop-social-handler.ts:883 | — |
+| S2C_001 | multisvr.ssd 同步 [server-manual] | §7.1 | SyncInit(0x5A1E40) | server/src/handlers/auth-handler.ts:369 | — |
+| S2C_002 | csysstr.ssd 同步 [server-manual] | 清單, §7.1 | SyncInit(0x5A1E40) | server/src/handlers/auth-handler.ts:359 | — |
+| S2C_004 | LoginSuccess [server-builder-name] | 清單, §7.1 | CLoginStageChina:0x563721 ; CLoginStage:0x567400 ; CWebLoginProc:0x5B2878 | sendLoginSuccessS2C4 @ server/src/handlers/auth-handler.ts:54 | — |
 | S2C_005 | CheckLoginIdResult [server-builder-name] | 清單, §7.1 | CLoginStageChina:0x5628E2 ; CLoginStage:0x566975 | buildCheckLoginIdResultPacketS2C5 @ server/src/models/types.ts:2023 | — |
 | S2C_006 | RegisterAccountResult [server-builder-name] | 清單, §7.1 | CLoginStageChina:0x562B2C ; CLoginStage:0x5690F0 | buildRegisterAccountResultPacketS2C6 @ server/src/models/types.ts:2036 | — |
-| S2C_007 | 頻道伺服器導向 [server-manual] | 清單, §7.1 | CChattingStage:0x4B3BF9 ; CSessionStage:0x4B7B3E ; CLobbyStage:0x4C55BA ; CExchangeStage:0x4B7B3E ; CSelectServerStage:0x56C0C8 | server/src/handlers/auth-handler.ts:553 | — |
-| S2C_009 | 伺服器時間／保持連線回應（伺服器） [server-manual] | 清單, §7.1 | CStage:0x4B8D42 | server/src/handlers/auth-handler.ts:848 | — |
-| S2C_010 | 頻道清單 [server-manual] | 清單, §7.1 | CStage:0x5D42CF ; CWebLoginProc:0x5D42CF | server/src/handlers/auth-handler.ts:37 | — |
+| S2C_007 | 頻道伺服器導向 [server-manual] | 清單, §7.1 | CChattingStage:0x4B3BF9 ; CSessionStage:0x4B7B3E ; CLobbyStage:0x4C55BA ; CExchangeStage:0x4B7B3E ; CSelectServerStage:0x56C0C8 | server/src/handlers/auth-handler.ts:649 | — |
+| S2C_009 | 伺服器時間／保持連線回應（伺服器） [server-manual] | 清單, §7.1 | CStage:0x4B8D42 | server/src/handlers/auth-handler.ts:1023 | — |
+| S2C_010 | 頻道清單 [server-manual] | 清單, §7.1 | CStage:0x5D42CF ; CWebLoginProc:0x5D42CF | server/src/handlers/auth-handler.ts:39 | — |
 | S2C_011 | LoginServerInfo [server-builder-name] | 清單, §7.1 | CLoginStageChina:0x56442A ; CLoginStage:0x567B0F ; CWebLoginProc:0x5B2978 | buildLoginServerInfoPacketS2C11 @ server/src/models/types.ts:2047 | — |
-| S2C_012 | 頻道人數 [server-manual] | 清單, §7.1 | CStage:0x5D4139 ; CLoginStageChina:0x5623C3 ; CLoginStage:0x565E9A ; CSelectServerStage:0x56AB92 ; CWebLoginProc:0x5B2576 | server/src/handlers/auth-handler.ts:44 | — |
-| S2C_013 | 進入大廳 [server-manual] | 清單, §7.1 | CStage:VSLOT+192(0x4B96B1) | server/src/handlers/auth-handler.ts:142, server/src/handlers/shop-social-handler.ts:477 | — |
+| S2C_012 | 頻道人數 [server-manual] | 清單, §7.1 | CStage:0x5D4139 ; CLoginStageChina:0x5623C3 ; CLoginStage:0x565E9A ; CSelectServerStage:0x56AB92 ; CWebLoginProc:0x5B2576 | server/src/handlers/auth-handler.ts:46 | — |
+| S2C_013 | 進入大廳 [server-manual] | 清單, §7.1 | CStage:VSLOT+192(0x4B96B1) | server/src/handlers/auth-handler.ts:201, server/src/handlers/shop-social-handler.ts:494 | — |
 | S2C_014 | NoopAck [server-builder-name] | 清單, §7.1 | CStage:VSLOT+200() | buildNoopAckPacketS2C14 @ server/src/models/types.ts:2407 | — |
 | S2C_015 | GuildUserOnlyPopup [server-builder-name] | 清單, §7.1 | CLobbyStage:0x4C5DE7 ; CSelectServerStage:0x56C786 | buildGuildUserOnlyPopupPacketS2C15 @ server/src/models/types.ts:1491 | — |
-| S2C_016 | 玩家與裝備資料同步 [server-manual] | 清單, §7.1 | CStage:0x4BB82A | server/src/admin/admin-handler.ts:266, server/src/handlers/auth-handler.ts:102, server/src/handlers/auth-handler.ts:415 | — |
-| S2C_017 | 進入商城 [server-manual] | 清單, §7.1 | CStage:0x4B96E5 | server/src/handlers/shop-social-handler.ts:306, server/src/handlers/shop-social-handler.ts:345 | — |
-| S2C_018 | 心跳回應 [server-manual] | 清單, §7.1 | CStage:INLINE@0x4BDBF5 | server/src/handlers/auth-handler.ts:487 | — |
+| S2C_016 | 玩家與裝備資料同步 [server-manual] | 清單, §7.1 | CStage:0x4BB82A | server/src/admin/admin-handler.ts:266, server/src/handlers/auth-handler.ts:161, server/src/handlers/auth-handler.ts:507 | — |
+| S2C_017 | 進入商城 [server-manual] | 清單, §7.1 | CStage:0x4B96E5 | server/src/handlers/shop-social-handler.ts:318, server/src/handlers/shop-social-handler.ts:358 | — |
+| S2C_018 | 心跳回應 [server-manual] | 清單, §7.1 | CStage:INLINE@0x4BDBF5 | server/src/handlers/auth-handler.ts:583 | — |
 | S2C_019 | LocalPlayerProfileSync [server-builder-name] | 清單, §7.1 | CStage:VSLOT+220(0x4BA3BA) | buildLocalPlayerProfileSyncPacketS2C19 @ server/src/models/types.ts:1500 | — |
 | S2C_020 | TopGuildEmblemCache [server-builder-name] | 清單, §7.1 | CStage:0x4B9D2B | buildTopGuildEmblemCachePacketS2C20 @ server/src/models/types.ts:1530 | — |
-| S2C_021 | 聊天訊息 [server-manual] | 清單, §7.1 | CChatStage:0x4B070C ; CSessionStage:0x4B719E ; CGameStage:0x4F4D49 ; CExchangeStage:0x4B719E | server/src/handlers/lobby-handler.ts:77, server/src/handlers/lobby-handler.ts:486, server/src/handlers/lobby-handler.ts:495 | — |
+| S2C_021 | 聊天訊息 [server-manual] | 清單, §7.1 | CChatStage:0x4B070C ; CSessionStage:0x4B719E ; CGameStage:0x4F4D49 ; CExchangeStage:0x4B719E | server/src/handlers/lobby-handler.ts:77, server/src/handlers/lobby-handler.ts:491, server/src/handlers/lobby-handler.ts:500 | — |
 | S2C_022 | LadderDisconnectAlert [server-builder-name] | 清單, §7.1 | CStage:VSLOT+212(0x4BB98F) | buildLadderDisconnectAlertPacketS2C22 @ server/src/models/types.ts:1548 | — |
-| S2C_023 | 密語訊息 [server-manual] | 清單, §7.1 | CChatStage:0x4A8727 ; CGameStage:0x4F4F4B | server/src/handlers/lobby-handler.ts:827, server/src/handlers/shop-social-handler.ts:2028 | — |
-| S2C_024 | 密語失敗／目標狀態 [server-manual] | 清單, §7.1 | CChatStage:0x4AE106 | server/src/handlers/lobby-handler.ts:832, server/src/handlers/shop-social-handler.ts:2033 | — |
-| S2C_025 | 房間邀請 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C7D37 | server/src/handlers/lobby-handler.ts:1028 | — |
+| S2C_023 | 密語訊息 [server-manual] | 清單, §7.1 | CChatStage:0x4A8727 ; CGameStage:0x4F4F4B | server/src/handlers/lobby-handler.ts:835, server/src/handlers/shop-social-handler.ts:2056 | — |
+| S2C_024 | 密語失敗／目標狀態 [server-manual] | 清單, §7.1 | CChatStage:0x4AE106 | server/src/handlers/lobby-handler.ts:840, server/src/handlers/shop-social-handler.ts:2061 | — |
+| S2C_025 | 房間邀請 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C7D37 | server/src/handlers/lobby-handler.ts:1037 | — |
 | S2C_026 | ChatStageKeyedNotice [server-builder-name] | 清單, §7.1 | CChatStage:0x4AC937 | buildChatStageKeyedNoticePacketS2C26 @ server/src/models/types.ts:1566 | — |
 | S2C_027 | ChatGoldFlagNotice [server-builder-name] | 清單, §7.1 | CChatStage:0x4AC9BE | buildChatGoldFlagNoticePacketS2C27 @ server/src/models/types.ts:1580 | — |
 | S2C_028 | ChatConsoleLine [server-builder-name] | 清單, §7.1 | CChatStage:0x4AA81D | buildChatConsoleLinePacketS2C28 @ server/src/models/types.ts:1594 | — |
 | S2C_029 | EventNoticePopup [server-builder-name] | 清單, §7.1 | CLobbyStage:0x4C5EB3 | buildEventNoticePopupPacketS2C29 @ server/src/models/types.ts:1173 | — |
-| S2C_031 | 對戰系統訊息（伺服器） [server-manual] | 清單, §7.1 | CChatStage:0x4AE20E | server/src/models/world-state.ts:1654 | — |
-| S2C_032 | 系統公告 [server-manual] | 清單, §7.1 | CStage:VSLOT+224(0x4BBAE1) ; CLobbyStage:VSLOT+224(0x4C5CD4) | server/src/models/world-state.ts:351, server/src/models/world-state.ts:364 | — |
+| S2C_031 | 對戰系統訊息（伺服器） [server-manual] | 清單, §7.1 | CChatStage:0x4AE20E | server/src/models/world-state.ts:1673 | — |
+| S2C_032 | 系統公告 [server-manual] | 清單, §7.1 | CStage:VSLOT+224(0x4BBAE1) ; CLobbyStage:VSLOT+224(0x4C5CD4) | server/src/models/world-state.ts:370, server/src/models/world-state.ts:383 | — |
 | S2C_033 | DynamicResourceBlob / GuildEmblemDynI16 [server-builder-name] | 清單, §7.1 | CStage:VSLOT+216(0x4B8D5F) | buildDynamicResourceBlobPacketS2C33 @ server/src/models/types.ts:1604, buildGuildEmblemDynI16PacketS2C33 @ server/src/models/types.ts:2390 | — |
 | S2C_034 | ExchangeErrorNotice [server-builder-name] | 清單, §7.1 | CExchangeStage:0x55B6DB ; CGlobalSub_46C2AD:0x46BBB1 | buildExchangeErrorNoticePacketS2C34 @ server/src/models/types.ts:1621 | — |
 | S2C_040 | MaintenanceNotice [server-builder-name] | 清單, §7.1 | CLoginStageChina:0x5643A0 | buildMaintenanceNoticePacketS2C40 @ server/src/models/types.ts:2418 | — |
@@ -460,41 +460,41 @@
 | S2C_049 | WhisperEchoLine [server-builder-name] | 清單, §7.1 | CChatStage:0x4ABB7B | buildWhisperEchoLinePacketS2C49 @ server/src/models/types.ts:1639 | — |
 | S2C_050 | PermissionManSync [server-builder-name] | 清單, §7.1 | CStage:0x4A27CB | buildPermissionManSyncPacketS2C50 @ server/src/models/types.ts:2075 | — |
 | S2C_052 | SelectServerBonusSync [server-builder-name] | 清單, §7.1 | CSelectServerStage:0x4B9D05 | buildSelectServerBonusSyncPacketS2C52 @ server/src/models/types.ts:2092 | — |
-| S2C_053 | filterstr.ssd 同步 [server-manual] | §7.1 | SyncInit(0x5A1E40) | server/src/handlers/auth-handler.ts:320 | — |
+| S2C_053 | filterstr.ssd 同步 [server-manual] | §7.1 | SyncInit(0x5A1E40) | server/src/handlers/auth-handler.ts:379 | — |
 | S2C_055 | NoopAck [server-builder-name] | 清單 | — | buildNoopAckPacketS2C55 @ server/src/models/types.ts:2410 | — |
 | S2C_057 | ServerScheduleReport [server-builder-name] | 清單, §7.1 | CChatStage:0x4A9D9E | buildServerScheduleReportPacketS2C57 @ server/src/models/types.ts:1650 | — |
 | S2C_058 | GachaponJackpotBroadcast [server-builder-name] | 清單, §7.1 | CChatStage:0x4A8537 | buildGachaponJackpotBroadcastPacketS2C58 @ server/src/models/types.ts:1684 | — |
 | S2C_059 | LoginAccountDialogNotice [server-builder-name] | 清單, §7.1 | CLoginStage:0x565F02 | buildLoginAccountDialogNoticePacketS2C59 @ server/src/models/types.ts:2106 | — |
-| S2C_060 | 離線郵件清單 [server-manual] | 清單, §7.1 | CStage:0x5D9F0B | server/src/handlers/shop-social-handler.ts:1627 | — |
+| S2C_060 | 離線郵件清單 [server-manual] | 清單, §7.1 | CStage:0x5D9F0B | server/src/handlers/shop-social-handler.ts:1654 | — |
 | S2C_061 | LoginFindPasswordResult [server-builder-name] | 清單, §7.1 | CLoginStage:0x567CCD | buildLoginFindPasswordResultPacketS2C61 @ server/src/models/types.ts:2123 | — |
 | S2C_062 | CheckSsnResult [server-builder-name] | 清單, §7.1 | CLoginSub_4944F3:0x494079 | buildCheckSsnResultPacketS2C62 @ server/src/models/types.ts:2141 | — |
 | S2C_063 | CatalogAndInventoryUserItemMan [server-builder-name] | 清單, §7.1 | CStage:0x4B9654 ; CWebLoginProc:0x598BEC | buildCatalogAndInventoryUserItemManPacketS2C63 @ server/src/models/types.ts:2153 | — |
 | S2C_065 | GuildCacheInfo [server-builder-name] | 清單, §7.1 | CStage:0x4B976C | buildGuildCacheInfoPacketS2C65 @ server/src/models/types.ts:1085 | — |
 | S2C_066 | FriendRoster [server-builder-name] | 清單, §7.1 | CStage:0x4A51B5 | sendFriendRosterS2C66 @ server/src/handlers/shop-social-handler.ts:45 | — |
 | S2C_067 | LobbyBusyUnlock [server-builder-name] | 清單, §7.1 | CLobbyStage:0x4C192A | buildLobbyBusyUnlockPacketS2C67 @ server/src/models/types.ts:1702 | — |
-| S2C_069 | 大廳等候玩家分頁 [server-manual] | 清單, §7.1 | CStage:0x4A5114 | server/src/handlers/lobby-handler.ts:1010, server/src/handlers/lobby-handler.ts:1133 | — |
+| S2C_069 | 大廳等候玩家分頁 [server-manual] | 清單, §7.1 | CStage:0x4A5114 | server/src/handlers/lobby-handler.ts:1019, server/src/handlers/lobby-handler.ts:1143 | — |
 | S2C_070 | UserInfoResult [server-builder-name] | 清單, §7.1 | CPacketFactory_92E710:PUserInfoResult | buildUserInfoResultPacketS2C70 @ server/src/models/types.ts:754 | — |
 | S2C_071 | FindUser [server-builder-name] | 清單, §7.1 | CChatStage:0x4ACB63 ; CShopSub_54055D:0x5403BB ; CShopSub_54D634:0x54D47F | buildFindUserPacketS2C71 @ server/src/models/types.ts:709 | — |
-| S2C_073 | 交易邀請／回覆 [server-manual] | 清單, §7.1 | CChatStage:VSLOT+320(0x4AF840) | server/src/handlers/lobby-handler.ts:843, server/src/handlers/lobby-handler.ts:850, server/src/handlers/lobby-handler.ts:861 | — |
-| S2C_075 | 返回伺服器選單／到期道具資訊 [server-manual] | 清單, §7.1 | CStage:0x4B94A6 | server/src/handlers/auth-handler.ts:523 | — |
-| S2C_076 | 頻道清單與連線資料 [server-manual] | 清單, §7.1 | CStage:0x4B945F | server/src/handlers/auth-handler.ts:500 | — |
-| S2C_077 | 大聲公／公告 [server-manual] | 清單, §7.1 | CChatStage:0x4A9245 | server/src/models/world-state.ts:435 | — |
+| S2C_073 | 交易邀請／回覆 [server-manual] | 清單, §7.1 | CChatStage:VSLOT+320(0x4AF840) | server/src/handlers/lobby-handler.ts:851, server/src/handlers/lobby-handler.ts:858, server/src/handlers/lobby-handler.ts:869 | — |
+| S2C_075 | 返回伺服器選單／到期道具資訊 [server-manual] | 清單, §7.1 | CStage:0x4B94A6 | server/src/handlers/auth-handler.ts:619 | — |
+| S2C_076 | 頻道清單與連線資料 [server-manual] | 清單, §7.1 | CStage:0x4B945F | server/src/handlers/auth-handler.ts:596 | — |
+| S2C_077 | 大聲公／公告 [server-manual] | 清單, §7.1 | CChatStage:0x4A9245 | server/src/models/world-state.ts:454 | — |
 | S2C_078 | EquippedSlots [server-builder-name] | 清單, §7.1 | CStage:0x4B990D | buildEquippedSlotsPacketS2C78or262 @ server/src/models/types.ts:1155 | — |
-| S2C_079 | 建立房間結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C3F09 | server/src/handlers/lobby-handler.ts:442, server/src/handlers/lobby-handler.ts:639, server/src/handlers/lobby-handler.ts:651 | — |
-| S2C_080 | 加入房間結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C77C2 | server/src/handlers/lobby-handler.ts:325, server/src/handlers/lobby-handler.ts:331, server/src/handlers/lobby-handler.ts:340 | — |
-| S2C_081 | 練習房建立結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C4635 | server/src/handlers/lobby-handler.ts:804 | — |
+| S2C_079 | 建立房間結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C3F09 | server/src/handlers/lobby-handler.ts:447, server/src/handlers/lobby-handler.ts:645, server/src/handlers/lobby-handler.ts:657 | — |
+| S2C_080 | 加入房間結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C77C2 | server/src/handlers/lobby-handler.ts:329, server/src/handlers/lobby-handler.ts:335, server/src/handlers/lobby-handler.ts:344 | — |
+| S2C_081 | 練習房建立結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C4635 | server/src/handlers/lobby-handler.ts:812 | — |
 | S2C_082 | 頻道房間清單 [server-manual] | 清單, §7.1 | CLobbyStage:VSLOT+340(0x4BF7E1,0x4C1E57) | server/src/models/types.ts:604 | — |
 | S2C_083 | RoomDetail [server-builder-name] | 清單, §7.1 | CLobbyStage:0x4C3DEB | buildRoomDetailPacketS2C83 @ server/src/models/types.ts:659 | — |
 | S2C_084 | 聊天房間列表項目 [server-manual] | 清單, §7.1 | CLobbyStage:VSLOT+344(0x4BF831,0x4C1E90) | server/src/models/types.ts:591 | — |
-| S2C_085 | 房間預覽 [server-manual] | 清單, §7.1 | CLobbyStage:VSLOT+348(0x4BF881,0x4C3ED0) | server/src/handlers/lobby-handler.ts:1064 | — |
-| S2C_086 | 房間從列表移除 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C2722 | server/src/models/world-state.ts:711, server/src/models/world-state.ts:733, server/src/models/world-state.ts:2385 | — |
+| S2C_085 | 房間預覽 [server-manual] | 清單, §7.1 | CLobbyStage:VSLOT+348(0x4BF881,0x4C3ED0) | server/src/handlers/lobby-handler.ts:1074 | — |
+| S2C_086 | 房間從列表移除 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C2722 | server/src/models/world-state.ts:730, server/src/models/world-state.ts:752, server/src/models/world-state.ts:2404 | — |
 | S2C_087 | PrepareStageGuild [server-builder-name] | 清單, §7.1 | CPrepareStageGuild:0x4CF9D8 | buildPrepareStageGuildPacketS2C87 @ server/src/handlers/lobby-handler.ts:52 | — |
-| S2C_088 | 公會房建立結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C4B28 | server/src/handlers/lobby-handler.ts:710, server/src/handlers/lobby-handler.ts:736 | — |
-| S2C_089 | 本機玩家天梯分數 [server-manual] | 清單, §7.1 | CStage:0x4B992F | server/src/handlers/lobby-handler.ts:1166 | — |
+| S2C_088 | 公會房建立結果 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C4B28 | server/src/handlers/lobby-handler.ts:717, server/src/handlers/lobby-handler.ts:743 | — |
+| S2C_089 | 本機玩家天梯分數 [server-manual] | 清單, §7.1 | CStage:0x4B992F | server/src/handlers/lobby-handler.ts:1177 | — |
 | S2C_093 | 房間設定變更 [server-manual] | 清單, §7.1 | CPrepareStage:0x4DA6E0 | server/src/handlers/room-handler.ts:464 | — |
 | S2C_099 | 離開房間／階段轉換 [server-manual] | 清單, §7.1 | CStage:0x4B9D81 ; CShopStageNew:0x536E2E ; CUserMarketStage:0x57271B | server/src/admin/room-control.ts:348, server/src/handlers/room-handler.ts:425, server/src/handlers/room-handler.ts:587 | — |
 | S2C_102 | 房間玩家資料 [server-manual] | 清單, §7.1 | CChattingStage:VSLOT+328(0x4B89E4) ; CSessionStage:VSLOT+328(0x4B71EE,0x4B89E4) ; CExchangeStage:VSLOT+328(0x4B89E4) | server/src/models/types.ts:629 | — |
-| S2C_103 | 房間玩家離開／房主狀態 [server-manual] | 清單, §7.1 | CChattingStage:VSLOT+336(0x4B2CD1) ; CSessionStage:VSLOT+336(0x4B789B) ; CShopStageNew:0x53660B ; CExchangeStage:VSLOT+336(0x55948F) | server/src/handlers/room-handler.ts:572, server/src/models/world-state.ts:764 | — |
+| S2C_103 | 房間玩家離開／房主狀態 [server-manual] | 清單, §7.1 | CChattingStage:VSLOT+336(0x4B2CD1) ; CSessionStage:VSLOT+336(0x4B789B) ; CShopStageNew:0x53660B ; CExchangeStage:VSLOT+336(0x55948F) | server/src/handlers/room-handler.ts:572, server/src/models/world-state.ts:783 | — |
 | S2C_104 | RoomSlotSync [server-builder-name] | 清單, §7.1 | CChattingStage:VSLOT+352(0x4B45B9) ; CPrepareStagePractice:VSLOT+352(0x4D0980) ; CPrepareStage:VSLOT+352(0x4D9D08) ; CGameStage:0x4EAA5E ; CExchangeStage:VSLOT+352(0x5587CA) | buildRoomSlotSyncPacketS2C104 @ server/src/models/types.ts:1406 | — |
 | S2C_105 | 房間席位隊伍／狀態 [server-manual] | 清單, §7.1 | CChattingStage:0x4B2138 ; CPrepareStage:0x4D4434 ; CExchangeStage:0x4B858E | server/src/handlers/room-handler.ts:666, server/src/handlers/room-handler.ts:1370 | — |
 | S2C_106 | 角色變更結果 [server-manual] | 清單, §7.1 | CChattingStage:VSLOT+340(0x4B21E6) ; CPrepareStagePractice:VSLOT+340(0x4D089D) ; CPrepareStage:VSLOT+340(0x4D35DA) ; CExchangeStage:VSLOT+340(0x557D5E) | server/src/handlers/room-handler.ts:688 | — |
@@ -508,17 +508,17 @@
 | S2C_114 | 房間名稱更新 [server-manual] | 清單, §7.1 | CChattingStage:0x4B3509 ; CPrepareStage:0x4D56AA ; CExchangeStage:0x559947 | server/src/admin/room-control.ts:274, server/src/handlers/lobby-handler.ts:275, server/src/handlers/room-handler.ts:475 | — |
 | S2C_115 | 聊天房座位／姿勢更新 [server-manual] | 清單, §7.1 | CChattingStage:0x4B17D9 ; CPrepareStage:0x4D2190 ; CGameStage:0x4EA184 ; CExchangeStage:0x557A68 | server/src/handlers/lobby-handler.ts:284, server/src/handlers/room-handler.ts:955, server/src/handlers/room-handler.ts:970 | — |
 | S2C_116 | HostAfkWarning [server-builder-name] | 清單, §7.1 | CChattingStage:0x4B359C ; CPrepareStage:0x4D573D ; CShopStageNew:0x538951 ; CExchangeStage:0x5599DA | buildHostAfkWarningPacketS2C116 @ server/src/models/types.ts:1194 | — |
-| S2C_117 | 聊天室房主離開（可能依階段變化） [server-manual] | 清單, §7.1 | CChattingStage:0x4B3B1F ; CPrepareStage:0x4D620D | server/src/models/world-state.ts:722 | — |
+| S2C_117 | 聊天室房主離開（可能依階段變化） [server-manual] | 清單, §7.1 | CChattingStage:0x4B3B1F ; CPrepareStage:0x4D620D | server/src/models/world-state.ts:741 | — |
 | S2C_118 | LadderWait [server-builder-name] | 清單, §7.1 | CPrepareStage:0x4D62E7 | buildLadderWaitPacketS2C118 @ server/src/models/types.ts:1205 | — |
 | S2C_119 | LadderCancel [server-builder-name] | 清單, §7.1 | CPrepareStage:0x4D639F | buildLadderCancelPacketS2C119 @ server/src/models/types.ts:1210 | — |
-| S2C_120 | 怪物擊殺獎勵通知（子類型） [server-manual] | 清單, §7.1 | CChatStage:0x4AA868 | server/src/models/world-state.ts:1110 | — |
-| S2C_121 | 席位裝備資料同步 [server-manual] | 清單, §7.1 | CChattingStage:0x4B4780 | server/src/handlers/room-handler.ts:761, server/src/handlers/shop-social-handler.ts:441 | — |
-| S2C_122 | 玩家表情 [server-manual] | 清單, §7.1 | CStage:0x4BB3AE | server/src/handlers/game-handler.ts:1130, server/src/handlers/lobby-handler.ts:517 | — |
+| S2C_120 | 怪物擊殺獎勵通知（子類型） [server-manual] | 清單, §7.1 | CChatStage:0x4AA868 | server/src/models/world-state.ts:1129 | — |
+| S2C_121 | 席位裝備資料同步 [server-manual] | 清單, §7.1 | CChattingStage:0x4B4780 | server/src/handlers/room-handler.ts:761, server/src/handlers/shop-social-handler.ts:458 | — |
+| S2C_122 | 玩家表情 [server-manual] | 清單, §7.1 | CStage:0x4BB3AE | server/src/handlers/game-handler.ts:1130, server/src/handlers/lobby-handler.ts:522 | — |
 | S2C_123 | LocalPlayerFlagSync [server-builder-name] | 清單, §7.1 | CStage:0x4B956B | buildLocalPlayerFlagSyncPacketS2C123 @ server/src/models/types.ts:1710 | — |
 | S2C_124 | ItemRestrict [server-builder-name] | 清單, §7.1 | CPrepareStage:0x4D645F | buildItemRestrictPacketS2C124 @ server/src/models/types.ts:1215 | — |
 | S2C_125 | GameSlotHeartbeat [server-builder-name] | 清單, §7.1 | CGameStage:INLINE@0x4F672F | buildGameSlotHeartbeatPacketS2C125 @ server/src/models/types.ts:2192 | — |
 | S2C_126 | 交易確認狀態 [server-manual] | 清單, §7.1 | CExchangeStage:0x55C14B | server/src/handlers/room-handler.ts:1134 | 交易舞台先讀一個 u8，再將後續資料交給交易狀態子碼處理；不可推廣到其他階段。 |
-| S2C_127 | 交易狀態通知 [server-manual] | 清單, §7.1 | CExchangeStage:0x559DCC | server/src/handlers/lobby-handler.ts:940, server/src/handlers/room-handler.ts:1048, server/src/handlers/room-handler.ts:1079 | 交易舞台按狀態子碼處理，準備室等其他階段可能另有不同格式；子碼 14 的金額語意仍有差異。 |
+| S2C_127 | 交易狀態通知 [server-manual] | 清單, §7.1 | CExchangeStage:0x559DCC | server/src/handlers/lobby-handler.ts:948, server/src/handlers/room-handler.ts:1048, server/src/handlers/room-handler.ts:1079 | 交易舞台按狀態子碼處理，準備室等其他階段可能另有不同格式；子碼 14 的金額語意仍有差異。 |
 | S2C_128 | 交易中的金幣與物品 [server-manual] | 清單, §7.1 | CExchangeStage:0x5578FF | server/src/handlers/room-handler.ts:1123, server/src/handlers/room-handler.ts:1147, server/src/handlers/room-handler.ts:1215 | — |
 | S2C_129 | ExchangeAccessories [server-builder-name] | 清單, §7.1 | CExchangeStage:0x55AA90 | buildExchangeAccessoriesPacketS2C129 @ server/src/models/types.ts:1726 | — |
 | S2C_130 | 交易密碼／身分驗證結果 [server-manual] | 清單, §7.1 | CExchangeStage:0x55B611 | server/src/handlers/room-handler.ts:1043 | — |
@@ -528,7 +528,7 @@
 | S2C_135 | GameInit [server-builder-name] | 清單, §7.1 | CGameStage:0x4F2065 | buildGameInitPacketS2C135 @ server/src/handlers/room-handler.ts:98 | — |
 | S2C_136 | StageLoadedReady [server-builder-name] | 清單, §7.1 | CGameStage:0x4EA206 | buildStageLoadedReadyPacketS2C136 @ server/src/models/types.ts:1222 | — |
 | S2C_137 | 水球狀態／引爆 [server-manual] | 清單, §7.1 | CGameStage:0x4EC8CB | server/src/handlers/game-handler.ts:293, server/src/handlers/game-handler.ts:308 | CGameStage 逐筆狀態為 0 時才讀 u32；伺服器在一條路徑發送固定 0x0f0f0f0f，欄位用途未核實。 |
-| S2C_138 | 放置水球 [server-manual] | 清單, §7.1 | CGameStage:0x4EC331 | server/src/handlers/game-handler.ts:252, server/src/handlers/game-handler.ts:388, server/src/models/world-state.ts:1860 | — |
+| S2C_138 | 放置水球 [server-manual] | 清單, §7.1 | CGameStage:0x4EC331 | server/src/handlers/game-handler.ts:252, server/src/handlers/game-handler.ts:388, server/src/models/world-state.ts:1879 | — |
 | S2C_139 | 移動／踢水球 [server-manual] | 清單, §7.1 | CGameStage:0x4EC6AE | server/src/handlers/game-handler.ts:185, server/src/handlers/game-handler.ts:317, server/src/handlers/game-handler.ts:417 | — |
 | S2C_140 | 地圖方塊移動 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:478, server/src/handlers/game-handler.ts:1072 | — |
 | S2C_141 | applyFieldItemPickupAndBroadcast [server-builder-name] | 清單, §7.1 | CGameStage | applyFieldItemPickupAndBroadcastS2C141 @ server/src/handlers/game-handler.ts:69 | — |
@@ -536,27 +536,27 @@
 | S2C_144 | 對戰玩家狀態事件 [server-manual] | 清單, §7.1 | CPracticeComponent:0x506182, CGameStage | server/src/handlers/game-handler.ts:112, server/src/handlers/game-handler.ts:581, server/src/handlers/game-handler.ts:592 | — |
 | S2C_145 | 飛鏢事件 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:791, server/src/handlers/game-handler.ts:1021, server/src/handlers/game-handler.ts:1202 | — |
 | S2C_146 | 地圖陷阱事件 [server-manual] | 清單, §7.1 | CPracticeComponent:0x505E8C, CGameStage | server/src/handlers/game-handler.ts:1099 | — |
-| S2C_148 | 對戰結果 [server-manual] | 清單, §7.1 | CGameStage:VSLOT+344 | server/src/models/world-state.ts:2163 | — |
+| S2C_148 | 對戰結果 [server-manual] | 清單, §7.1 | CGameStage:VSLOT+344 | server/src/models/world-state.ts:2182 | — |
 | S2C_149 | GameComponentScript / RabbitNpcScript [server-builder-name] | 清單, §7.1 | CGameStage | buildGameComponentScriptPacketS2C149 @ server/src/models/types.ts:2209, buildRabbitNpcScriptPacketS2C149 @ server/src/models/types.ts:2297 | 元件 4 的通用 builder 可能只送 [4,id,4]；若物件解析進入兔子分支 4，還會讀 2 個 u16、1 個 u32。元件 14 在物件解析後窺讀保存偏移的 u8；動態路徑及相容性待驗證。 |
-| S2C_150 | 關卡同步請求 [server-manual] | 清單, §7.1 | CStageClearComponent:0x50F105 -> 0x50EA21 | server/src/models/world-state.ts:1733 | 已檢視的闖關元件分派 150 後呼叫 50EA21 發 C→S 114，回報逐筆 2 個 u8；與伺服器按逐筆 2 個 u32 的解析不同，並非結果面板明細。 |
+| S2C_150 | 關卡同步請求 [server-manual] | 清單, §7.1 | CStageClearComponent:0x50F105 -> 0x50EA21 | server/src/models/world-state.ts:1752 | 已檢視的闖關元件分派 150 後呼叫 50EA21 發 C→S 114，回報逐筆 2 個 u8；與伺服器按逐筆 2 個 u32 的解析不同，並非結果面板明細。 |
 | S2C_151 | ClusterDrop [server-builder-name] | 清單, §7.1 | CGameStage | buildClusterDropPacketS2C151 @ server/src/models/types.ts:1232 | — |
-| S2C_152 | 生存模式擊殺／死亡統計 [server-manual] | 清單, §7.1 | CSurvivalComponent:0x507072 | server/src/models/world-state.ts:1002 | — |
+| S2C_152 | 生存模式擊殺／死亡統計 [server-manual] | 清單, §7.1 | CSurvivalComponent:0x507072 | server/src/models/world-state.ts:1021 | — |
 | S2C_153 | ReturnToPrepare [server-builder-name] | 清單, §7.1 | CGameStage:0x4F2D1A | buildReturnToPreparePacketS2C153 @ server/src/models/types.ts:1101 | — |
-| S2C_154 | 突死落下障礙物 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:2014 | — |
-| S2C_155 | 兔子模式計數 [server-manual] | 清單, §7.1 | CRabbitCatchComponent:INLINE@0x523C6A | server/src/handlers/game-handler.ts:951, server/src/handlers/room-handler.ts:363, server/src/models/world-state.ts:1050 | — |
-| S2C_156 | 重生位置 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:1232, server/src/handlers/game-handler.ts:1561, server/src/models/world-state.ts:1933 | — |
+| S2C_154 | 突死落下障礙物 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:2033 | — |
+| S2C_155 | 兔子模式計數 [server-manual] | 清單, §7.1 | CRabbitCatchComponent:INLINE@0x523C6A | server/src/handlers/game-handler.ts:951, server/src/handlers/room-handler.ts:363, server/src/models/world-state.ts:1069 | — |
+| S2C_156 | 重生位置 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:1232, server/src/handlers/game-handler.ts:1561, server/src/models/world-state.ts:1952 | — |
 | S2C_157 | 玩家重生 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:1237, server/src/handlers/game-handler.ts:1253, server/src/handlers/game-handler.ts:1566 | — |
-| S2C_158 | 玩家變幽靈 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:1545 | — |
-| S2C_159 | 生存模式剩餘生命／重生時間 [server-manual] | 清單, §7.1 | CSurvivalComponent:0x50676D | server/src/handlers/game-handler.ts:1571, server/src/models/world-state.ts:1010 | — |
-| S2C_160 | 關卡完成／評級 [server-manual] | 清單, §7.1 | CStageClearComponent:0x50EFA6 | server/src/handlers/game-handler.ts:1707, server/src/models/world-state.ts:1121 | — |
-| S2C_161 | 關卡玩家獎勵 [server-manual] | 清單, §7.1 | CStageClearComponent:0x50EDF7 | server/src/handlers/game-handler.ts:1714, server/src/models/world-state.ts:1128 | — |
+| S2C_158 | 玩家變幽靈 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:1564 | — |
+| S2C_159 | 生存模式剩餘生命／重生時間 [server-manual] | 清單, §7.1 | CSurvivalComponent:0x50676D | server/src/handlers/game-handler.ts:1571, server/src/models/world-state.ts:1029 | — |
+| S2C_160 | 關卡完成／評級 [server-manual] | 清單, §7.1 | CStageClearComponent:0x50EFA6 | server/src/handlers/game-handler.ts:1707, server/src/models/world-state.ts:1140 | — |
+| S2C_161 | 關卡玩家獎勵 [server-manual] | 清單, §7.1 | CStageClearComponent:0x50EDF7 | server/src/handlers/game-handler.ts:1714, server/src/models/world-state.ts:1147 | — |
 | S2C_164 | KartStandings [server-builder-name] | 清單, §7.1 | CGameStage | buildKartStandingsPacketS2C164 @ server/src/models/types.ts:1121 | — |
 | S2C_165 | 取得金幣袋 [server-manual] | 清單, §7.1 | CPrepareStage:0x4D2C53, CGameStage | server/src/handlers/game-handler.ts:1530 | — |
 | S2C_166 | StageTransition [server-builder-name] | 清單, §7.1 | CGameStage | buildStageTransitionPacketS2C166 @ server/src/models/types.ts:860 | — |
 | S2C_167 | BonusCoinStage [server-builder-name] | 清單, §7.1 | CGameStage | buildBonusCoinStagePacketS2C167 @ server/src/models/types.ts:1261 | — |
 | S2C_168 | NextStageTransition [server-builder-name] | 清單, §7.1 | CGameStage | buildNextStageTransitionPacketS2C168 @ server/src/models/types.ts:1281 | — |
 | S2C_169 | AirplaneSupplyDrop [server-builder-name] | 清單, §7.1 | CGameStage | buildAirplaneSupplyDropPacketS2C169 @ server/src/models/types.ts:979 | — |
-| S2C_170 | 金幣袋狀態 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:1370 | — |
+| S2C_170 | 金幣袋狀態 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:1389 | — |
 | S2C_171 | 場地道具投擲／散落 [server-manual] | 清單, §7.1 | CPracticeComponent:0x5060C4, CGameStage | server/src/handlers/game-handler.ts:1400, server/src/handlers/game-handler.ts:1439 | — |
 | S2C_173 | FloorRleSync [server-builder-name] | 清單, §7.1 | CGameStage | buildFloorRleSyncPacketS2C173 @ server/src/models/types.ts:1298 | — |
 | S2C_174 | MatchTimerSync [server-builder-name] | 清單, §7.1 | CGameStage | buildMatchTimerSyncPacketS2C174 @ server/src/models/types.ts:1318 | — |
@@ -564,7 +564,7 @@
 | S2C_176 | P2P 備援狀態 [server-manual] | 清單, §7.1 | CNetSyncMan:INLINE@0x57B430 | server/src/handlers/game-handler.ts:1868 | — |
 | S2C_177 | P2P 延遲 [server-manual] | 清單, §7.1 | CNetSyncMan:INLINE@0x57B430 | server/src/handlers/game-handler.ts:1858 | — |
 | S2C_178 | Bula 領地更新 [server-manual] | 清單, §7.1 | CBulaComponent:0x4F88AD | server/src/handlers/game-handler.ts:1616, server/src/handlers/room-handler.ts:375 | — |
-| S2C_179 | Bula 模式事件 [server-manual] | 清單, §7.1 | CBulaComponent:0x4F93D6 | server/src/handlers/game-handler.ts:1655, server/src/models/world-state.ts:964 | — |
+| S2C_179 | Bula 模式事件 [server-manual] | 清單, §7.1 | CBulaComponent:0x4F93D6 | server/src/handlers/game-handler.ts:1655, server/src/models/world-state.ts:983 | — |
 | S2C_180 | 地圖物件事件 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:440 | — |
 | S2C_181 | 場地道具／坐騎事件 [server-manual] | 清單, §7.1 | CPracticeComponent:0x50602D, CGameStage | server/src/handlers/game-handler.ts:432, server/src/handlers/game-handler.ts:1468, server/src/handlers/game-handler.ts:1503 | — |
 | S2C_182 | 遊戲心跳探測 [server-manual] | 清單, §7.1 | CGameStage | server/src/admin/room-control.ts:55 | — |
@@ -574,32 +574,32 @@
 | S2C_186 | LocalPlayerPointSync [server-builder-name] | 清單, §7.1 | CStage:0x4B93FD | buildLocalPlayerPointSyncPacketS2C186 @ server/src/models/types.ts:1754 | — |
 | S2C_187 | CaptainSlotAssign [server-builder-name] | 清單, §7.1 | CSessionStage:0x4B72A9 | buildCaptainSlotAssignPacketS2C187 @ server/src/models/types.ts:1768 | — |
 | S2C_188 | AvatarStorageSync [server-builder-name] | 清單, §7.1 | CStage:0x4B9DAB | buildAvatarStorageSyncPacketS2C188 @ server/src/models/types.ts:1779 | — |
-| S2C_189 | fxdynimginfo.ssd 同步 [server-manual] | 清單, §7.1 | SyncInit(0x5A1E40), CStage:0x49E093 | server/src/handlers/auth-handler.ts:290 | — |
-| S2C_190 | 網路品質警告／移出 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:1752 | — |
-| S2C_191 | 防作弊警告／移出 [server-manual] | 清單, §7.1 | CChatStage:0x4AD3CA, CGameStage | server/src/models/world-state.ts:1756 | — |
-| S2C_193 | fxstock.ini 同步 [server-manual] | 清單, §7.1 | CStage:0x4B95B0 | server/src/handlers/shop-social-handler.ts:320 | — |
+| S2C_189 | fxdynimginfo.ssd 同步 [server-manual] | 清單, §7.1 | SyncInit(0x5A1E40), CStage:0x49E093 | server/src/handlers/auth-handler.ts:349 | — |
+| S2C_190 | 網路品質警告／移出 [server-manual] | 清單, §7.1 | CGameStage | server/src/models/world-state.ts:1771 | — |
+| S2C_191 | 防作弊警告／移出 [server-manual] | 清單, §7.1 | CChatStage:0x4AD3CA, CGameStage | server/src/models/world-state.ts:1775 | — |
+| S2C_193 | fxstock.ini 同步 [server-manual] | 清單, §7.1 | CStage:0x4B95B0 | server/src/handlers/shop-social-handler.ts:332 | — |
 | S2C_194 | 商城背包清單 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:175 | — |
 | S2C_196 | 穿戴部位同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:194 | — |
 | S2C_197 | 背包物品同步 [server-manual] | 清單, §7.1 | CStage | server/src/admin/admin-handler.ts:289, server/src/handlers/room-handler.ts:1270, server/src/handlers/shop-social-handler.ts:256 | — |
 | S2C_198 | 角色變更 [server-manual] | 清單, §7.1 | CShopStageNew:0x53885C ; CMyRoom_549E03:0x546BE3 | server/src/handlers/room-handler.ts:1010 | — |
-| S2C_199 | 商城續期結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x5382EA ; CMyRoom_549E03:0x5493D8 ; CQuestSub_5C279C:0x5BEE4D | server/src/handlers/shop-social-handler.ts:542, server/src/handlers/shop-social-handler.ts:596, server/src/handlers/shop-social-handler.ts:750 | — |
-| S2C_200 | stringtable.ini 同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:328 | — |
+| S2C_199 | 商城續期結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x5382EA ; CMyRoom_549E03:0x5493D8 ; CQuestSub_5C279C:0x5BEE4D | server/src/handlers/shop-social-handler.ts:559, server/src/handlers/shop-social-handler.ts:613, server/src/handlers/shop-social-handler.ts:767 | — |
+| S2C_200 | stringtable.ini 同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:340 | — |
 | S2C_201 | BillingBrowser [server-builder-name] | 清單, §7.1 | CShopStageNew:0x58C8EA ; CMyRoom_549E03:0x58C8EA | buildBillingBrowserPacketS2C201 @ server/src/models/types.ts:2526 | — |
-| S2C_202 | 道具刪除結果 [server-manual] | 清單, §7.1 | CMyRoom_549E03:0x547038 | server/src/handlers/shop-social-handler.ts:565 | — |
+| S2C_202 | 道具刪除結果 [server-manual] | 清單, §7.1 | CMyRoom_549E03:0x547038 | server/src/handlers/shop-social-handler.ts:582 | — |
 | S2C_203 | 禮物保管箱 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:215 | — |
-| S2C_204 | 序號兌換結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x53A6F1 | server/src/handlers/shop-social-handler.ts:498 | — |
-| S2C_205 | fxdynmapinfo.ssd 同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/auth-handler.ts:333 | — |
+| S2C_204 | 序號兌換結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x53A6F1 | server/src/handlers/shop-social-handler.ts:515 | — |
+| S2C_205 | fxdynmapinfo.ssd 同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/auth-handler.ts:392 | — |
 | S2C_206 | DynamicQuestCatalog [server-builder-name] | 清單, §7.1 | CStage | buildDynamicQuestCatalogPacketS2C206 @ server/src/models/types.ts:1343 | — |
 | S2C_207 | ChannelMacroConfig [server-builder-name] | 清單, §7.1 | CStage | buildChannelMacroConfigPacketS2C207 @ server/src/models/types.ts:1363 | — |
-| S2C_210 | packagemap.ini 同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:336 | — |
+| S2C_210 | packagemap.ini 同步 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:348 | — |
 | S2C_211 | DualStockCatalog [server-builder-name] | 清單, §7.1 | CStage | buildDualStockCatalogPacketS2C211 @ server/src/models/types.ts:1814 | — |
-| S2C_212 | 道具回售結果 [server-manual] | 清單, §7.1 | CMyRoom_549E03:0x546D3F | server/src/handlers/shop-social-handler.ts:623 | — |
+| S2C_212 | 道具回售結果 [server-manual] | 清單, §7.1 | CMyRoom_549E03:0x546D3F | server/src/handlers/shop-social-handler.ts:640 | — |
 | S2C_213 | ClubChanged [server-builder-name] | 清單, §7.1 | CStage:VSLOT+240 | buildClubChangedPacketS2C213 @ server/src/models/types.ts:1386 | — |
-| S2C_214 | 金幣獎勵通知 [server-manual] | 清單, §7.1 | CShopStageNew:0x5396F0 | server/src/handlers/game-handler.ts:1537, server/src/handlers/shop-social-handler.ts:369 | — |
+| S2C_214 | 金幣獎勵通知 [server-manual] | 清單, §7.1 | CShopStageNew:0x5396F0 | server/src/handlers/game-handler.ts:1537, server/src/handlers/shop-social-handler.ts:382 | — |
 | S2C_215 | PetDeleteSync [server-builder-name] | 清單, §7.1 | CShopStageNew | buildPetDeleteSyncPacketS2C215 @ server/src/models/types.ts:2255 | — |
 | S2C_220 | UserPagePaperdoll [server-builder-name] | 清單, §7.1 | CShopSub_5447F0:0x544049 | buildUserPagePaperdollPacketS2C220 @ server/src/models/types.ts:1844 | — |
-| S2C_221 | 玩家屬性／外觀 [server-manual] | 清單, §7.1 | CShopSub_54055D:0x53E0E5 | server/src/handlers/shop-social-handler.ts:1849 | — |
-| S2C_222 | 個人介紹／簽名 [server-manual] | 清單, §7.1 | CShopSub_54055D:0x53EC90 | server/src/handlers/shop-social-handler.ts:1892, server/src/handlers/shop-social-handler.ts:1913 | — |
+| S2C_221 | 玩家屬性／外觀 [server-manual] | 清單, §7.1 | CShopSub_54055D:0x53E0E5 | server/src/handlers/shop-social-handler.ts:1876 | — |
+| S2C_222 | 個人介紹／簽名 [server-manual] | 清單, §7.1 | CShopSub_54055D:0x53EC90 | server/src/handlers/shop-social-handler.ts:1920, server/src/handlers/shop-social-handler.ts:1941 | — |
 | S2C_224 | ShopLoginResult [server-builder-name] | 清單, §7.1 | CMyRoom_549E03:0x5493B7, CStage | sendShopLoginResultS2C224 @ server/src/handlers/shop-social-handler.ts:136 | — |
 | S2C_226 | ZzangBadge [server-builder-name] | 清單, §7.1 | CChatStage:0x4A83B3 | buildZzangBadgePacketS2C226 @ server/src/models/types.ts:1058 | — |
 | S2C_227 | ZzangChangeError [server-builder-name] | 清單, §7.1 | CChatStage:0x4A7C9F | buildZzangChangeErrorPacketS2C227 @ server/src/models/types.ts:1868 | — |
@@ -607,55 +607,55 @@
 | S2C_229 | ZzangModeResult [server-builder-name] | 清單, §7.1 | CChatStage:0x4A7F72 | buildZzangModeResultPacketS2C228to230 @ server/src/models/types.ts:1879 | — |
 | S2C_230 | ZzangModeResult [server-builder-name] | 清單, §7.1 | CChatStage:0x4A8144 | buildZzangModeResultPacketS2C228to230 @ server/src/models/types.ts:1879 | — |
 | S2C_231 | 房間設定同步 [server-manual] | 清單, §7.1 | CPrepareStage:0x4D3FD6 | server/src/handlers/room-handler.ts:480, server/src/handlers/room-handler.ts:987 | — |
-| S2C_232 | 現金餘額 [server-manual] | 清單, §7.1 | CStage:VSLOT+248 | server/src/admin/admin-handler.ts:283, server/src/handlers/auth-handler.ts:121, server/src/handlers/auth-handler.ts:432 | — |
+| S2C_232 | 現金餘額 [server-manual] | 清單, §7.1 | CStage:VSLOT+248 | server/src/admin/admin-handler.ts:283, server/src/handlers/auth-handler.ts:180, server/src/handlers/auth-handler.ts:524 | — |
 | S2C_233 | SchoolZzangResult [server-builder-name] | 清單, §7.1 | CChatStage:0x4A8CBB | buildSchoolZzangResultPacketS2C233 @ server/src/models/types.ts:1894 | — |
 | S2C_234 | ZzangRoomUpdate [server-builder-name] | 清單, §7.1 | CChatStage:0x4A84B5 | buildZzangRoomUpdatePacketS2C234 @ server/src/models/types.ts:1074 | — |
-| S2C_235 | 紅利／里程點數 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/auth-handler.ts:126, server/src/handlers/auth-handler.ts:437, server/src/handlers/shop-social-handler.ts:230 | — |
+| S2C_235 | 紅利／里程點數 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/auth-handler.ts:185, server/src/handlers/auth-handler.ts:529, server/src/handlers/shop-social-handler.ts:230 | — |
 | S2C_237 | ShopFlagTable [server-builder-name] | 清單, §7.1 | CStage | buildShopFlagTablePacketS2C237 @ server/src/models/types.ts:1467 | — |
-| S2C_238 | 禮物購買結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x537B1C | server/src/handlers/shop-social-handler.ts:675 | — |
-| S2C_239 | 公會頻道功能開啟 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C12AD | server/src/handlers/auth-handler.ts:203 | — |
+| S2C_238 | 禮物購買結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x537B1C | server/src/handlers/shop-social-handler.ts:692 | — |
+| S2C_239 | 公會頻道功能開啟 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C12AD | server/src/handlers/auth-handler.ts:262 | — |
 | S2C_240 | BestFriendCards [server-builder-name] | 清單, §7.1 | CStage | buildBestFriendCardsPacketS2C240 @ server/src/models/types.ts:1911 | 舊規格 §7.2 稱情侶狀態；已檢視 4A522B 為計數與逐筆名片解析，伺服器輸出好友名片。 |
 | S2C_241 | GradeNotice [server-builder-name] | 清單, §7.1 | CLobbyStage:0x4C5FB4 | buildGradeNoticePacketS2C241 @ server/src/models/types.ts:925 | — |
-| S2C_242 | 寄信／建立公會結果 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x4838E8 | server/src/handlers/shop-social-handler.ts:1262, server/src/handlers/shop-social-handler.ts:1290 | 訊息對話框已檢視 10–14、17；伺服器另以 0/1 回公會結果，不證明該路徑可處理。 |
-| S2C_243 | 郵件／公會成員清單 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x484465 | server/src/handlers/shop-social-handler.ts:1295, server/src/handlers/shop-social-handler.ts:1322, server/src/handlers/shop-social-handler.ts:1343 | 訊息對話框子碼 15 的 u8 count 和日期欄位與舊規格的公會/u16 count 描述不同；伺服器也用同子碼輸出公會資料。 |
-| S2C_244 | 刪除郵件／加入公會結果 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x47F653 | server/src/handlers/shop-social-handler.ts:1369, server/src/handlers/shop-social-handler.ts:1380, server/src/handlers/shop-social-handler.ts:1439 | 已檢視訊息對話框讀 u8 後重新請求列表；伺服器也用於公會結果，其他路徑待驗證。 |
-| S2C_245 | 清空郵件／退出公會結果 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x47F66A | server/src/handlers/shop-social-handler.ts:1411, server/src/handlers/shop-social-handler.ts:1422 | 已檢視訊息對話框讀 u8 後重新請求列表；伺服器也用於公會結果，其他路徑待驗證。 |
-| S2C_246 | 未讀郵件通知 [server-manual] | 清單, §7.1 | CNMSub_5E3AC9:0x5E369D | server/src/handlers/auth-handler.ts:177, server/src/handlers/shop-social-handler.ts:1277 | — |
+| S2C_242 | 寄信／建立公會結果 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x4838E8 | server/src/handlers/shop-social-handler.ts:1289, server/src/handlers/shop-social-handler.ts:1317 | 訊息對話框已檢視 10–14、17；伺服器另以 0/1 回公會結果，不證明該路徑可處理。 |
+| S2C_243 | 郵件／公會成員清單 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x484465 | server/src/handlers/shop-social-handler.ts:1322, server/src/handlers/shop-social-handler.ts:1349, server/src/handlers/shop-social-handler.ts:1370 | 訊息對話框子碼 15 的 u8 count 和日期欄位與舊規格的公會/u16 count 描述不同；伺服器也用同子碼輸出公會資料。 |
+| S2C_244 | 刪除郵件／加入公會結果 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x47F653 | server/src/handlers/shop-social-handler.ts:1396, server/src/handlers/shop-social-handler.ts:1407, server/src/handlers/shop-social-handler.ts:1466 | 已檢視訊息對話框讀 u8 後重新請求列表；伺服器也用於公會結果，其他路徑待驗證。 |
+| S2C_245 | 清空郵件／退出公會結果 [server-manual] | 清單, §7.1 | 訊息對話框 0x484668:0x47F66A | server/src/handlers/shop-social-handler.ts:1438, server/src/handlers/shop-social-handler.ts:1449 | 已檢視訊息對話框讀 u8 後重新請求列表；伺服器也用於公會結果，其他路徑待驗證。 |
+| S2C_246 | 未讀郵件通知 [server-manual] | 清單, §7.1 | CNMSub_5E3AC9:0x5E369D | server/src/handlers/auth-handler.ts:236, server/src/handlers/shop-social-handler.ts:1304 | — |
 | S2C_248 | QuestLog [server-builder-name] | 清單, §7.1 | CRankSub_552332:INLINE@0x552332, CStage | sendQuestLogPacketS2C248 @ server/src/handlers/shop-social-handler.ts:82 | — |
 | S2C_249 | ColoredNotice [server-builder-name] | 清單, §7.1 | CChatStage:0x4A743C | buildColoredNoticePacketS2C249 @ server/src/models/types.ts:1002 | — |
-| S2C_250 | 情侶資料 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1451 | — |
-| S2C_251 | 情侶邀請 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1480 | — |
-| S2C_252 | 情侶建立結果 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1549, server/src/handlers/shop-social-handler.ts:1557 | — |
-| S2C_253 | 情侶狀態／邀請結果 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1490, server/src/handlers/shop-social-handler.ts:1575, server/src/handlers/shop-social-handler.ts:1612 | — |
-| S2C_254 | 解除情侶結果 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1600 | — |
-| S2C_255 | 轉蛋卡片結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x53BBD8 | server/src/handlers/shop-social-handler.ts:770, server/src/handlers/shop-social-handler.ts:782, server/src/handlers/shop-social-handler.ts:817 | — |
+| S2C_250 | 情侶資料 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1478 | — |
+| S2C_251 | 情侶邀請 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1507 | — |
+| S2C_252 | 情侶建立結果 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1576, server/src/handlers/shop-social-handler.ts:1584 | — |
+| S2C_253 | 情侶狀態／邀請結果 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1517, server/src/handlers/shop-social-handler.ts:1602, server/src/handlers/shop-social-handler.ts:1639 | — |
+| S2C_254 | 解除情侶結果 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1627 | — |
+| S2C_255 | 轉蛋卡片結果 [server-manual] | 清單, §7.1 | CShopStageNew:0x53BBD8 | server/src/handlers/shop-social-handler.ts:787, server/src/handlers/shop-social-handler.ts:799, server/src/handlers/shop-social-handler.ts:834 | — |
 | S2C_256 | CouplePartnerCardSync / CouplePartnerCard [server-builder-name] | 清單, §7.1 | CStage | sendCouplePartnerCardSyncS2C256 @ server/src/handlers/shop-social-handler.ts:66, buildCouplePartnerCardPacketS2C256 @ server/src/models/types.ts:890 | — |
-| S2C_257 | 轉蛋購買結果 [server-manual] | 清單, §7.1 | CQuestSub_5C279C:0x5C23DB | server/src/handlers/shop-social-handler.ts:1676, server/src/handlers/shop-social-handler.ts:1692, server/src/handlers/shop-social-handler.ts:1728 | — |
-| S2C_258 | 任務／轉蛋清單 [server-manual] | 清單, §7.1 | CQuestSub_5C279C:0x5C261E | server/src/handlers/shop-social-handler.ts:1756, server/src/handlers/shop-social-handler.ts:1780 | — |
-| S2C_259 | 獎勵領取／轉蛋預覽 [server-manual] | 清單, §7.1 | CQuestSub_5C279C:0x5C0289 | server/src/handlers/shop-social-handler.ts:1804, server/src/handlers/shop-social-handler.ts:1821 | — |
+| S2C_257 | 轉蛋購買結果 [server-manual] | 清單, §7.1 | CQuestSub_5C279C:0x5C23DB | server/src/handlers/shop-social-handler.ts:1703, server/src/handlers/shop-social-handler.ts:1719, server/src/handlers/shop-social-handler.ts:1755 | — |
+| S2C_258 | 任務／轉蛋清單 [server-manual] | 清單, §7.1 | CQuestSub_5C279C:0x5C261E | server/src/handlers/shop-social-handler.ts:1783, server/src/handlers/shop-social-handler.ts:1807 | — |
+| S2C_259 | 獎勵領取／轉蛋預覽 [server-manual] | 清單, §7.1 | CQuestSub_5C279C:0x5C0289 | server/src/handlers/shop-social-handler.ts:1831, server/src/handlers/shop-social-handler.ts:1848 | — |
 | S2C_260 | StageLocalRefresh [server-builder-name] | 清單, §7.1 | CStage:VSLOT+300(u8) | buildStageLocalRefreshPacketS2C260 @ server/src/models/types.ts:1938 | — |
-| S2C_261 | 商城進入結果 [server-manual] | 清單, §7.1 | CChattingStage:0x4B9E08 ; CLobbyStage:0x4C133B ; CPrepareStage:0x4D18EA ; CUserMarketStage:0x57224C | server/src/handlers/auth-handler.ts:664 | — |
+| S2C_261 | 商城進入結果 [server-manual] | 清單, §7.1 | CChattingStage:0x4B9E08 ; CLobbyStage:0x4C133B ; CPrepareStage:0x4D18EA ; CUserMarketStage:0x57224C | server/src/handlers/auth-handler.ts:839 | — |
 | S2C_262 | EquippedSlots [server-builder-name] | 清單, §7.1 | CMyRoom_549E03:0x54466F | buildEquippedSlotsPacketS2C78or262 @ server/src/models/types.ts:1155 | — |
-| S2C_263 | 頻道商城模式／快取雜湊 [server-manual] | 清單, §7.1 | CLobbyStage:INLINE@0x4C86A2 | server/src/handlers/auth-handler.ts:147 | — |
+| S2C_263 | 頻道商城模式／快取雜湊 [server-manual] | 清單, §7.1 | CLobbyStage:INLINE@0x4C86A2 | server/src/handlers/auth-handler.ts:206 | — |
 | S2C_264 | ChatBonusGaugeNotice [server-builder-name] | 清單, §7.1 | CChatStage:INLINE@0x4B0A63 | buildChatBonusGaugeNoticePacketS2C264 @ server/src/models/types.ts:2265 | — |
 | S2C_265 | SecurityEchoChallenge [server-builder-name] | 清單, §7.1 | CStage | buildSecurityEchoChallengePacketS2C265 @ server/src/models/types.ts:1948 | — |
 | S2C_266 | 關卡最終完成通知（伺服器） [server-manual] | §7.1 | CStageClearComponent:0x50E705 | server/src/handlers/game-handler.ts:1726 | — |
 | S2C_267 | GameIdList [server-builder-name] | 清單, §7.1 | CChatStage:INLINE@0x4B0A63 | buildGameIdListPacketS2C267 @ server/src/models/types.ts:1035 | — |
 | S2C_268 | PetInventorySync [server-builder-name] | 清單, §7.1 | CStage | buildPetInventorySyncPacketS2C268 @ server/src/models/types.ts:1964 | — |
-| S2C_269 | 進入自由市場 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1208, server/src/handlers/shop-social-handler.ts:1877 | — |
-| S2C_270 | 市場可上架數量 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5725C0 | server/src/handlers/shop-social-handler.ts:930, server/src/handlers/shop-social-handler.ts:1041, server/src/handlers/shop-social-handler.ts:1171 | — |
-| S2C_271 | 市場待領金額 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5725A4 | server/src/handlers/shop-social-handler.ts:934, server/src/handlers/shop-social-handler.ts:1068, server/src/handlers/shop-social-handler.ts:1113 | — |
-| S2C_272 | 市場商品列表 [server-manual] | 清單, §7.1 | CUserMarketStage:0x57226C | server/src/handlers/shop-social-handler.ts:940, server/src/handlers/shop-social-handler.ts:965 | — |
-| S2C_273 | 市場上架結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5734F0 | server/src/handlers/shop-social-handler.ts:1035 | — |
-| S2C_274 | 市場撤銷上架結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5736F5 | server/src/handlers/shop-social-handler.ts:1148 | — |
-| S2C_275 | 市場搜尋結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x57175A | server/src/handlers/shop-social-handler.ts:979 | — |
-| S2C_276 | 市場收益提領結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x57388F | server/src/handlers/shop-social-handler.ts:1062 | — |
-| S2C_277 | 市場購買／背包回復結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x573991 | server/src/handlers/shop-social-handler.ts:1086, server/src/handlers/shop-social-handler.ts:1154 | — |
+| S2C_269 | 進入自由市場 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1235, server/src/handlers/shop-social-handler.ts:1905 | — |
+| S2C_270 | 市場可上架數量 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5725C0 | server/src/handlers/shop-social-handler.ts:955, server/src/handlers/shop-social-handler.ts:1068, server/src/handlers/shop-social-handler.ts:1198 | — |
+| S2C_271 | 市場待領金額 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5725A4 | server/src/handlers/shop-social-handler.ts:959, server/src/handlers/shop-social-handler.ts:1095, server/src/handlers/shop-social-handler.ts:1140 | — |
+| S2C_272 | 市場商品列表 [server-manual] | 清單, §7.1 | CUserMarketStage:0x57226C | server/src/handlers/shop-social-handler.ts:965, server/src/handlers/shop-social-handler.ts:991 | — |
+| S2C_273 | 市場上架結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5734F0 | server/src/handlers/shop-social-handler.ts:1062 | — |
+| S2C_274 | 市場撤銷上架結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x5736F5 | server/src/handlers/shop-social-handler.ts:1175 | — |
+| S2C_275 | 市場搜尋結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x57175A | server/src/handlers/shop-social-handler.ts:1006 | — |
+| S2C_276 | 市場收益提領結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x57388F | server/src/handlers/shop-social-handler.ts:1089 | — |
+| S2C_277 | 市場購買／背包回復結果 [server-manual] | 清單, §7.1 | CUserMarketStage:0x573991 | server/src/handlers/shop-social-handler.ts:1113, server/src/handlers/shop-social-handler.ts:1181 | — |
 | S2C_278 | MarketExpiredNotice [server-builder-name] | 清單, §7.1 | CLobbyStage:0x4C5863 ; CShopStageNew:0x539A17 ; CUserMarketStage:0x539A17 | buildMarketExpiredNoticePacketS2C278 @ server/src/models/types.ts:1018 | — |
-| S2C_279 | 市場商品售出通知 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C5AF3 ; CShopStageNew:0x539C8B ; CUserMarketStage:0x539C8B | server/src/handlers/shop-social-handler.ts:1105 | — |
-| S2C_280 | 市場商品移除清單 [server-manual] | 清單, §7.1 | CUserMarketStage:0x572277 | server/src/handlers/shop-social-handler.ts:1094, server/src/handlers/shop-social-handler.ts:1162 | — |
+| S2C_279 | 市場商品售出通知 [server-manual] | 清單, §7.1 | CLobbyStage:0x4C5AF3 ; CShopStageNew:0x539C8B ; CUserMarketStage:0x539C8B | server/src/handlers/shop-social-handler.ts:1132 | — |
+| S2C_280 | 市場商品移除清單 [server-manual] | 清單, §7.1 | CUserMarketStage:0x572277 | server/src/handlers/shop-social-handler.ts:1121, server/src/handlers/shop-social-handler.ts:1189 | — |
 | S2C_281 | 地區探測請求 [server-manual] | 清單, §7.1 | CStage | server/src/admin/global-control.ts:137 | — |
-| S2C_282 | 市場待結算清單 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1192, server/src/handlers/shop-social-handler.ts:1213 | — |
+| S2C_282 | 市場待結算清單 [server-manual] | 清單, §7.1 | CStage | server/src/handlers/shop-social-handler.ts:1219, server/src/handlers/shop-social-handler.ts:1240 | — |
 | S2C_283 | DynamicVmProbe [server-builder-name] | 清單, §7.1 | CStage | buildDynamicVmProbePacketS2C283 @ server/src/models/types.ts:1985 | — |
 | S2C_284 | 防作弊探測請求 [server-manual] | 清單, §7.1 | CStage | server/src/admin/global-control.ts:139 | — |
 | S2C_286 | ChatChannelGreeting [server-builder-name] | 清單, §7.1 | CChatStage:0x5D9F21 | buildChatChannelGreetingPacketS2C286 @ server/src/models/types.ts:2327 | — |

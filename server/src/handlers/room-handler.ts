@@ -1416,6 +1416,7 @@ export function handleRoomPacket(
     // C->S 105 (`0x00476AD6` Player Report / Sanction Dialog):
     // `[str targetNick, u16 sanctionCode(1021..1024), u8 periodDays(1/3/7/0), str reason]`
     case 105: {
+      if (!session.primaryAccount) return true; // player reports require an established session (uid was otherwise 0)
       if (r.remaining >= 5) {
         const targetNick = r.readStr();
         const sanctionCode = r.remaining >= 2 ? r.readU16() : 1021;

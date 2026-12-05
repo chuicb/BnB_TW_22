@@ -49,8 +49,8 @@ describe("traceable opcode catalog", () => {
     expect(c32.name).toContain("CEKeyDlg");
     expect(c32.knownDisagreement).toContain("尚非 EKey");
     expect(catalog.c2s.find(e => e.opcode === 117)!.serverCases).toHaveLength(2);
-    expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("token 驗證失敗");
-    expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("忽略第二欄");
+    expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("提示比對失敗仍查詢帳號");
+    expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("作頻道選擇提示");
     expect(catalog.c2s.find(e => e.opcode === 104)!.knownDisagreement).toContain("停用");
     expect(catalog.c2s.find(e => e.opcode === 337)!.knownDisagreement).toContain("vipFlag");
     expect(catalog.c2s.find(e => e.opcode === 21)!.clientAudit!.server).toContain("仍未充分檢查");

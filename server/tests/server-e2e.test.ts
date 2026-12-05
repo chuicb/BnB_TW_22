@@ -27,6 +27,7 @@ import { ServerPacketCodec } from "../src/net/tcp-framing.ts";
 import { decodeMtUdpFrame, encodeMtUdpFrame } from "../src/net/udp-server.ts";
 import { BnbTwV22Server } from "../src/server.ts";
 import {
+  StageId,
   buildBillingBrowserPacketS2C201,
   buildCredentialRecoveryResultPacketS2C46,
   buildEKeyChallengePacketS2C41,
@@ -1181,7 +1182,11 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       const shopPort = r36.readU16();
       expect(shopPort).toBe(server.config.guildTcpPort);
 
-      // Connect to standalone Shop socket (`0x005AC7A4`)
+      // Standalone Shop socket (`0x005AC7A4`): `C->S 38` can no longer bind an
+      // account by nickname/loginId. The standalone port has no verified
+      // handoff (its per-account u32 is the public UID from S->C 4 offset 95,
+      // not a secret), so shop entry there must fail closed — see
+      // `shop-handoff-security.test.ts`.
       await shopCl.connect("127.0.0.1", shopPort);
       const s38 = newC2SPacket(38);
       s38.writeU8(1);
@@ -1189,9 +1194,40 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       s38.writeStr(nick);
       s38.writeU32(skey);
       shopCl.send(s38);
-      await shopCl.waitForOpcode(17);
-      await shopCl.waitForOpcode(224);
-      const r194 = await shopCl.waitForOpcode(194);
+      // Barrier: socket stays live, but no shop session is ever established.
+      shopCl.send(newC2SPacket(14).writeU32(0x5a17).writeU32(0));
+      expect((await shopCl.waitForOpcode(18)).readU32()).toBe(0x5a17);
+      const standaloneShopSessions = [...server.world.sessions.values()].filter((s) => s.role === "shop");
+      expect(standaloneShopSessions.length).toBeGreaterThan(0);
+      for (const s of standaloneShopSessions) {
+        expect(s.accounts).toHaveLength(0);
+        expect(s.stageId).not.toBe(StageId.Shop);
+      }
+
+      // Shop entry runs over the in-band channel tunnel (S->C 263 flag 1
+      // direct-shop mode): `C->S 316 -> S->C 0[..., u8 11] -> C->S 38 -> 17/224/194`.
+      const openTunnel = newC2SPacket(316);
+      openTunnel.writeU8(11);
+      cl.send(openTunnel);
+      const r0 = await cl.waitForOpcode(0);
+      r0.readU16();
+      r0.readU16();
+      r0.readU32();
+      r0.readStr();
+      expect(r0.readU8()).toBe(11);
+      const s38Main = newC2SPacket(38);
+      s38Main.writeU8(1);
+      s38Main.writeU8(1);
+      s38Main.writeStr(nick);
+      s38Main.writeU32(skey);
+      cl.send(s38Main);
+      await cl.waitForOpcode(17);
+      const r224 = await cl.waitForOpcode(224);
+      expect(r224.readU8()).toBe(1);
+      expect(r224.readU32()).toBe(server.assets.fxstockIni.c2sHash);
+      expect(r224.readU32()).toBe(server.assets.stringtableIni.c2sHash);
+      expect(r224.readU32()).toBe(server.assets.packagemapIni.c2sHash);
+      const r194 = await cl.waitForOpcode(194);
       expect(r194.readU8()).toBe(1);
       const invCnt = r194.readU32();
       expect(invCnt).toBeGreaterThanOrEqual(3);
@@ -1207,15 +1243,15 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       eq274.writeU8(2);
       eq274.writeU32(firstUid);
       eq274.writeStr(firstCode);
-      shopCl.send(eq274);
-      await shopCl.waitForOpcode(78);
+      cl.send(eq274);
+      await cl.waitForOpcode(78);
 
       // Redeem coupon via `C->S 280 -> S->C 204` (`0x0053A6F1` `"UseItemCoupon"`, NOT `S->C 201`!)
       const cp280 = newC2SPacket(280);
       cp280.writeStr("TWBNB2026");
       cp280.writeStr("");
-      shopCl.send(cp280);
-      const r204 = await shopCl.waitForOpcode(204);
+      cl.send(cp280);
+      const r204 = await cl.waitForOpcode(204);
       expect(r204.readU8()).toBe(1); // 1 = "UseItemCoupon" success!
       expect(r204.readU32()).toBe(1);
       expect(r204.readVariantTime()).toBeGreaterThan(40000);
@@ -1229,8 +1265,8 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       const lv273 = newC2SPacket(273);
       lv273.writeU8(1);
       lv273.writeU8(0);
-      shopCl.send(lv273);
-      const r13Back = await shopCl.waitForOpcode(13);
+      cl.send(lv273);
+      const r13Back = await cl.waitForOpcode(13);
       expect(r13Back.readU8()).toBe(0);
     } finally {
       cl.close();
@@ -5375,8 +5411,10 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       expect(r108.readU8()).toBe(0);
       expect(r108.readU16()).toBe(3);
 
-      // Standalone `:3850` Shop TCP Socket (`C->S 38`) mirrors `S->C 17` to `cA` main channel socket,
-      // and `C->S 82 [u16 dispIdx, u32 roomUid]` returns `cA` cleanly back to `StageId.Prepare`!
+      // Standalone `:3850` Shop TCP Socket can no longer bind `uA` by nickname
+      // (fail-closed `C->S 38`), so the shop->main mirror never starts and `cA`
+      // never enters Shop. `C->S 82 [u16 dispIdx, u32 roomUid]` still returns
+      // `cA` cleanly to `StageId.Prepare`!
       cA.clearOpcode(17);
       await shopSock.connect("127.0.0.1", server.config.guildTcpPort);
       const p38 = newC2SPacket(38);
@@ -5385,8 +5423,10 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       p38.writeStr(uA.nick);
       p38.writeU32(uA.skey);
       shopSock.send(p38);
-      await shopSock.waitForOpcode(224);
-      await cA.waitForOpcode(17); // Mirrored to main channel socket!
+      shopSock.send(newC2SPacket(14).writeU32(0x5a17).writeU32(0));
+      expect((await shopSock.waitForOpcode(18)).readU32()).toBe(0x5a17);
+      await expect(shopSock.waitForOpcode(224, 150)).rejects.toThrow();
+      await expect(cA.waitForOpcode(17, 150)).rejects.toThrow();
 
       cA.clearOpcode(109);
       const ret82 = newC2SPacket(82);

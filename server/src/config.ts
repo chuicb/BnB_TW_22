@@ -36,8 +36,10 @@ export interface ServerConfig {
   sqlitePath: string;
   /** Whether to auto-register unknown accounts on login */
   autoRegister: boolean;
-  /** Enforce PE CRC32 verification on C->S 6 */
+  /** Enforce PE CRC32 verification when C->S 6 carries PE fields */
   strictPeCrc: boolean;
+  /** Experimental: require a one-time full-form token batch for initial C->S 6 only. */
+  strictChannelHandoff: boolean;
   /** Configured Taiwan channels */
   channels: ChannelDefinition[];
 }
@@ -157,6 +159,7 @@ export function createDefaultConfig(
     sqlitePath: overrides.sqlitePath ?? (env.BNB_SQLITE_PATH ? (env.BNB_SQLITE_PATH === ":memory:" ? ":memory:" : resolve(env.BNB_SQLITE_PATH)) : resolve(import.meta.dir, "../data/bnb_tw22.sqlite")),
     autoRegister: overrides.autoRegister ?? envBoolean(env.BNB_AUTO_REGISTER, "BNB_AUTO_REGISTER", true),
     strictPeCrc: overrides.strictPeCrc ?? envBoolean(env.BNB_STRICT_PE_CRC, "BNB_STRICT_PE_CRC", false),
+    strictChannelHandoff: overrides.strictChannelHandoff ?? envBoolean(env.BNB_STRICT_CHANNEL_HANDOFF, "BNB_STRICT_CHANNEL_HANDOFF", false),
     channels: overrides.channels ?? DEFAULT_TW_CHANNELS.map((c) => ({ ...c })),
   };
 }

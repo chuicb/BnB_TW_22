@@ -32,7 +32,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:283"
+        "server/src/handlers/auth-handler.ts:342"
       ],
       "knownDisagreement": "所檢視的客戶端呼叫點條件性寫入第 5 個 u32，伺服器只解析 4 個。"
     },
@@ -49,7 +49,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:841"
+        "server/src/handlers/auth-handler.ts:1016"
       ],
       "knownDisagreement": "規格 §6.1 的 1 是 UDP；伺服器 TCP case 1 僅作通用保持連線處理。"
     },
@@ -67,7 +67,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "u8 數量；每組依條件為 keyStr 帳密，或 u32 長度加 raw；帳密分支另可能附 str、u8；最後 raw(16)、u32。",
-        "server": "目前僅按每組 keyStr 帳密解析，再讀取末尾 raw(16)、u32；條件分支尚未覆蓋。",
+        "server": "目前僅按每組 keyStr 帳密解析，再讀取末尾 raw(16)、u32；條件分支尚未覆蓋。只在登入角色連線處理，頻道與商城連線忽略（客戶端建包限登入路由）。",
         "sources": [
           {
             "address": "0x005D8BD8",
@@ -84,7 +84,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:340"
+        "server/src/handlers/auth-handler.ts:399"
       ],
       "knownDisagreement": "客戶端有條件式非帳密／OTP 欄位，伺服器目前只解析帳密分支。"
     },
@@ -128,7 +128,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:687"
+        "server/src/handlers/auth-handler.ts:862"
       ],
       "knownDisagreement": "一條客戶端路徑附帶 u8，伺服器僅讀取 str。"
     },
@@ -173,7 +173,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:701"
+        "server/src/handlers/auth-handler.ts:876"
       ],
       "knownDisagreement": "客戶端依分支寫入多種結構，伺服器按固定格式讀取。"
     },
@@ -209,7 +209,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:718"
+        "server/src/handlers/auth-handler.ts:893"
       ],
       "knownDisagreement": "規格表：重連／憑證；auth-handler：伺服器資訊請求。"
     },
@@ -227,7 +227,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "5D8879：u8 count、每項 str/u32；5D893D：u8 count、每項 str/u32/u32，後接 u8/u32/u32；5D8A3F：u8 count、每項 str/u32，後接 u8。5D893D 第一、第二 u32 分別取自 5D92A8/5D92F2，與 566E08 讀取 S→C 4 後以 5D92B6/5D9300 寫入的兩個欄位對應。",
-        "server": "伺服器 S→C 4 在該兩欄分別寫 uid 與 session key；C→S 6 卻把第一欄當 token，忽略第二欄。token 驗證失敗仍查詢帳號（啟用 autoRegister 時可自動建立）並進入頻道；精確比對拒絕零，但無到期、消耗或速率限制，不能視為安全認證；選定頻道可能不生效。",
+        "server": "伺服器 S→C 4 的兩欄為 uid、session key；符合 5D893D 結構的交接現在以 nickname、uid 及第二欄 key 作頻道選擇提示，2P 要求目標一致。預設相容模式完整格式提示比對失敗仍查詢帳號（啟用 autoRegister 時可自動建立）並可能進入預設頻道；短形式僅在符合已觀察結構且所有帳號提示指向不同 UID 與相同目標時使用舊式 token 提示；客戶端短形式該欄取自 UID 位置，是否為 token 未獲證實，且短形式與截斷的完整形式可能無法區分。數量仍限制為 1–2，缺少要處理的帳號字串或 u32 的初次交接在自動建帳前斷線；初次交接帳號解析與建帳共用資料庫交易，無法載入、停權或 UID 重複則拒絕並回滾此次建帳及道具，但交易不涵蓋後續大廳與網路操作。同連線重入僅在頻道選頻階段、無房間且帳號索引和順序不變、帳號未停權時處理；strict PE 錯誤在自動建帳前拒絕，但短形式無 PE 欄位仍可通過。預設模式初次交接現在另加角色與階段閘門：僅頻道連線且 stage=Login 才解析，證據為所有客户端發送點（0x004C55BA 內聯、sub_5D893D 經 0x0056C0C8、sub_5D8A3F 經 0x004B3BF9/0x004B7B3E；sub_5D8879 無文字呼叫點）都在關閉舊 socket、以頻道表重設路由並重連成功（sub_5AC031 -> sub_5D847C -> sub_5D82E1）之後才在非空 socket 檢查下建包。預設模式比對不強制且無到期或消耗。實驗性嚴格模式只接受完整格式、檢查同批 1P/2P 的 nickname/UID/key 與目標及停權，120 秒內一次性整批消耗；短格式及同連線重入不支援。無速率限制、其他入口未保護，也未驗證實機相容，不可公開部署。",
         "sources": [
           {
             "address": "0x005D8879",
@@ -319,7 +319,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:564"
+        "server/src/handlers/auth-handler.ts:660"
       ],
       "knownDisagreement": null
     },
@@ -364,7 +364,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:842"
+        "server/src/handlers/auth-handler.ts:1017"
       ],
       "knownDisagreement": null
     },
@@ -412,7 +412,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:843"
+        "server/src/handlers/auth-handler.ts:1018"
       ],
       "knownDisagreement": null
     },
@@ -465,7 +465,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:495"
+        "server/src/handlers/auth-handler.ts:591"
       ],
       "knownDisagreement": null
     },
@@ -483,7 +483,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "563721、5B2878 各寫入 str；567400 發送空負載。",
-        "server": "將負載作為整數頻道索引解析，空負載選用預設頻道；含字串的呼叫點與此解析不一致。選頻不再替換已發出的 key；僅所有記錄均屬該登入連線時更新目標，其他情況仍回成功但不更新。C→S 6 欄位錯誤可使目標不生效，頻道重入尚待修復。",
+        "server": "將負載作為整數頻道索引解析，空負載選用預設頻道；含字串的呼叫點與此解析不一致。選頻不再替換已發出的 key；僅所有記錄均屬該登入連線時更新目標，其他情況仍回成功但不更新。C→S 6 完整格式匹配時可選對頻道，但失敗仍可能放行至預設頻道；頻道重入尚待修復。",
         "sources": [
           {
             "address": "0x00563721",
@@ -518,7 +518,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:513"
+        "server/src/handlers/auth-handler.ts:609"
       ],
       "knownDisagreement": null
     },
@@ -536,7 +536,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "keyStr(seed 0x11223344)、keyStr(seed 0xAABBCCDD)、raw(16)、u32；第一個字串的構造包含 GI=。",
-        "server": "將兩個字串作本地帳號／密碼使用並可自動建帳；沒有對外 Beanfun token 驗證。",
+        "server": "將兩個字串作本地帳號／密碼使用並可自動建帳；沒有對外 Beanfun token 驗證。只在登入角色連線處理，頻道與商城連線忽略。",
         "sources": [
           {
             "address": "0x005D85A0",
@@ -555,7 +555,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:375"
+        "server/src/handlers/auth-handler.ts:443"
       ],
       "knownDisagreement": null
     },
@@ -597,7 +597,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:844"
+        "server/src/handlers/auth-handler.ts:1019"
       ],
       "knownDisagreement": null
     },
@@ -642,7 +642,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:514"
+        "server/src/handlers/auth-handler.ts:610"
       ],
       "knownDisagreement": null
     },
@@ -678,7 +678,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:476"
+        "server/src/handlers/auth-handler.ts:572"
       ],
       "knownDisagreement": null
     },
@@ -695,7 +695,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:515"
+        "server/src/handlers/auth-handler.ts:611"
       ],
       "knownDisagreement": null
     },
@@ -729,7 +729,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1995"
+        "server/src/handlers/shop-social-handler.ts:2023"
       ],
       "knownDisagreement": null
     },
@@ -746,7 +746,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:845"
+        "server/src/handlers/auth-handler.ts:1020"
       ],
       "knownDisagreement": null
     },
@@ -780,7 +780,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2020"
+        "server/src/handlers/shop-social-handler.ts:2048"
       ],
       "knownDisagreement": "CA.exe.c 的已檢視呼叫點為聊天上下文的兩個 str；舊規格表稱好友清單刷新。"
     },
@@ -830,7 +830,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:468"
+        "server/src/handlers/lobby-handler.ts:473"
       ],
       "knownDisagreement": "多個未認證管理聊天指令已停用，天梯指令限房主連線，其他指令及封包尚未全面審核。"
     },
@@ -847,7 +847,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:511"
+        "server/src/handlers/lobby-handler.ts:516"
       ],
       "knownDisagreement": null
     },
@@ -891,7 +891,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:732"
+        "server/src/handlers/auth-handler.ts:907"
       ],
       "knownDisagreement": "CA.exe.c 直接呼叫點屬動態公會圖示；舊規格表稱消耗品。伺服器 1B 分支未由該呼叫點驗證。"
     },
@@ -980,7 +980,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:746"
+        "server/src/handlers/auth-handler.ts:921"
       ],
       "knownDisagreement": "CA.exe.c 的已檢視呼叫點為 NexonClub 兩字串提交；舊規格稱廣播，伺服器作帳號復原。"
     },
@@ -998,7 +998,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "u8 count，每項 keyStr(seed 0x11223344)、keyStr(seed 0x44332211)。",
-        "server": "讀取 1–2 組帳密，驗證成功後補入 session.accounts；實際帳號與階段限制須另驗證。",
+        "server": "讀取 1–2 組帳密，驗證成功後補入 session.accounts；停權帳號拒絕。刻意不設角色閘門：建包器 0x005D8494 有 login 路由守衛但反編譯無呼叫點，既有 E2E 建模為大廳 2P 追加，真實發送情境未定。",
         "sources": [
           {
             "address": "0x005D8494",
@@ -1015,7 +1015,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:402"
+        "server/src/handlers/auth-handler.ts:483"
       ],
       "knownDisagreement": null
     },
@@ -1051,7 +1051,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:765"
+        "server/src/handlers/auth-handler.ts:940"
       ],
       "knownDisagreement": "CA.exe.c 發送 EKey 回覆；舊版規格 §6.1 欄位與反編譯結果不一致；現已修正。auth-handler：姓名／序號預檢，尚非 EKey 處理。"
     },
@@ -1069,7 +1069,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "u8 數量、u8 隨機值，每項 keyStr、keyStr、str、u8。",
-        "server": "讀數量、隨機值及每組 keyStr 帳密；未消耗各組後面的 str、u8，雙帳號解析可能錯位。",
+        "server": "讀數量、隨機值及每組 keyStr 帳密；未消耗各組後面的 str、u8，雙帳號解析可能錯位。只在登入角色連線處理（CLoginStageChina 分派 eKey 挑戰時建構），頻道與商城連線忽略。",
         "sources": [
           {
             "address": "0x00561394",
@@ -1089,7 +1089,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:448"
+        "server/src/handlers/auth-handler.ts:540"
       ],
       "knownDisagreement": "CA.exe.c 發送 EKey 回覆；舊版規格 §6.1 欄位與反編譯結果不一致；現已修正。auth-handler：帳密登入。"
     },
@@ -1136,7 +1136,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:792"
+        "server/src/handlers/auth-handler.ts:967"
       ],
       "knownDisagreement": "舊規格稱角色名稱；已檢視客戶端為 ID／PT ID 對話框，伺服器按字串解析，欄位格式不同。"
     },
@@ -1176,7 +1176,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:793"
+        "server/src/handlers/auth-handler.ts:968"
       ],
       "knownDisagreement": "舊規格稱建立角色；已檢視客戶端為使用者對話框提交，伺服器未消費所有欄位。"
     },
@@ -1211,7 +1211,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:786"
+        "server/src/handlers/auth-handler.ts:961"
       ],
       "knownDisagreement": "已檢視客戶端為兩字串與 u8；舊伺服器的未認證密碼更新已停用，一律回覆失敗。實際語意與合法密碼變更流程仍待確認。"
     },
@@ -1246,7 +1246,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:647"
+        "server/src/handlers/auth-handler.ts:819"
       ],
       "knownDisagreement": null
     },
@@ -1264,7 +1264,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "u8 mode、u8 count、每組 str/u32、u8、u32；可由 sub_5AA68F 傳送，另有 C→S 318 分支。",
-        "server": "解析 mode、count 及 str/u32；不驗證該 u32，也未處理尾端 u8/u32。",
+        "server": "解析 mode、count 及 str/u32；不驗證該 u32，也未處理尾端 u8/u32。該字串與 u32 一律不作為身分證據：連線若無已附加帳號則拒絕入場，不依字串綁定帳號；商城入場只接受既有頻道交接帳號，獨立商城埠因此無可用驗證流程，遊戲內 C→S 316/318 直通隧道為支援路徑。商城／自由市場階段生命週期封包（C→S 269/316/317/319/321/324/325/328）同樣要求已附加帳號，未附加帳號的連線不能開啟隧道或偽造 Shop／UserMarket 階段。",
         "sources": [
           {
             "address": "0x00529D8E",
@@ -1327,7 +1327,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:810"
+        "server/src/handlers/auth-handler.ts:985"
       ],
       "knownDisagreement": "CA.exe.c 的已檢視呼叫點為權限管理器初始化；舊規格稱個人設定變更。"
     },
@@ -1363,7 +1363,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:821"
+        "server/src/handlers/auth-handler.ts:996"
       ],
       "knownDisagreement": "CA.exe.c 的已檢視呼叫點為任務視窗；舊規格稱道具交換／合成。伺服器欄位業務語意仍待驗證。"
     },
@@ -1407,7 +1407,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:747"
+        "server/src/handlers/auth-handler.ts:922"
       ],
       "knownDisagreement": "CA.exe.c 找回密碼對話框的已檢視呼叫點有 3 個字串；舊規格稱活動序號且記為 4 個字串。"
     },
@@ -1442,7 +1442,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:774"
+        "server/src/handlers/auth-handler.ts:949"
       ],
       "knownDisagreement": null
     },
@@ -1459,7 +1459,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1125"
+        "server/src/handlers/lobby-handler.ts:1135"
       ],
       "knownDisagreement": null
     },
@@ -1476,7 +1476,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1086"
+        "server/src/handlers/lobby-handler.ts:1096"
       ],
       "knownDisagreement": null
     },
@@ -1493,7 +1493,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2045"
+        "server/src/handlers/shop-social-handler.ts:2073"
       ],
       "knownDisagreement": null
     },
@@ -1510,7 +1510,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:534"
+        "server/src/handlers/lobby-handler.ts:539"
       ],
       "knownDisagreement": null
     },
@@ -1527,7 +1527,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:953"
+        "server/src/handlers/lobby-handler.ts:961"
       ],
       "knownDisagreement": null
     },
@@ -1544,7 +1544,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:991"
+        "server/src/handlers/lobby-handler.ts:999"
       ],
       "knownDisagreement": null
     },
@@ -1561,7 +1561,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:816"
+        "server/src/handlers/lobby-handler.ts:824"
       ],
       "knownDisagreement": null
     },
@@ -1578,7 +1578,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1021"
+        "server/src/handlers/lobby-handler.ts:1030"
       ],
       "knownDisagreement": null
     },
@@ -1614,7 +1614,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1226"
+        "server/src/handlers/shop-social-handler.ts:1253"
       ],
       "knownDisagreement": null
     },
@@ -1631,7 +1631,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1147"
+        "server/src/handlers/lobby-handler.ts:1157"
       ],
       "knownDisagreement": null
     },
@@ -1648,7 +1648,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1162"
+        "server/src/handlers/lobby-handler.ts:1172"
       ],
       "knownDisagreement": null
     },
@@ -1665,7 +1665,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:576"
+        "server/src/handlers/lobby-handler.ts:582"
       ],
       "knownDisagreement": null
     },
@@ -1682,7 +1682,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:671"
+        "server/src/handlers/lobby-handler.ts:677"
       ],
       "knownDisagreement": null
     },
@@ -1699,7 +1699,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1174"
+        "server/src/handlers/lobby-handler.ts:1185"
       ],
       "knownDisagreement": null
     },
@@ -1716,7 +1716,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:768"
+        "server/src/handlers/lobby-handler.ts:775"
       ],
       "knownDisagreement": "規格表：快速配對；程式註解及 room-handler：離開房間／返回大廳。"
     },
@@ -1733,7 +1733,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:704"
+        "server/src/handlers/lobby-handler.ts:711"
       ],
       "knownDisagreement": null
     },
@@ -1750,7 +1750,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:1044"
+        "server/src/handlers/lobby-handler.ts:1053"
       ],
       "knownDisagreement": null
     },
@@ -1767,7 +1767,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/lobby-handler.ts:787"
+        "server/src/handlers/lobby-handler.ts:795"
       ],
       "knownDisagreement": null
     },
@@ -1784,7 +1784,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:987"
+        "server/src/handlers/shop-social-handler.ts:1014"
       ],
       "knownDisagreement": null
     },
@@ -2153,7 +2153,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/room-handler.ts:1442"
+        "server/src/handlers/room-handler.ts:1443"
       ],
       "knownDisagreement": "舊版伺服器的房間管理操作未驗證 GM 權限，現已停用所有 C→S 104；合法管理功能與客戶端相容性未確認。"
     },
@@ -3234,7 +3234,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:846"
+        "server/src/handlers/auth-handler.ts:1021"
       ],
       "knownDisagreement": null
     },
@@ -3251,7 +3251,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:661"
+        "server/src/handlers/auth-handler.ts:833"
       ],
       "knownDisagreement": null
     },
@@ -3268,7 +3268,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:343"
+        "server/src/handlers/shop-social-handler.ts:355"
       ],
       "knownDisagreement": null
     },
@@ -3285,7 +3285,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:521"
+        "server/src/handlers/shop-social-handler.ts:538"
       ],
       "knownDisagreement": null
     },
@@ -3302,7 +3302,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:556"
+        "server/src/handlers/shop-social-handler.ts:573"
       ],
       "knownDisagreement": null
     },
@@ -3319,7 +3319,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:410"
+        "server/src/handlers/shop-social-handler.ts:423"
       ],
       "knownDisagreement": null
     },
@@ -3336,7 +3336,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:391"
+        "server/src/handlers/shop-social-handler.ts:404"
       ],
       "knownDisagreement": null
     },
@@ -3353,7 +3353,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:646"
+        "server/src/handlers/shop-social-handler.ts:663"
       ],
       "knownDisagreement": null
     },
@@ -3370,7 +3370,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:318"
+        "server/src/handlers/shop-social-handler.ts:330"
       ],
       "knownDisagreement": null
     },
@@ -3387,7 +3387,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:352"
+        "server/src/handlers/shop-social-handler.ts:365"
       ],
       "knownDisagreement": null
     },
@@ -3404,7 +3404,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:327"
+        "server/src/handlers/shop-social-handler.ts:339"
       ],
       "knownDisagreement": null
     },
@@ -3421,7 +3421,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:665"
+        "server/src/handlers/shop-social-handler.ts:682"
       ],
       "knownDisagreement": null
     },
@@ -3438,7 +3438,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:489"
+        "server/src/handlers/shop-social-handler.ts:506"
       ],
       "knownDisagreement": null
     },
@@ -3455,7 +3455,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:335"
+        "server/src/handlers/shop-social-handler.ts:347"
       ],
       "knownDisagreement": null
     },
@@ -3472,7 +3472,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:332"
+        "server/src/handlers/auth-handler.ts:391"
       ],
       "knownDisagreement": null
     },
@@ -3489,7 +3489,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:611"
+        "server/src/handlers/shop-social-handler.ts:628"
       ],
       "knownDisagreement": null
     },
@@ -3506,7 +3506,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2085"
+        "server/src/handlers/shop-social-handler.ts:2113"
       ],
       "knownDisagreement": null
     },
@@ -3523,7 +3523,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:360"
+        "server/src/handlers/shop-social-handler.ts:373"
       ],
       "knownDisagreement": null
     },
@@ -3540,7 +3540,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2071"
+        "server/src/handlers/shop-social-handler.ts:2099"
       ],
       "knownDisagreement": null
     },
@@ -3557,7 +3557,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:717"
+        "server/src/handlers/shop-social-handler.ts:734"
       ],
       "knownDisagreement": null
     },
@@ -3574,7 +3574,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1922"
+        "server/src/handlers/shop-social-handler.ts:1950"
       ],
       "knownDisagreement": null
     },
@@ -3591,7 +3591,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1840"
+        "server/src/handlers/shop-social-handler.ts:1867"
       ],
       "knownDisagreement": null
     },
@@ -3608,7 +3608,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1884"
+        "server/src/handlers/shop-social-handler.ts:1912"
       ],
       "knownDisagreement": null
     },
@@ -3625,7 +3625,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1901"
+        "server/src/handlers/shop-social-handler.ts:1929"
       ],
       "knownDisagreement": null
     },
@@ -3642,7 +3642,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2107"
+        "server/src/handlers/shop-social-handler.ts:2135"
       ],
       "knownDisagreement": null
     },
@@ -3659,7 +3659,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:353"
+        "server/src/handlers/shop-social-handler.ts:366"
       ],
       "knownDisagreement": null
     },
@@ -3676,7 +3676,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1624"
+        "server/src/handlers/shop-social-handler.ts:1651"
       ],
       "knownDisagreement": null
     },
@@ -3712,7 +3712,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1247"
+        "server/src/handlers/shop-social-handler.ts:1274"
       ],
       "knownDisagreement": "已檢視客戶端為訊息文字提交；伺服器依字串與目標另分流建立公會。"
     },
@@ -3758,7 +3758,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1314"
+        "server/src/handlers/shop-social-handler.ts:1341"
       ],
       "knownDisagreement": "客戶端有 str/u8(0) 及 str/u8(1) 兩種；伺服器忽略後者旗標，另將空負載作公會名冊。"
     },
@@ -3792,7 +3792,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1363"
+        "server/src/handlers/shop-social-handler.ts:1390"
       ],
       "knownDisagreement": "所檢視呼叫點為訊息列表 str/u32 操作；伺服器另有公會加入分支。"
     },
@@ -3826,7 +3826,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1406"
+        "server/src/handlers/shop-social-handler.ts:1433"
       ],
       "knownDisagreement": "所檢視呼叫點為訊息對話框 str 操作；伺服器另有空負載退出公會分支。"
     },
@@ -3861,7 +3861,7 @@
         ]
       },
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1431"
+        "server/src/handlers/shop-social-handler.ts:1458"
       ],
       "knownDisagreement": "已檢視大廳呼叫點為條件式空通知，伺服器按關閉商城隧道處理；用途待確認。"
     },
@@ -3878,7 +3878,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1446"
+        "server/src/handlers/shop-social-handler.ts:1473"
       ],
       "knownDisagreement": null
     },
@@ -3895,7 +3895,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1639"
+        "server/src/handlers/shop-social-handler.ts:1666"
       ],
       "knownDisagreement": null
     },
@@ -3912,7 +3912,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1467"
+        "server/src/handlers/shop-social-handler.ts:1494"
       ],
       "knownDisagreement": null
     },
@@ -3929,7 +3929,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1498"
+        "server/src/handlers/shop-social-handler.ts:1525"
       ],
       "knownDisagreement": null
     },
@@ -3946,7 +3946,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1585"
+        "server/src/handlers/shop-social-handler.ts:1612"
       ],
       "knownDisagreement": null
     },
@@ -3963,7 +3963,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:764"
+        "server/src/handlers/shop-social-handler.ts:781"
       ],
       "knownDisagreement": null
     },
@@ -3980,7 +3980,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:833"
+        "server/src/handlers/shop-social-handler.ts:850"
       ],
       "knownDisagreement": null
     },
@@ -3997,7 +3997,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:522"
+        "server/src/handlers/shop-social-handler.ts:539"
       ],
       "knownDisagreement": null
     },
@@ -4014,7 +4014,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2128"
+        "server/src/handlers/shop-social-handler.ts:2156"
       ],
       "knownDisagreement": null
     },
@@ -4031,7 +4031,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1648"
+        "server/src/handlers/shop-social-handler.ts:1675"
       ],
       "knownDisagreement": null
     },
@@ -4048,7 +4048,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1666"
+        "server/src/handlers/shop-social-handler.ts:1693"
       ],
       "knownDisagreement": null
     },
@@ -4065,7 +4065,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1772"
+        "server/src/handlers/shop-social-handler.ts:1799"
       ],
       "knownDisagreement": null
     },
@@ -4082,7 +4082,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1773"
+        "server/src/handlers/shop-social-handler.ts:1800"
       ],
       "knownDisagreement": null
     },
@@ -4099,7 +4099,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1774"
+        "server/src/handlers/shop-social-handler.ts:1801"
       ],
       "knownDisagreement": null
     },
@@ -4116,7 +4116,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:857"
+        "server/src/handlers/shop-social-handler.ts:874"
       ],
       "knownDisagreement": null
     },
@@ -4133,7 +4133,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:871"
+        "server/src/handlers/shop-social-handler.ts:894"
       ],
       "knownDisagreement": null
     },
@@ -4150,7 +4150,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:885"
+        "server/src/handlers/shop-social-handler.ts:909"
       ],
       "knownDisagreement": null
     },
@@ -4167,7 +4167,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1875"
+        "server/src/handlers/shop-social-handler.ts:1902"
       ],
       "knownDisagreement": null
     },
@@ -4184,7 +4184,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1014"
+        "server/src/handlers/shop-social-handler.ts:1041"
       ],
       "knownDisagreement": null
     },
@@ -4201,7 +4201,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:916"
+        "server/src/handlers/shop-social-handler.ts:940"
       ],
       "knownDisagreement": null
     },
@@ -4218,7 +4218,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1181"
+        "server/src/handlers/shop-social-handler.ts:1208"
       ],
       "knownDisagreement": null
     },
@@ -4235,7 +4235,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1204"
+        "server/src/handlers/shop-social-handler.ts:1231"
       ],
       "knownDisagreement": null
     },
@@ -4252,7 +4252,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:917"
+        "server/src/handlers/shop-social-handler.ts:941"
       ],
       "knownDisagreement": null
     },
@@ -4269,7 +4269,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:947"
+        "server/src/handlers/shop-social-handler.ts:972"
       ],
       "knownDisagreement": null
     },
@@ -4286,7 +4286,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1015"
+        "server/src/handlers/shop-social-handler.ts:1042"
       ],
       "knownDisagreement": null
     },
@@ -4303,7 +4303,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1124"
+        "server/src/handlers/shop-social-handler.ts:1151"
       ],
       "knownDisagreement": null
     },
@@ -4320,7 +4320,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:972"
+        "server/src/handlers/shop-social-handler.ts:998"
       ],
       "knownDisagreement": null
     },
@@ -4337,7 +4337,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1051"
+        "server/src/handlers/shop-social-handler.ts:1078"
       ],
       "knownDisagreement": null
     },
@@ -4354,7 +4354,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1080"
+        "server/src/handlers/shop-social-handler.ts:1107"
       ],
       "knownDisagreement": null
     },
@@ -4371,7 +4371,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:671"
+        "server/src/handlers/auth-handler.ts:846"
       ],
       "knownDisagreement": null
     },
@@ -4388,7 +4388,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/auth-handler.ts:679"
+        "server/src/handlers/auth-handler.ts:854"
       ],
       "knownDisagreement": null
     },
@@ -4405,7 +4405,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:1991"
+        "server/src/handlers/shop-social-handler.ts:2019"
       ],
       "knownDisagreement": "舊伺服器以預設為 1 的 vipFlag 當 GM 權限，處分分支可封鎖其他玩家；現一律忽略 337，包含原本已忽略的商城稽核形式。"
     },
@@ -4422,7 +4422,7 @@
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
-        "server/src/handlers/shop-social-handler.ts:2135"
+        "server/src/handlers/shop-social-handler.ts:2163"
       ],
       "knownDisagreement": null
     }
@@ -4439,7 +4439,7 @@
       "specClientReads": "0x52A23C:[u16 u16 u32 str u8(==11)] | 0x4B9CE2:[sub_52A23C[u16 u16 u32 str u8]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:860"
+        "server/src/handlers/shop-social-handler.ts:883"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -4455,12 +4455,12 @@
       "specClientReads": "0x5D7E8E:[u8 SmartStream u8 SmartStream u8 SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:310"
+        "server/src/handlers/auth-handler.ts:369"
       ],
       "serverComments": [
         {
           "text": "multisvr.ssd (TW CNation=8 has ONLY 1 u8!)",
-          "source": "server/src/handlers/auth-handler.ts:309"
+          "source": "server/src/handlers/auth-handler.ts:368"
         }
       ],
       "knownDisagreement": null
@@ -4476,12 +4476,12 @@
       "specClientReads": "0x5D00B9:[u8 SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:300"
+        "server/src/handlers/auth-handler.ts:359"
       ],
       "serverComments": [
         {
           "text": "csysstr.ssd",
-          "source": "server/src/handlers/auth-handler.ts:299"
+          "source": "server/src/handlers/auth-handler.ts:358"
         }
       ],
       "knownDisagreement": null
@@ -4498,14 +4498,14 @@
       "serverBuilders": [
         {
           "name": "sendLoginSuccessS2C4",
-          "source": "server/src/handlers/auth-handler.ts:52"
+          "source": "server/src/handlers/auth-handler.ts:54"
         }
       ],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:53",
-        "server/src/handlers/auth-handler.ts:355",
-        "server/src/handlers/auth-handler.ts:390",
-        "server/src/handlers/auth-handler.ts:467"
+        "server/src/handlers/auth-handler.ts:55",
+        "server/src/handlers/auth-handler.ts:424",
+        "server/src/handlers/auth-handler.ts:462",
+        "server/src/handlers/auth-handler.ts:563"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -4563,12 +4563,12 @@
       "specClientReads": "0x4B3BF9:[u8 u8 u32 u32 u16] | 0x4B7B3E:[u8 u8 u32 u32 u16] | 0x4C55BA:[u8 u8 u32 u32 u16 LOOP{] | 0x4B7B3E:[u8 u8 u32 u32 u16] | 0x56C0C8:[u8 SWITCH{ u8 u32 u32 u16]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:553"
+        "server/src/handlers/auth-handler.ts:649"
       ],
       "serverComments": [
         {
           "text": "(`0x0056C0C8` / `0x004C55BA`)",
-          "source": "server/src/handlers/auth-handler.ts:551"
+          "source": "server/src/handlers/auth-handler.ts:647"
         }
       ],
       "knownDisagreement": null
@@ -4584,7 +4584,7 @@
       "specClientReads": "0x4B8D42:[u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:848"
+        "server/src/handlers/auth-handler.ts:1023"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -4600,12 +4600,12 @@
       "specClientReads": "0x5D42CF:[sub_5D3E91[u8 SmartStream] LOOP{] | 0x5D42CF:[sub_5D3E91[u8 SmartStream] LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:37"
+        "server/src/handlers/auth-handler.ts:39"
       ],
       "serverComments": [
         {
           "text": "[u8(1), SmartStream(channel2)]",
-          "source": "server/src/handlers/auth-handler.ts:36"
+          "source": "server/src/handlers/auth-handler.ts:38"
         }
       ],
       "knownDisagreement": null
@@ -4642,12 +4642,12 @@
       "specClientReads": "0x5D4139:[u16 u16 LOOP{] | 0x5623C3:[u16 u16 LOOP{] | 0x565E9A:[u16 u16 LOOP{] | 0x56AB92:[u16 LOOP{ u16] | 0x5B2576:[u16 u16 LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:44"
+        "server/src/handlers/auth-handler.ts:46"
       ],
       "serverComments": [
         {
           "text": "[u16 chCnt, chCnt × u16 userCount]",
-          "source": "server/src/handlers/auth-handler.ts:42"
+          "source": "server/src/handlers/auth-handler.ts:44"
         }
       ],
       "knownDisagreement": null
@@ -4663,13 +4663,13 @@
       "specClientReads": "0x4B96B1:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:142",
-        "server/src/handlers/shop-social-handler.ts:477"
+        "server/src/handlers/auth-handler.ts:201",
+        "server/src/handlers/shop-social-handler.ts:494"
       ],
       "serverComments": [
         {
           "text": "(`0x004B96B1`): `[u8(0)]` -> Formal transition to Stage 11: CLobbyStage!",
-          "source": "server/src/handlers/auth-handler.ts:140"
+          "source": "server/src/handlers/auth-handler.ts:199"
         }
       ],
       "knownDisagreement": null
@@ -4728,15 +4728,15 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/admin/admin-handler.ts:266",
-        "server/src/handlers/auth-handler.ts:102",
-        "server/src/handlers/auth-handler.ts:415",
+        "server/src/handlers/auth-handler.ts:161",
+        "server/src/handlers/auth-handler.ts:507",
         "server/src/handlers/room-handler.ts:1251",
         "server/src/handlers/shop-social-handler.ts:236"
       ],
       "serverComments": [
         {
           "text": "(`0x004BB82A`): Channel Entry Welcome + Shop `.ini` Cache Hashes + Equipped Items (`sub_5935DC`)",
-          "source": "server/src/handlers/auth-handler.ts:98"
+          "source": "server/src/handlers/auth-handler.ts:157"
         },
         {
           "text": "Sync Lucci & Equipped",
@@ -4756,13 +4756,13 @@
       "specClientReads": "0x4B96E5:[]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:306",
-        "server/src/handlers/shop-social-handler.ts:345"
+        "server/src/handlers/shop-social-handler.ts:318",
+        "server/src/handlers/shop-social-handler.ts:358"
       ],
       "serverComments": [
         {
           "text": "(`0x004B96E5`): Transition client into Stage 16: CShopStageNew",
-          "source": "server/src/handlers/shop-social-handler.ts:305"
+          "source": "server/src/handlers/shop-social-handler.ts:317"
         }
       ],
       "knownDisagreement": null
@@ -4778,7 +4778,7 @@
       "specClientReads": "0x4BDBF5:[u32 client_time_ms u32 server_time_ms] (回應 5 秒心跳 C->S 14)",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:487"
+        "server/src/handlers/auth-handler.ts:583"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -4837,20 +4837,20 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/lobby-handler.ts:77",
-        "server/src/handlers/lobby-handler.ts:486",
-        "server/src/handlers/lobby-handler.ts:495",
+        "server/src/handlers/lobby-handler.ts:491",
+        "server/src/handlers/lobby-handler.ts:500",
         "server/src/handlers/room-handler.ts:1026",
-        "server/src/handlers/room-handler.ts:1431",
-        "server/src/models/world-state.ts:358"
+        "server/src/handlers/room-handler.ts:1432",
+        "server/src/models/world-state.ts:377"
       ],
       "serverComments": [
         {
           "text": "in CGameStage (`0x004F4D49` + `0x004F45E8`): `[str \"${nick} : ${msg}\", u8 scopeFlags]`",
-          "source": "server/src/handlers/lobby-handler.ts:482"
+          "source": "server/src/handlers/lobby-handler.ts:487"
         },
         {
           "text": "in Lobby / Prepare (`0x004B070C`): `[str \"${nick} : ${msg}\", u8 style(0=chat+bubble, 1=yellowSys)]`",
-          "source": "server/src/handlers/lobby-handler.ts:494"
+          "source": "server/src/handlers/lobby-handler.ts:499"
         }
       ],
       "knownDisagreement": null
@@ -4887,13 +4887,13 @@
       "specClientReads": "0x4A8727:[str LOOP{] | 0x4F4F4B:[str LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:827",
-        "server/src/handlers/shop-social-handler.ts:2028"
+        "server/src/handlers/lobby-handler.ts:835",
+        "server/src/handlers/shop-social-handler.ts:2056"
       ],
       "serverComments": [
         {
           "text": "(`0x004A8727`): `[str \"${senderNickname} : ${whisperMsg}\"]`",
-          "source": "server/src/handlers/shop-social-handler.ts:2027"
+          "source": "server/src/handlers/shop-social-handler.ts:2055"
         }
       ],
       "knownDisagreement": null
@@ -4909,13 +4909,13 @@
       "specClientReads": "0x4AE106:[u8 str]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:832",
-        "server/src/handlers/shop-social-handler.ts:2033"
+        "server/src/handlers/lobby-handler.ts:840",
+        "server/src/handlers/shop-social-handler.ts:2061"
       ],
       "serverComments": [
         {
           "text": "(`0x004AE106`): `[u8(0), str targetNickname]` -> `\"NotInSameChannel\"`",
-          "source": "server/src/handlers/shop-social-handler.ts:2032"
+          "source": "server/src/handlers/shop-social-handler.ts:2060"
         }
       ],
       "knownDisagreement": null
@@ -4931,7 +4931,7 @@
       "specClientReads": "0x4C7D37:[u16 u32 str u8 str u8 LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:1028"
+        "server/src/handlers/lobby-handler.ts:1037"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5031,7 +5031,7 @@
       "specClientReads": "0x4AE20E:[u16 LOOP{ str]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1654"
+        "server/src/models/world-state.ts:1673"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5047,8 +5047,8 @@
       "specClientReads": "0x4BBAE1:[u8 str] | 0x4C5CD4:[u8 u16 sub_4BBAE1[u8 str]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:351",
-        "server/src/models/world-state.ts:364"
+        "server/src/models/world-state.ts:370",
+        "server/src/models/world-state.ts:383"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5342,12 +5342,12 @@
       "specClientReads": "0x5C8BE3:[u8 SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:320"
+        "server/src/handlers/auth-handler.ts:379"
       ],
       "serverComments": [
         {
           "text": "filterstr.ssd",
-          "source": "server/src/handlers/auth-handler.ts:319"
+          "source": "server/src/handlers/auth-handler.ts:378"
         }
       ],
       "knownDisagreement": null
@@ -5447,7 +5447,7 @@
       "specClientReads": "0x5D9F0B:[sub_5C578E[u32 LOOP{ u32 str]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1627"
+        "server/src/handlers/shop-social-handler.ts:1654"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5515,7 +5515,7 @@
       "serverComments": [
         {
           "text": "(`0x00598BEC` `dword_929C70` `CUserItemMan` Registry)",
-          "source": "server/src/handlers/auth-handler.ts:132"
+          "source": "server/src/handlers/auth-handler.ts:191"
         }
       ],
       "knownDisagreement": null
@@ -5557,15 +5557,15 @@
         }
       ],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:158",
-        "server/src/handlers/lobby-handler.ts:558",
-        "server/src/handlers/lobby-handler.ts:1051",
+        "server/src/handlers/auth-handler.ts:217",
+        "server/src/handlers/lobby-handler.ts:564",
+        "server/src/handlers/lobby-handler.ts:1061",
         "server/src/handlers/shop-social-handler.ts:57"
       ],
       "serverComments": [
         {
           "text": "(`0x004A51B5`): Lobby User List Page (up to 11 entries per page)",
-          "source": "server/src/handlers/auth-handler.ts:152"
+          "source": "server/src/handlers/auth-handler.ts:211"
         }
       ],
       "knownDisagreement": null
@@ -5602,8 +5602,8 @@
       "specClientReads": "0x4A5114:[u16 u8 LOOP{ sub_4A4FBD[str u8 u8 u32 u16 u32 u32 u32 u32 u8 u16 u16 u16 u16] LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:1010",
-        "server/src/handlers/lobby-handler.ts:1133"
+        "server/src/handlers/lobby-handler.ts:1019",
+        "server/src/handlers/lobby-handler.ts:1143"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5661,20 +5661,20 @@
       "specClientReads": "0x4AF840:[u8 SWITCH{ str u8 str str u16 u32 str str str str]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:843",
-        "server/src/handlers/lobby-handler.ts:850",
-        "server/src/handlers/lobby-handler.ts:861",
-        "server/src/handlers/lobby-handler.ts:870",
-        "server/src/handlers/lobby-handler.ts:882",
-        "server/src/handlers/lobby-handler.ts:901",
-        "server/src/handlers/lobby-handler.ts:907",
-        "server/src/handlers/lobby-handler.ts:914",
-        "server/src/handlers/lobby-handler.ts:923"
+        "server/src/handlers/lobby-handler.ts:851",
+        "server/src/handlers/lobby-handler.ts:858",
+        "server/src/handlers/lobby-handler.ts:869",
+        "server/src/handlers/lobby-handler.ts:878",
+        "server/src/handlers/lobby-handler.ts:890",
+        "server/src/handlers/lobby-handler.ts:909",
+        "server/src/handlers/lobby-handler.ts:915",
+        "server/src/handlers/lobby-handler.ts:922",
+        "server/src/handlers/lobby-handler.ts:931"
       ],
       "serverComments": [
         {
           "text": "case 0: `[u8(0), str requesterNick, u8(0)]` -> pops `\"AskExYesOrNo\"` on target!",
-          "source": "server/src/handlers/lobby-handler.ts:869"
+          "source": "server/src/handlers/lobby-handler.ts:877"
         }
       ],
       "knownDisagreement": null
@@ -5690,12 +5690,12 @@
       "specClientReads": "0x4B94A6:[]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:523"
+        "server/src/handlers/auth-handler.ts:619"
       ],
       "serverComments": [
         {
           "text": "(`0x004B94A6` -> `sub_5D9F0B` / `sub_5C578E`): `[u32 expiredItemCnt(0)]`",
-          "source": "server/src/handlers/auth-handler.ts:522"
+          "source": "server/src/handlers/auth-handler.ts:618"
         }
       ],
       "knownDisagreement": null
@@ -5711,12 +5711,12 @@
       "specClientReads": "0x4B945F:[u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:500"
+        "server/src/handlers/auth-handler.ts:596"
       ],
       "serverComments": [
         {
           "text": "(`0x004B945F` -> `sub_5D42CF`): `[u32 sessionKey, u8 hasStream(1), SmartStream(channel2)]`",
-          "source": "server/src/handlers/auth-handler.ts:499"
+          "source": "server/src/handlers/auth-handler.ts:595"
         }
       ],
       "knownDisagreement": null
@@ -5732,7 +5732,7 @@
       "specClientReads": "0x4A9245:[u8 str LOOP{ LOOP{ LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:435"
+        "server/src/models/world-state.ts:454"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5772,16 +5772,16 @@
       "specClientReads": "0x4C3F09:[SWITCH{ u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:442",
-        "server/src/handlers/lobby-handler.ts:639",
-        "server/src/handlers/lobby-handler.ts:651",
-        "server/src/handlers/lobby-handler.ts:749",
-        "server/src/models/world-state.ts:2397"
+        "server/src/handlers/lobby-handler.ts:447",
+        "server/src/handlers/lobby-handler.ts:645",
+        "server/src/handlers/lobby-handler.ts:657",
+        "server/src/handlers/lobby-handler.ts:756",
+        "server/src/models/world-state.ts:2416"
       ],
       "serverComments": [
         {
           "text": "(`0x004C3F09`)",
-          "source": "server/src/handlers/lobby-handler.ts:646"
+          "source": "server/src/handlers/lobby-handler.ts:652"
         }
       ],
       "knownDisagreement": null
@@ -5797,16 +5797,16 @@
       "specClientReads": "0x4C77C2:[u8 SWITCH{ sub_4C455D[u16 u8]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:325",
-        "server/src/handlers/lobby-handler.ts:331",
-        "server/src/handlers/lobby-handler.ts:340",
-        "server/src/handlers/lobby-handler.ts:382",
-        "server/src/handlers/lobby-handler.ts:690"
+        "server/src/handlers/lobby-handler.ts:329",
+        "server/src/handlers/lobby-handler.ts:335",
+        "server/src/handlers/lobby-handler.ts:344",
+        "server/src/handlers/lobby-handler.ts:386",
+        "server/src/handlers/lobby-handler.ts:697"
       ],
       "serverComments": [
         {
           "text": "(`0x004C77C2` -> `sub_4CCBF9` / `sub_4CAAEC` + `sub_4C455D`)",
-          "source": "server/src/handlers/lobby-handler.ts:380"
+          "source": "server/src/handlers/lobby-handler.ts:384"
         }
       ],
       "knownDisagreement": null
@@ -5822,7 +5822,7 @@
       "specClientReads": "0x4C4635:[u8 u16 u32 u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:804"
+        "server/src/handlers/lobby-handler.ts:812"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5843,7 +5843,7 @@
       "serverComments": [
         {
           "text": "(`0x004C1E57`): Active Room List in this Channel",
-          "source": "server/src/handlers/auth-handler.ts:166"
+          "source": "server/src/handlers/auth-handler.ts:225"
         }
       ],
       "knownDisagreement": null
@@ -5896,7 +5896,7 @@
       "specClientReads": "0x4BF881:[u16 sub_4C32E4[u32 u8 u8 u16 u32 u8 u8 u8 str u8 str u8 u8 u8]] | 0x4C3ED0:[u16 sub_4C32E4[u32 u8 u8 u16 u32 u8 u8 u8 str u8 str u8 u8 u8]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:1064"
+        "server/src/handlers/lobby-handler.ts:1074"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5912,14 +5912,14 @@
       "specClientReads": "0x4C2722:[u16 sub_4C20E9[u32]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:711",
-        "server/src/models/world-state.ts:733",
-        "server/src/models/world-state.ts:2385"
+        "server/src/models/world-state.ts:730",
+        "server/src/models/world-state.ts:752",
+        "server/src/models/world-state.ts:2404"
       ],
       "serverComments": [
         {
           "text": "(`0x004C2722` -> `sub_4C20E9`): Room removed from lobby `[u16 dispIdx, u32 roomUid]`",
-          "source": "server/src/models/world-state.ts:710"
+          "source": "server/src/models/world-state.ts:729"
         }
       ],
       "knownDisagreement": null
@@ -5956,8 +5956,8 @@
       "specClientReads": "0x4C4B28:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:710",
-        "server/src/handlers/lobby-handler.ts:736"
+        "server/src/handlers/lobby-handler.ts:717",
+        "server/src/handlers/lobby-handler.ts:743"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -5973,7 +5973,7 @@
       "specClientReads": "0x4B992F:[u8 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:1166"
+        "server/src/handlers/lobby-handler.ts:1177"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6049,7 +6049,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/room-handler.ts:572",
-        "server/src/models/world-state.ts:764"
+        "server/src/models/world-state.ts:783"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6177,7 +6177,7 @@
         "server/src/handlers/lobby-handler.ts:265",
         "server/src/handlers/room-handler.ts:614",
         "server/src/handlers/room-handler.ts:625",
-        "server/src/models/world-state.ts:2406"
+        "server/src/models/world-state.ts:2425"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6271,7 +6271,7 @@
         "server/src/handlers/lobby-handler.ts:275",
         "server/src/handlers/room-handler.ts:475",
         "server/src/handlers/room-handler.ts:925",
-        "server/src/models/world-state.ts:2411"
+        "server/src/models/world-state.ts:2430"
       ],
       "serverComments": [
         {
@@ -6331,7 +6331,7 @@
       "specClientReads": "0x4B3B1F:[] | 0x4D620D:[]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:722"
+        "server/src/models/world-state.ts:741"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6389,7 +6389,7 @@
       "specClientReads": "0x4AA868:[SWITCH{ u8 str u16 u16 u8 u16 u16 u8 u16 u8 u16 u8 str u16 u16]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1110"
+        "server/src/models/world-state.ts:1129"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6406,7 +6406,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/room-handler.ts:761",
-        "server/src/handlers/shop-social-handler.ts:441"
+        "server/src/handlers/shop-social-handler.ts:458"
       ],
       "serverComments": [
         {
@@ -6428,7 +6428,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1130",
-        "server/src/handlers/lobby-handler.ts:517"
+        "server/src/handlers/lobby-handler.ts:522"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6528,7 +6528,7 @@
       "specClientReads": "0x559DCC:[u8 SWITCH{ str str str str str sub_55D805[u32 u8 LOOP{] LOOP{ str u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/lobby-handler.ts:940",
+        "server/src/handlers/lobby-handler.ts:948",
         "server/src/handlers/room-handler.ts:1048",
         "server/src/handlers/room-handler.ts:1079",
         "server/src/handlers/room-handler.ts:1087",
@@ -6539,7 +6539,7 @@
         "server/src/handlers/room-handler.ts:1177",
         "server/src/handlers/room-handler.ts:1206",
         "server/src/handlers/room-handler.ts:1242",
-        "server/src/models/world-state.ts:698"
+        "server/src/models/world-state.ts:717"
       ],
       "serverComments": [
         {
@@ -6748,7 +6748,7 @@
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:252",
         "server/src/handlers/game-handler.ts:388",
-        "server/src/models/world-state.ts:1860"
+        "server/src/models/world-state.ts:1879"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6826,7 +6826,7 @@
         "server/src/handlers/game-handler.ts:519",
         "server/src/handlers/game-handler.ts:1182",
         "server/src/handlers/game-handler.ts:1315",
-        "server/src/models/world-state.ts:917"
+        "server/src/models/world-state.ts:936"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6847,12 +6847,12 @@
         "server/src/handlers/game-handler.ts:592",
         "server/src/handlers/game-handler.ts:608",
         "server/src/handlers/game-handler.ts:1771",
-        "server/src/models/world-state.ts:928",
-        "server/src/models/world-state.ts:939",
-        "server/src/models/world-state.ts:1241",
-        "server/src/models/world-state.ts:1834",
-        "server/src/models/world-state.ts:1892",
-        "server/src/models/world-state.ts:2025"
+        "server/src/models/world-state.ts:947",
+        "server/src/models/world-state.ts:958",
+        "server/src/models/world-state.ts:1260",
+        "server/src/models/world-state.ts:1853",
+        "server/src/models/world-state.ts:1911",
+        "server/src/models/world-state.ts:2044"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6902,7 +6902,7 @@
       "specClientReads": "0x4F2F8B:[u8 u8 u8 LOOP{ LOOP{ u8 u8 u8 u8 u8 u8 u16 u32 u8 u8 u8 u8 u32 u8 u32 u16 u16 u16 u8 ...]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:2163"
+        "server/src/models/world-state.ts:2182"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -6944,7 +6944,7 @@
       "specClientReads": "所檢視闖關分派收到 150 時呼叫 0x50EA21；後者不讀額外請求欄位，條件成立時回 C→S 114。",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1733"
+        "server/src/models/world-state.ts:1752"
       ],
       "serverComments": [],
       "knownDisagreement": "已檢視的闖關元件分派 150 後呼叫 50EA21 發 C→S 114，回報逐筆 2 個 u8；與伺服器按逐筆 2 個 u32 的解析不同，並非結果面板明細。"
@@ -6981,7 +6981,7 @@
       "specClientReads": "0x507072:[u8 u8 u8 u8 u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1002"
+        "server/src/models/world-state.ts:1021"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7018,7 +7018,7 @@
       "specClientReads": "0x4ECD11:[u8 u8 u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:2014"
+        "server/src/models/world-state.ts:2033"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7036,9 +7036,9 @@
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:951",
         "server/src/handlers/room-handler.ts:363",
-        "server/src/models/world-state.ts:1050",
-        "server/src/models/world-state.ts:1074",
-        "server/src/models/world-state.ts:1968"
+        "server/src/models/world-state.ts:1069",
+        "server/src/models/world-state.ts:1093",
+        "server/src/models/world-state.ts:1987"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7056,7 +7056,7 @@
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1232",
         "server/src/handlers/game-handler.ts:1561",
-        "server/src/models/world-state.ts:1933"
+        "server/src/models/world-state.ts:1952"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7075,7 +7075,7 @@
         "server/src/handlers/game-handler.ts:1237",
         "server/src/handlers/game-handler.ts:1253",
         "server/src/handlers/game-handler.ts:1566",
-        "server/src/models/world-state.ts:1938"
+        "server/src/models/world-state.ts:1957"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7091,7 +7091,7 @@
       "specClientReads": "0x4F13F5:[u8 LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1545"
+        "server/src/models/world-state.ts:1564"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7108,7 +7108,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1571",
-        "server/src/models/world-state.ts:1010"
+        "server/src/models/world-state.ts:1029"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7125,7 +7125,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1707",
-        "server/src/models/world-state.ts:1121"
+        "server/src/models/world-state.ts:1140"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7142,7 +7142,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1714",
-        "server/src/models/world-state.ts:1128"
+        "server/src/models/world-state.ts:1147"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7284,7 +7284,7 @@
       "specClientReads": "0x4EAA9C:[u8 u8 u32 u32 u8 u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1370"
+        "server/src/models/world-state.ts:1389"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7440,7 +7440,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1655",
-        "server/src/models/world-state.ts:964"
+        "server/src/models/world-state.ts:983"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7638,12 +7638,12 @@
       "specClientReads": "0x49E093:[u8 SmartStream] | 0x49E093:[u8 SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:290"
+        "server/src/handlers/auth-handler.ts:349"
       ],
       "serverComments": [
         {
           "text": "fxdynimginfo.ssd",
-          "source": "server/src/handlers/auth-handler.ts:289"
+          "source": "server/src/handlers/auth-handler.ts:348"
         }
       ],
       "knownDisagreement": null
@@ -7659,7 +7659,7 @@
       "specClientReads": "0x4F054D:[]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1752"
+        "server/src/models/world-state.ts:1771"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7675,7 +7675,7 @@
       "specClientReads": "0x4AD3CA:[u8] | 0x4F0621:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/models/world-state.ts:1756"
+        "server/src/models/world-state.ts:1775"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7691,7 +7691,7 @@
       "specClientReads": "0x4B95B0:[SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:320"
+        "server/src/handlers/shop-social-handler.ts:332"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7792,9 +7792,9 @@
       "specClientReads": "0x5382EA:[u8 u16 sub_58EBFE[u8 SWITCH{ u32 u32 str str str SWITCH{ u32 u32 SWITCH{ u32 raw(8u) LOOP{] LOOP{] | 0x5493D8:[u16 sub_58EBFE[u8 SWITCH{ u32 u32 str str str SWITCH{ u32 u32 SWITCH{ u32 raw(8u) LOOP{] u16 u8] | 0x5BEE4D:[u16 sub_58EBFE[u8 SWITCH{ u32 u32 str str str SWITCH{ u32 u32 SWITCH{ u32 raw(8u) LOOP{]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:542",
-        "server/src/handlers/shop-social-handler.ts:596",
-        "server/src/handlers/shop-social-handler.ts:750"
+        "server/src/handlers/shop-social-handler.ts:559",
+        "server/src/handlers/shop-social-handler.ts:613",
+        "server/src/handlers/shop-social-handler.ts:767"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7810,7 +7810,7 @@
       "specClientReads": "0x4B95F7:[SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:328"
+        "server/src/handlers/shop-social-handler.ts:340"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7847,7 +7847,7 @@
       "specClientReads": "0x547038:[u8 SWITCH{ u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:565"
+        "server/src/handlers/shop-social-handler.ts:582"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7884,7 +7884,7 @@
       "specClientReads": "0x53A6F1:[u8 u32 raw(8u) LOOP{ u32 u32 u32 u32 SWITCH{ u16 sub_538B12[SWITCH{ u16]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:498"
+        "server/src/handlers/shop-social-handler.ts:515"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7900,7 +7900,7 @@
       "specClientReads": "0x4E0131:[SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:333"
+        "server/src/handlers/auth-handler.ts:392"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7958,7 +7958,7 @@
       "specClientReads": "0x4B966A:[SmartStream]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:336"
+        "server/src/handlers/shop-social-handler.ts:348"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -7995,7 +7995,7 @@
       "specClientReads": "0x546D3F:[u8 SWITCH{ str u32 u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:623"
+        "server/src/handlers/shop-social-handler.ts:640"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8033,7 +8033,7 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/handlers/game-handler.ts:1537",
-        "server/src/handlers/shop-social-handler.ts:369"
+        "server/src/handlers/shop-social-handler.ts:382"
       ],
       "serverComments": [
         {
@@ -8096,7 +8096,7 @@
       "specClientReads": "0x53E0E5:[sub_49D0A6[sub_49BE1B[u8 LOOP{ u8 u16] u16 u8 u16 LOOP{ u32 u16 LOOP{ u32] u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1849"
+        "server/src/handlers/shop-social-handler.ts:1876"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8112,8 +8112,8 @@
       "specClientReads": "0x53EC90:[str]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1892",
-        "server/src/handlers/shop-social-handler.ts:1913"
+        "server/src/handlers/shop-social-handler.ts:1920",
+        "server/src/handlers/shop-social-handler.ts:1941"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8139,7 +8139,7 @@
       "serverComments": [
         {
           "text": "(`0x005493B7`): Shop Login Result + 3 `.ini` Cache Hashes (`fxstock`, `stringtable`, `packagemap`)",
-          "source": "server/src/handlers/shop-social-handler.ts:309"
+          "source": "server/src/handlers/shop-social-handler.ts:321"
         }
       ],
       "knownDisagreement": null
@@ -8272,14 +8272,14 @@
       "serverBuilders": [],
       "serverLiteralWriters": [
         "server/src/admin/admin-handler.ts:283",
-        "server/src/handlers/auth-handler.ts:121",
-        "server/src/handlers/auth-handler.ts:432",
+        "server/src/handlers/auth-handler.ts:180",
+        "server/src/handlers/auth-handler.ts:524",
         "server/src/handlers/shop-social-handler.ts:225"
       ],
       "serverComments": [
         {
           "text": "(`0x004B9423` Cash) & S->C 235 (`0x004B9D05` Bonus/Mileage)",
-          "source": "server/src/handlers/auth-handler.ts:120"
+          "source": "server/src/handlers/auth-handler.ts:179"
         },
         {
           "text": "(`Cash`), S->C 235 (`Bonus/Mileage`), and S->C 16 (`Lucci` + Equipped)",
@@ -8341,8 +8341,8 @@
       "specClientReads": "0x4B9D05:[u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:126",
-        "server/src/handlers/auth-handler.ts:437",
+        "server/src/handlers/auth-handler.ts:185",
+        "server/src/handlers/auth-handler.ts:529",
         "server/src/handlers/shop-social-handler.ts:230"
       ],
       "serverComments": [],
@@ -8380,7 +8380,7 @@
       "specClientReads": "0x537B1C:[str u32 raw(8u) sub_58EBFE[u8 SWITCH{ u32 u32 str str str SWITCH{ u32 u32 SWITCH{ u32 raw(8u) LOOP{]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:675"
+        "server/src/handlers/shop-social-handler.ts:692"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8396,7 +8396,7 @@
       "specClientReads": "0x4C12AD:[]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:203"
+        "server/src/handlers/auth-handler.ts:262"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8454,8 +8454,8 @@
       "specClientReads": "0x4838E8:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1262",
-        "server/src/handlers/shop-social-handler.ts:1290"
+        "server/src/handlers/shop-social-handler.ts:1289",
+        "server/src/handlers/shop-social-handler.ts:1317"
       ],
       "serverComments": [],
       "knownDisagreement": "訊息對話框已檢視 10–14、17；伺服器另以 0/1 回公會結果，不證明該路徑可處理。"
@@ -8471,11 +8471,11 @@
       "specClientReads": "0x484465:[u8 u8 LOOP{ u32 str str u16 u16 u16 u16 u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1295",
         "server/src/handlers/shop-social-handler.ts:1322",
-        "server/src/handlers/shop-social-handler.ts:1343",
-        "server/src/handlers/shop-social-handler.ts:1385",
-        "server/src/handlers/shop-social-handler.ts:2088"
+        "server/src/handlers/shop-social-handler.ts:1349",
+        "server/src/handlers/shop-social-handler.ts:1370",
+        "server/src/handlers/shop-social-handler.ts:1412",
+        "server/src/handlers/shop-social-handler.ts:2116"
       ],
       "serverComments": [],
       "knownDisagreement": "訊息對話框子碼 15 的 u8 count 和日期欄位與舊規格的公會/u16 count 描述不同；伺服器也用同子碼輸出公會資料。"
@@ -8491,9 +8491,9 @@
       "specClientReads": "0x47F653:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1369",
-        "server/src/handlers/shop-social-handler.ts:1380",
-        "server/src/handlers/shop-social-handler.ts:1439"
+        "server/src/handlers/shop-social-handler.ts:1396",
+        "server/src/handlers/shop-social-handler.ts:1407",
+        "server/src/handlers/shop-social-handler.ts:1466"
       ],
       "serverComments": [],
       "knownDisagreement": "已檢視訊息對話框讀 u8 後重新請求列表；伺服器也用於公會結果，其他路徑待驗證。"
@@ -8509,8 +8509,8 @@
       "specClientReads": "0x47F66A:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1411",
-        "server/src/handlers/shop-social-handler.ts:1422"
+        "server/src/handlers/shop-social-handler.ts:1438",
+        "server/src/handlers/shop-social-handler.ts:1449"
       ],
       "serverComments": [],
       "knownDisagreement": "已檢視訊息對話框讀 u8 後重新請求列表；伺服器也用於公會結果，其他路徑待驗證。"
@@ -8526,17 +8526,17 @@
       "specClientReads": "0x5E369D:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:177",
-        "server/src/handlers/shop-social-handler.ts:1277"
+        "server/src/handlers/auth-handler.ts:236",
+        "server/src/handlers/shop-social-handler.ts:1304"
       ],
       "serverComments": [
         {
           "text": "(`0x005E369D`): Notify unread Messenger mails (`\"NM/Dlg_NM-ListBt_MailNew\"`)",
-          "source": "server/src/handlers/auth-handler.ts:175"
+          "source": "server/src/handlers/auth-handler.ts:234"
         },
         {
           "text": "(`0x005E369D`): `[u8(1)]` -> lights up `\"NM/Dlg_NM-ListBt_MailNew\"`!",
-          "source": "server/src/handlers/shop-social-handler.ts:1276"
+          "source": "server/src/handlers/shop-social-handler.ts:1303"
         }
       ],
       "knownDisagreement": null
@@ -8558,7 +8558,7 @@
       ],
       "serverLiteralWriters": [
         "server/src/handlers/shop-social-handler.ts:95",
-        "server/src/handlers/shop-social-handler.ts:1948"
+        "server/src/handlers/shop-social-handler.ts:1976"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8595,7 +8595,7 @@
       "specClientReads": "0x5BBF91:[u8 u8 u8 str u16 str LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1451"
+        "server/src/handlers/shop-social-handler.ts:1478"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8611,12 +8611,12 @@
       "specClientReads": "0x5BAA90:[u8 str str u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1480"
+        "server/src/handlers/shop-social-handler.ts:1507"
       ],
       "serverComments": [
         {
           "text": "(`0x005BAA90`): `[u8 localPlayerIdx(0), str proposerNickname, str msg, u8 ringType]`",
-          "source": "server/src/handlers/shop-social-handler.ts:1479"
+          "source": "server/src/handlers/shop-social-handler.ts:1506"
         }
       ],
       "knownDisagreement": null
@@ -8632,8 +8632,8 @@
       "specClientReads": "0x5BBD3E:[u8 u8 str str u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1549",
-        "server/src/handlers/shop-social-handler.ts:1557"
+        "server/src/handlers/shop-social-handler.ts:1576",
+        "server/src/handlers/shop-social-handler.ts:1584"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8649,9 +8649,9 @@
       "specClientReads": "0x5BBAA7:[u8 u8 str]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1490",
-        "server/src/handlers/shop-social-handler.ts:1575",
-        "server/src/handlers/shop-social-handler.ts:1612"
+        "server/src/handlers/shop-social-handler.ts:1517",
+        "server/src/handlers/shop-social-handler.ts:1602",
+        "server/src/handlers/shop-social-handler.ts:1639"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8667,12 +8667,12 @@
       "specClientReads": "0x5BC155:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1600"
+        "server/src/handlers/shop-social-handler.ts:1627"
       ],
       "serverComments": [
         {
           "text": "(`0x005BC155`): `[u8 localPlayerIdx]` breakup confirmation to initiator",
-          "source": "server/src/handlers/shop-social-handler.ts:1599"
+          "source": "server/src/handlers/shop-social-handler.ts:1626"
         }
       ],
       "knownDisagreement": null
@@ -8688,9 +8688,9 @@
       "specClientReads": "0x53BBD8:[u8 u32 str SmartStream LOOP{ u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:770",
-        "server/src/handlers/shop-social-handler.ts:782",
-        "server/src/handlers/shop-social-handler.ts:817"
+        "server/src/handlers/shop-social-handler.ts:787",
+        "server/src/handlers/shop-social-handler.ts:799",
+        "server/src/handlers/shop-social-handler.ts:834"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8720,7 +8720,7 @@
       "serverComments": [
         {
           "text": "(`0x004B96F3` -> `sub_4A527F` `CCoupleInfo` Partner Card Sync) if any local player has a couple partner",
-          "source": "server/src/handlers/auth-handler.ts:182"
+          "source": "server/src/handlers/auth-handler.ts:241"
         }
       ],
       "knownDisagreement": null
@@ -8736,9 +8736,9 @@
       "specClientReads": "0x5C23DB:[u8 u32 str SmartStream u32 LOOP{ u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1676",
-        "server/src/handlers/shop-social-handler.ts:1692",
-        "server/src/handlers/shop-social-handler.ts:1728"
+        "server/src/handlers/shop-social-handler.ts:1703",
+        "server/src/handlers/shop-social-handler.ts:1719",
+        "server/src/handlers/shop-social-handler.ts:1755"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8754,8 +8754,8 @@
       "specClientReads": "0x5C261E:[u32 LOOP{ u32 u32 u32 str]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1756",
-        "server/src/handlers/shop-social-handler.ts:1780"
+        "server/src/handlers/shop-social-handler.ts:1783",
+        "server/src/handlers/shop-social-handler.ts:1807"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8771,8 +8771,8 @@
       "specClientReads": "0x5C0289:[u32 u32 u32 LOOP{]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1804",
-        "server/src/handlers/shop-social-handler.ts:1821"
+        "server/src/handlers/shop-social-handler.ts:1831",
+        "server/src/handlers/shop-social-handler.ts:1848"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8809,7 +8809,7 @@
       "specClientReads": "0x4B9E08:[sub_52A129[u8]] | 0x4C133B:[] | 0x4D18EA:[] | 0x57224C:[]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:664"
+        "server/src/handlers/auth-handler.ts:839"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8844,7 +8844,7 @@
       "specClientReads": "",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/auth-handler.ts:147"
+        "server/src/handlers/auth-handler.ts:206"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8960,8 +8960,8 @@
       "specClientReads": "0x4BC642:[u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1208",
-        "server/src/handlers/shop-social-handler.ts:1877"
+        "server/src/handlers/shop-social-handler.ts:1235",
+        "server/src/handlers/shop-social-handler.ts:1905"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8977,9 +8977,9 @@
       "specClientReads": "0x5725C0:[u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:930",
-        "server/src/handlers/shop-social-handler.ts:1041",
-        "server/src/handlers/shop-social-handler.ts:1171"
+        "server/src/handlers/shop-social-handler.ts:955",
+        "server/src/handlers/shop-social-handler.ts:1068",
+        "server/src/handlers/shop-social-handler.ts:1198"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -8995,9 +8995,9 @@
       "specClientReads": "0x5725A4:[u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:934",
-        "server/src/handlers/shop-social-handler.ts:1068",
-        "server/src/handlers/shop-social-handler.ts:1113"
+        "server/src/handlers/shop-social-handler.ts:959",
+        "server/src/handlers/shop-social-handler.ts:1095",
+        "server/src/handlers/shop-social-handler.ts:1140"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9013,8 +9013,8 @@
       "specClientReads": "0x57226C:[sub_570D2A[u16 LOOP{ u32 u32 str u32 u16]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:940",
-        "server/src/handlers/shop-social-handler.ts:965"
+        "server/src/handlers/shop-social-handler.ts:965",
+        "server/src/handlers/shop-social-handler.ts:991"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9030,7 +9030,7 @@
       "specClientReads": "0x5734F0:[u16 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1035"
+        "server/src/handlers/shop-social-handler.ts:1062"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9046,7 +9046,7 @@
       "specClientReads": "0x5736F5:[u16 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1148"
+        "server/src/handlers/shop-social-handler.ts:1175"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9062,7 +9062,7 @@
       "specClientReads": "0x57175A:[sub_570E5B[u16 LOOP{ u32 u32 str u32 u16]]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:979"
+        "server/src/handlers/shop-social-handler.ts:1006"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9078,7 +9078,7 @@
       "specClientReads": "0x57388F:[u16 u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1062"
+        "server/src/handlers/shop-social-handler.ts:1089"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9094,8 +9094,8 @@
       "specClientReads": "0x573991:[u16 u32 u32 raw(8u)]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1086",
-        "server/src/handlers/shop-social-handler.ts:1154"
+        "server/src/handlers/shop-social-handler.ts:1113",
+        "server/src/handlers/shop-social-handler.ts:1181"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9132,7 +9132,7 @@
       "specClientReads": "0x4C5AF3:[str u32 LOOP{ u32 u32] | 0x539C8B:[str u32 LOOP{ u32 u32] | 0x539C8B:[str u32 LOOP{ u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1105"
+        "server/src/handlers/shop-social-handler.ts:1132"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9148,8 +9148,8 @@
       "specClientReads": "0x572277:[u32 LOOP{ u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1094",
-        "server/src/handlers/shop-social-handler.ts:1162"
+        "server/src/handlers/shop-social-handler.ts:1121",
+        "server/src/handlers/shop-social-handler.ts:1189"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -9186,8 +9186,8 @@
       "specClientReads": "0x4BAD83:[u16 LOOP{ u32 u32]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/shop-social-handler.ts:1192",
-        "server/src/handlers/shop-social-handler.ts:1213"
+        "server/src/handlers/shop-social-handler.ts:1219",
+        "server/src/handlers/shop-social-handler.ts:1240"
       ],
       "serverComments": [],
       "knownDisagreement": null
@@ -10859,8 +10859,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 410,
-          "endLine": 489,
+          "startLine": 423,
+          "endLine": 506,
           "anchors": [
             "const subOp ="
           ],
@@ -10903,8 +10903,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 410,
-          "endLine": 489,
+          "startLine": 423,
+          "endLine": 506,
           "anchors": [
             "const subOp ="
           ],
@@ -10947,8 +10947,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 410,
-          "endLine": 489,
+          "startLine": 423,
+          "endLine": 506,
           "anchors": [
             "const subOp ="
           ],
@@ -10991,8 +10991,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 410,
-          "endLine": 489,
+          "startLine": 423,
+          "endLine": 506,
           "anchors": [
             "const subOp ="
           ],
@@ -11220,8 +11220,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1314,
-          "endLine": 1363,
+          "startLine": 1341,
+          "endLine": 1390,
           "anchors": [
             "if (r.remaining >= 1) r.readU8()"
           ],
@@ -11253,8 +11253,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1314,
-          "endLine": 1363,
+          "startLine": 1341,
+          "endLine": 1390,
           "anchors": [
             "if (r.remaining >= 1) r.readU8()"
           ],
@@ -11276,8 +11276,8 @@
       "evidence": [
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1226,
-          "endLine": 1247,
+          "startLine": 1253,
+          "endLine": 1274,
           "anchors": [
             "if (op <= 1)"
           ],
@@ -11299,8 +11299,8 @@
       "evidence": [
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1226,
-          "endLine": 1247,
+          "startLine": 1253,
+          "endLine": 1274,
           "anchors": [
             "if (op <= 1)"
           ],
@@ -11322,8 +11322,8 @@
       "evidence": [
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1226,
-          "endLine": 1247,
+          "startLine": 1253,
+          "endLine": 1274,
           "anchors": [
             "if (op <= 1)"
           ],
@@ -11556,8 +11556,8 @@
         },
         {
           "path": "server/src/models/world-state.ts",
-          "startLine": 1022,
-          "endLine": 1084,
+          "startLine": 1041,
+          "endLine": 1103,
           "anchors": [
             "buildGameComponentScriptPacketS2C149(4, slotIdx, 4)"
           ],
@@ -14154,8 +14154,8 @@
         },
         {
           "path": "server/src/db/database.ts",
-          "startLine": 1423,
-          "endLine": 1527,
+          "startLine": 1455,
+          "endLine": 1559,
           "anchors": [
             "const netToA = lucciFromB - taxFromB"
           ],
@@ -14355,8 +14355,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1247,
-          "endLine": 1314,
+          "startLine": 1274,
+          "endLine": 1341,
           "anchors": [
             "p242.writeU8(10)"
           ],
@@ -14500,8 +14500,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1247,
-          "endLine": 1314,
+          "startLine": 1274,
+          "endLine": 1341,
           "anchors": [
             "p242.writeU8(14)"
           ],
@@ -14576,8 +14576,8 @@
         },
         {
           "path": "server/src/handlers/shop-social-handler.ts",
-          "startLine": 1314,
-          "endLine": 1363,
+          "startLine": 1341,
+          "endLine": 1390,
           "anchors": [
             "p243.writeU8(15)",
             "dt.getUTCMonth()",

@@ -818,11 +818,14 @@ str user_id                 // 目標玩家名稱
   u32 login_mode_flag                         // 啟動旗標
   ```
 * **`C->S 6` —— 跨閘道/進入頻道憑證交握與 PE 區段完整性驗證（4 處不同發送點）**：
-  已列出 4 個呼叫點、3 種形狀；不能單憑剩餘長度保證所有輸入均能精確識別。`0x5D893D` 的最後兩個 u32 是函式參數，其用途與值必須追蹤呼叫者。現有伺服器的 token 驗證失敗不會阻止帳號進入；token 已改用密碼學隨機數生成非零 32 位值，比對函式拒絕零，但不消耗、不驗期限也未限制嘗試次數。選頻時不再替換已送出的 key，只在所有記錄屬於該登入連線時更新目標；其他情況仍回成功但不更新。`C->S 6` 欄位錯誤使選擇的頻道可能未生效，頻道連線重入亦未解。這些均不能作為安全認證，詳見 `server/tests/channel-handoff-observations.test.ts`：
-  `0x00566E08` 把 S→C 4 的第四個 u32 存入 `5D92B6`（位置 95），在後續字串及 u8 後讀取另一個 u32 存入 `5D9300`（位置 97）；`0x005D893D` 分別透過 `5D92A8`、`5D92F2` 取出並寫為 C→S 6 第一／第二 u32。Server 的 S→C 4 分別寫入 UID／session key，但現有交接卻嘗試以第一 u32 作 token 並忽略第二 u32。這是所檢視路徑的對照，不代表所有客戶端連線皆已驗證。
+  已列出 4 個呼叫點、3 種形狀；不能單憑剩餘長度保證所有輸入均能精確識別。`0x5D893D` 的最後兩個 u32 是函式參數，其用途與值必須追蹤呼叫者。預設相容模式的 token 驗證失敗不會阻止帳號進入；token 已改用密碼學隨機數生成非零 32 位值，比對函式拒絕零，相容模式不消耗、不驗期限，兩種模式皆未限制嘗試次數。選頻時不再替換已送出的 key，只在所有記錄屬於該登入連線時更新目標；其他情況仍回成功但不更新。`C->S 6` 的完整格式現以 nickname、UID 和 key 作選頻提示，但比對失敗仍可能進入預設頻道；頻道連線重入亦未解。這些均不能作為安全認證，詳見 `server/tests/channel-handoff-observations.test.ts`：
+  預設相容模式現在會在自動建帳前檢查每個經 1–2 限制後處理的帳號的非空字串及至少一個 u32，缺少欄位的初次交接會斷線。初次交接帳號的載入與自動建帳在同一資料庫交易中處理：若有帳號無法載入、處於停權或 UID 重複，就拒絕入場並回滾此次新建的帳號與新手道具；同連線重入也檢查停權。這不驗證身分，交易也不涵蓋後續大廳／網路操作；其他路徑及已在線連線的停權執行未全面驗證，格式歧義仍在。
+  預設相容模式同連線 C→S 6 重入只在頻道連線選頻階段、無房間且原帳號索引仍指向該連線時處理；必須保留帳號數量與順序，否則忽略。此限制不驗證首次交接，選頻回成功但記錄未更新的問題仍在。可讀取到 PE 欄位時，strict CRC 檢查已移至自動建帳前；短格式缺少 PE 欄位仍可通過，即使啟用 strict，亦不可用作驗證或安全防線。
+  實驗性 `BNB_STRICT_CHANNEL_HANDOFF=true`（預設 `false`）只接受頻道連線初次交接的精確完整格式：逐項比對 nickname、UID、非零 key、未停權帳號，要求所有帳號數量、順序、目標及 S→C 4 核發批次一致，從核發時間起 120 秒內有效。全數通過才整批消耗，失敗不部分消耗、不自動建帳；消耗後即使後續送包失敗也不回復，需重新登入。短格式會被拒絕，同連線重入不支援。實機相容性尚未驗證。此選項只檢查 C→S 6，不處理其他不安全的入口、無速率限制的 32 位 key 或未加密傳輸，不能作為公開部署的安全保證。要求斷線後不再派送同一 TCP 資料區塊中後續已解碼封包；詳見 `server/tests/strict-channel-handoff.test.ts`。
+  `0x00566E08` 把 S→C 4 的第四個 u32 存入 `5D92B6`（位置 95），在後續字串及 u8 後讀取另一個 u32 存入 `5D9300`（位置 97）；`0x005D893D` 分別透過 `5D92A8`、`5D92F2` 取出並寫為 C→S 6 第一／第二 u32。Server 的 S→C 4 分別寫入 UID／session key；預設相容模式完整格式的交接現比對 nickname、第一個 u32 UID 和第二個 u32 key 以決定選頻提示，兩人時要求相同目標，但不會以此拒絕未授權交接。短格式的舊式 token 提示僅在符合已觀察結構、所有帳號對應不同 UID 且目標一致時採用，避免 login ID 與 nickname 碰撞時採用其他帳號的目標；所檢視客戶端短格式的 u32 同樣取自 `5D92A8`（UID 欄），未證實是 token。短格式與被截斷的完整格式可能無法區分，提示失敗不阻止入場。這是所檢視路徑的對照，不代表所有客戶端連線皆已驗證。
 
   1. **切換至頻道伺服器附帶 PE 防作弊雜湊 (`0x005D893D`)**：
-     `[u8 cnt, cnt × [str user_id, u32 session_key_a, u32 session_key_b], u8 sub_mode, u32 a2, u32 a3]`
+     `[u8 cnt, cnt × [str nickname, u32 uid, u32 session_key], u8 sub_mode, u32 a2, u32 a3]`
   2. **閘道重新導向基礎憑證 (`0x005D8879` / `0x004C55BA`)**：
      `[u8 cnt, cnt × [str user_id, u32 session_token]]`
   3. **附帶分流旗標之閘道憑證 (`0x005D8A3F`)**：
@@ -928,13 +931,14 @@ str user_id                 // 目標玩家名稱
 * **台灣版遊戲內商城隧道完整封裝流程 (`C->S 316 -> S->C 0 -> C->S 318[C->S 38, 269..315] -> C->S 317`)**：
   1. 玩家點擊商城按鈕：客戶端確認 `perm(16) == 1` 後，於主 TCP 送出 **`C->S 316`** `[u8 current_stage_id]`。
   2. 伺服器於主 TCP 回傳常規 Degree 3 **`S->C 0`**：`[u16 22, u16 22, u32 0, str "", u8 11]`（尾端 `11` 為魔術確認碼）。
-  3. 客戶端建立虛擬 Shop Session（內部獨立維護一套 Shop `CSendPacket` 編碼器），每當發送標註為 `SEND_SHOP` 的封包（首包必為 **`C->S 38`** `[u8 mode, u8 acct_cnt, acct_cnt × [str user_id, u32 session_token], u8 stage_id, u32 client_crc]`），`sub_5AA68F` 將該內層封包序列化後包入主連線 **`C->S 318`**：
+  3. 客戶端建立虛擬 Shop Session（內部獨立維護一套 Shop `CSendPacket` 編碼器），每當發送標註為 `SEND_SHOP` 的封包（首包必為 **`C->S 38`** `[u8 mode, u8 acct_cnt, acct_cnt × [str user_id, u32 uid_hint], u8 stage_id, u32 client_crc]`；已檢視唯一建包點 `sub_529D8E` 的每帳號 u32 來自玩家表位置 95，即 S→C 4 寫入的公開 UID，**不是** session key——舊稱 `session_token` 為誤植），`sub_5AA68F` 將該內層封包序列化後包入主連線 **`C->S 318`**：
      ```text
      u16 opcode = 318
      u32 inner_shop_packet_byte_len
      raw(inner_shop_packet_byte_len)             // 內層完整 Shop 封包位元組
      ```
      相對地，伺服器回傳任何商城封包（如 `S->C 194, 200, 201, 238, 255`）時，亦包入主連線 **`S->C 263` (`0x0107`)**：`[u32 inner_len, raw(inner_len)]`！
+  5. **伺服器入場限制（fail-closed）**：`C->S 38` 的字串與 u32 一律不作身分證據。任何 TCP 角色（登入閘道、頻道、獨立商城埠）送來的 `C->S 38` 都只在該連線已有 `C->S 6` 附加的帳號時才入場；無帳號時直接忽略，不再依 nickname／loginId 附加任意帳號。此前的名稱附加可繞過 C→S 6 與 `BNB_STRICT_CHANNEL_HANDOFF` 取得任意帳號資產。獨立 `:3850` 商城埠沒有可驗證的交接流程，因此無法入場（直連入場停用）；遊戲內 C→S 316/318 直通隧道為唯一支援路徑。見 `server/tests/shop-handoff-security.test.ts`。
   4. 玩家離開商城時送出 **`C->S 317`** `[u8 reason]` 關閉隧道。
 * **`C->S 275` (`0x0048ED44`)**：`[u8 perm_cnt, perm_cnt × u8 grade_perm_mask, u8 title_cnt, title_cnt × [u32 grade_idx, str grade_name]]`。
 * **`C->S 288` (`0x0053809C`, `SEND_SHOP`)**：商城購物車多筆結帳 `[u32 pay_currency_mode, u32 item_cnt, item_cnt × [u32 shop_item_id, u32 price_tier_idx, u32 quantity]]`（送出後緊接著於主連線送出 `C->S 337` `[str, str]` 記錄交易稽核）。
@@ -1353,7 +1357,7 @@ str user_id                 // 目標玩家名稱
 #### (5) 商城 (`CShopStageNew`)、`.ini` 三大快取、背包、紙娃娃裝備與樂豆點數系列 (`S->C 16, 17, 193, 194, 196, 197, 199, 200, 201, 203, 210, 224, 232, 235, 238, 263`)
 
 * **台灣版主連線直通商城機制 (`0x004C86A2` + `0x00529AFB` + `0x00529D8E` + `0x005AA68F` 實機反編譯定案)**：
-  1. **`S->C 263` (`0x004C86A2`, `CLobbyStage` 專用)**：**並非外層封包隧道容器**！其真實結構為 **`[u8 direct_shop_flag(1), u32 fxstock_hash]`**，用於設定 `*(dword_929D6C + 228) = 1`，使客戶端點擊商城時走主連線多工流程（送出 `C->S 316 [u8 stage]` -> 伺服器回 `S->C 0 [..., u8(11)]` -> 客戶端直接於主連線上送出 `C->S 38` 與空通知包 `C->S 318`）；若旗標為 `0`，客戶端則送出 `C->S 37 [u8(11), u32(0)]` 並由 `S->C 36` (`0x00529E8D`: `[u8(1), u8(0), u32(0), u32 ip_be, u16 shop_port]`) 導向獨立商城埠 `3850`。所有商城 `S->C` 封包皆以頂層常規封包直接發送！
+  1. **`S->C 263` (`0x004C86A2`, `CLobbyStage` 專用)**：**並非外層封包隧道容器**！其真實結構為 **`[u8 direct_shop_flag(1), u32 fxstock_hash]`**，用於設定 `*(dword_929D6C + 228) = 1`，使客戶端點擊商城時走主連線多工流程（送出 `C->S 316 [u8 stage]` -> 伺服器回 `S->C 0 [..., u8(11)]` -> 客戶端直接於主連線上送出 `C->S 38` 與空通知包 `C->S 318`）；若旗標為 `0`，客戶端則送出 `C->S 37 [u8(11), u32(0)]` 並由 `S->C 36` (`0x00529E8D`: `[u8(1), u8(0), u32(0), u32 ip_be, u16 shop_port]`) 導向獨立商城埠 `3850`。所有商城 `S->C` 封包皆以頂層常規封包直接發送！Server 現仍回應 `C->S 37` 的端點查詢，但獨立商城埠上的 `C->S 38` 因無可驗證交接一律 fail-closed（見上一節第 5 點），不影響旗標 `1` 的遊戲內直通流程。
   2. **`S->C 17` (`0x004B96E5`) & `S->C 224` (`0x005493B7 -> sub_546C6B`)**：回應 `C->S 38` 商城登入，`S->C 17` (`[]`) 切換至 `Stage 16: CShopStageNew`；`S->C 224` 下發 **`[u8(1), u32 fxstock_hash, u32 stringtable_hash, u32 packagemap_hash, str notice, u32 eq_cnt, eq_cnt × [u8 slot, u32 uid, str code]]`**（與頻道入場 `S->C 16` `0x004BB82A` 之三大 `.ini` 雜湊欄位完全一致！）。
 * **三大商城 `.ini` `SmartStream` 快取封包**：
   * **`S->C 193` (`0x004B95B0 -> 0x00593FF6 -> sub_588ED2`, 回應 `C->S 276`)**：下發 `fxstock.ini` 商品目錄 `SmartStream`：`[u16_LE cnt, cnt × 21 欄 Little-Endian ShopItem]`（含 `shopItemId`, `category`, `str_LE itemCode`, `u16×2`, `assetCodeId`, `count`, `str_LE displayName`, `priceCash`, `priceLucci`, `durationDays`, `minLv`, `u16×3`, `stock`, `badge`, `tab`, `strTableId`, `sortOrder`, `flags=1`）。
@@ -2596,3 +2600,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
 > **部署警告**：HTTP GM 控制台與管理 API 預設停用；明確設定 `BNB_ADMIN_PORT` 後才啟用，並綁定 `BNB_BIND_HOST`（預設所有網路介面），沒有身分驗證，且允許跨來源存取。任何能連線的人都可能使用管理功能；僅可在可信任的隔離環境使用，切勿直接暴露到公網。要公開部署須先加上存取控制、TLS 與網路隔離。
 
 > **聊天／處分安全狀態**：C→S 337 原以預設為 1 的 VIP 欄位判斷 GM，現全數忽略。數項直接發放資產、操作對局或全服廣播的測試聊天指令亦停用（完整清單見 README）；`/ladder` 與 `/laddercancel` 現只接受房主連線。其他指令及封包尚未全面審核，交接認證也仍有漏洞，不能對不可信玩家開放。
+
+> **商城入場安全狀態**：`C->S 38` 原可在任何 TCP 角色上只憑封包內 nickname／loginId 附加任意既有帳號（附帶 u32 未驗證），等同繞過 C→S 6 與實驗性嚴格交接直接操作他人資產；現一律 fail-closed，僅接受同一連線已由 C→S 6 附加的帳號，字串與 u32（已檢視為公開 UID）不作身分證據。獨立 `:3850` 商城埠因此無法完成入場，直連商城相容性暫時停用；遊戲內 C→S 316/318 直通隧道不受影響。商城／自由市場階段生命週期封包（`C→S 269/316/317/319/321/324/325/328`）現在也要求已附加帳號，未附加帳號的連線不能開啟隧道或偽造 Shop／UserMarket 階段（影響找人顯示與回房路由）；`shop-social-handler` 其餘會變更資產的封包均已要求 `primaryAccount`，唯讀大廳封包（`C->S 67/69/74/80`）與檢舉 `C->S 105` 也已要求已附加帳號（後者匿名 uid 不再為 0），其餘 session-local 封包仍刻意不加閘。無帳號連線的大廳／房間進入鏈已全面閘門：`C->S 78/77/76`（回大廳、快速加入、指定房間）經 `enterChannelLobby`／`joinRoomAndNotify`／`performQuickJoin` 三個中央檢查點，`C->S 261`（啟用＋Shop stage＋隧道）、`C->S 273`（裝備同步 stage 切換）與 `game-handler` 未列 opcode 的 default（只有實際佔位房間者才進入 Game stage）皆要求已附加帳號，由 `tests/cross-role-auth-observations.test.ts` 的未綁定實測覆蓋。UDP 路徑仍未完成安全審核，`C→S 31` 的角色限制見下方跨角色登入狀態。
+
+> **跨角色登入狀態**：`C→S 2/11/33` 現在只在登入角色連線處理，頻道與商城連線忽略。客戶端證據：2/11 由登入程式碼觸發（`CLoginStageChina` 區域、`sub_5645E8`/`sub_568075` 登入對話框、Beanfun 啟動流程），建包器帶 `facade+20 == -1` login 路由守衛——`sub_5D828F(1, -1, ...)` 經 `sub_5D409A` 結構上解析為 -1，而頻道連線在 `sub_4C55BA` 以 `(type, id)` 設路由後為表索引；33 在 `CEKeyClientHandler`（`0x00561394`）由 `CLoginStageChina` 分派 eKey 挑戰時建構。此前密碼正確者可在頻道連線以 `C→S 2` 整批換綁帳號、重設選頻階段並覆寫 `sessionsByUid`（含已在线帳號索引）。`C→S 31` **刻意未加**角色閘門：建包器 `0x005D8494` 有相同守衛，但反編譯無任何呼叫點，既有 E2E 又將其建模為大廳 2P 追加，真實發送情境未定；它仍需正確密碼、拒絕停權帳號且只能追加至 2 帳。`C→S 6` 的初次交接現在也只在**頻道連線且階段為登入**時處理；四個發送點——`0x004C55BA` 內聯建包、`sub_5D893D` 經 `0x0056C0C8`、`sub_5D8A3F` 經 `0x004B3BF9`/`0x004B7B3E`（`sub_5D8879` 無文字呼叫點）——全都先關閉舊 socket（`sub_5AA9A8`/`sub_5D8157`）、以頻道表重設路由（`sub_5D828F` → `sub_5D409A` 查 `dword_92E6EC`）、重連成功（`sub_5AC031` → `sub_5D847C` → `sub_5D82E1`）後才在非空 socket 檢查下建包，真實客戶端不會在登入或商城連線上發送初次交接。四者在自動註冊開啟時皆可建帳。同一 UID 的重複綁定現在由**較新的認證連線接管**：其他存活連線持有索引時該連線被斷開（`bindAccountSession`，涵蓋 C→S 2/11/31/33 與嚴格／相容 C→S 6 的全部綁定點），同連線重複登入則釋放不再持有的 UID 索引（`rebindAccountSessions`），避免 `removeSession` 不再走訪的永久髒索引，並同步移除該 UID 的 UDP 端點（`peersByUid`＋`uidByAddrKey`；後者是 relay 帧寄件者認證來源，否則換綁後舊位址仍能冒充該 uid），多連線共持規則與 `removeSession` 相同（仍存活的連線持有該 UID 則保留）；`removeSession` 的條件式刪除保證被踢連線的清理不會解除新擁有者的綁定，頻繁的 FIN／交接競速兩個處理順序都安全。`C→S 31` 追加 2P 帳號時跳過已附加的 uid（同封包重複憑證與跨封包重送皆不產生重複 uid，避免同一 uid 佔兩個房間座位）；接管語意（較新認證連線斷開舊連線）由 `server/tests/cross-role-auth-observations.test.ts`（C→S 31）與 `server/tests/strict-channel-handoff.test.ts`（嚴格 C→S 6）直接覆蓋。

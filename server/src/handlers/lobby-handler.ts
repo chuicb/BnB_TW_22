@@ -321,6 +321,10 @@ export function joinRoomAndNotify(
   world: WorldState,
   bomberPrefs: number[] = [],
 ): boolean {
+  // Central choke point for every room-entry path (quick join, C->S 76):
+  // a socket without attached accounts must never be seated, receive room
+  // state, or get session.roomNo set (which room/game handlers trust).
+  if (!session.primaryAccount) return false;
   if (room.inGame) {
     const err = new PacketWriter(80);
     err.writeU8(3); // In-game cannot join
@@ -412,6 +416,7 @@ function performQuickJoin(
   bomberPrefs: number[] = [],
   modeFilter = 0xff,
 ): void {
+  if (!session.primaryAccount) return;
   const channelRooms = world.roomsByChannel.get(session.channelId);
   if (channelRooms) {
     for (const room of channelRooms.values()) {
@@ -532,6 +537,7 @@ export function handleLobbyPacket(
     //    `[u16 dispIdx, u32 roomUid]` -> `buildRoomDetailPacketS2C83` (`8` slots or `12` Café slots)
     //  - When `roomUid === 0` (Lobby page refresh): `[u16 pageIdx, u32(0)]` -> `S->C 66 + S->C 82`
     case 67: {
+      if (!session.primaryAccount) return true; // room detail / lobby list reads: established sessions only
       const pageOrDispIdx = r.remaining >= 2 ? r.readU16() : 0;
       const roomUid = r.remaining >= 4 ? r.readU32() : 0;
       const channelRooms = world.roomsByChannel.get(session.channelId);
@@ -669,6 +675,7 @@ export function handleLobbyPacket(
 
     // C->S 76: Join Room (`0x004C4D93` / `0x004C7D37`: `[u16 dispIdxOrRoomNo, u32 roomUid, u8 hasPw, ...]`)
     case 76: {
+      if (!session.primaryAccount) return true; // join specific room: established sessions only
       const dispIdxOrRoomNo = r.readU16();
       const roomUid = r.readU32();
       const hasPw = r.readU8();
@@ -766,6 +773,7 @@ export function handleLobbyPacket(
     //    Leaves current Room / Match / Café / Exchange / Shop / UserMarket and returns to `Stage 11: CLobbyStage`!
     //  - Legacy Lobby fallback (when already in `StageId.Lobby` with `roomNo === 0`): Quick Join.
     case 78: {
+      if (!session.primaryAccount) return true; // lobby entry / quick join: established sessions only
       if (
         session.roomNo > 0 ||
         (session.stageId !== StageId.Lobby && session.stageId !== StageId.SelectServer)
@@ -989,6 +997,7 @@ export function handleLobbyPacket(
     //  - Real `CA.exe` `0x004A0321` (`4B` `[u32 guildId]`): Query uncached Guild Name & Mark -> `S->C 65` (`0x0049F066`)!
     //  - Legacy `<= 2B` (`[u16 pageIdx]`): Query Waiting Lobby Players -> `S->C 69` (`0x004A5114`)
     case 69: {
+      if (!session.primaryAccount) return true; // guild cache / lobby waiting list: established sessions only
       if (r.remaining >= 4) {
         const guildId = r.readU32();
         const guild = world.db.getGuildById(guildId);
@@ -1042,6 +1051,7 @@ export function handleLobbyPacket(
     //  1) Emits `S->C 66 [u16 pageIdx, u8 cnt, cnt × UserSimpleInfo]` (`0x004A51B5`) to unlock `*(this + 2030) = 0`!
     //  2) Also emits `S->C 85` (`0x004C3ED0`) if a room exists at `pageIdx` for Room Card preview!
     case 80: {
+      if (!session.primaryAccount) return true; // lobby user list / room card reads: established sessions only
       const dispIdx = r.remaining >= 2 ? r.readU16() : 0;
       const lobbyUsers = world
         .getChannelSessions(session.channelId || 1)
@@ -1160,6 +1170,7 @@ export function handleLobbyPacket(
 
     // C->S 74 (`0x005ED25A` `[u8 lpIdx, u8 queryType]`): Query Local Player Ladder Score -> `S->C 89` (`0x004B992F`)
     case 74: {
+      if (!session.primaryAccount) return true; // ladder score query: established sessions only
       const lpIdx = r.remaining >= 1 ? r.readU8() : 0;
       if (r.remaining >= 1) r.readU8();
       const acct = session.accounts[lpIdx] ?? session.primaryAccount;
@@ -1172,6 +1183,7 @@ export function handleLobbyPacket(
 
     // C->S 77 (`0x004C83BA` `CLobbyStage` Real Quick Join `[u8 localCnt, localCnt × u8 bomberPref, u8 modeFilter]`):
     case 77: {
+      if (!session.primaryAccount) return true; // quick join: established sessions only
       const localCnt = r.remaining >= 1 ? Math.min(2, r.readU8()) : 1;
       const prefs: number[] = [];
       for (let i = 0; i < localCnt && r.remaining >= 1; i++) {
