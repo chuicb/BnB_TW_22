@@ -1,0 +1,25 @@
+{
+  "name": "bnb-tw22-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Taiwan Crazy Arcade BnB v22 (CA.exe) Experimental Game Server Emulator (TypeScript 7 + Bun 1.4.5 + SQLite)",
+  "scripts": {
+    "start": "./node_modules/.bin/bun run src/index.ts",
+    "dev": "./node_modules/.bin/bun --watch run src/index.ts",
+    "test": "./node_modules/.bin/bun test",
+    "typecheck": "./node_modules/.bin/tsc --noEmit",
+    "check": "npm run typecheck && npm run catalog:check && npm test",
+    "catalog": "python3 tools/generate-opcode-catalog.py",
+    "catalog:check": "python3 tools/generate-opcode-catalog.py --check",
+    "gen-ssd": "./node_modules/.bin/bun run tools/gen-multisvr-ssd.ts"
+  },
+  "dependencies": {
+    "iconv-lite": "^0.7.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "bun": "1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,21 @@
+# Dependencies & build artifacts
+node_modules/
+server/node_modules/
+dist/
+build/
+
+# Runtime SQLite WAL/SHM & generated runtime database
+server/data/*.sqlite
+server/data/*.sqlite-wal
+server/data/*.sqlite-shm
+*.log
+
+# Generated multisvr descriptor
+multisvr.ssd
+
+# Python caches and local environment secrets
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
