@@ -75,8 +75,8 @@
 | **投票踢人（強制退場）** | **91**：`u32 targetUid`, `u8 reason`（`sub_4B4A3E` / `sub_4DAE65`）；**92**：`u32 targetUid`, `u8 agree`（`sub_4B3310`） | **110**：`u32`, `str`（彈出投票窗 `sub_4D54B1`）；**111**：`u8 code`（`BanUser` / `CannotBan` / `BanReflect`） |
 | **準備室開局與遊戲載入** | **93**（房長開始鈕 `0xDAC`：`[u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup, u8 teamFlag, …] + u32 mapGroupCookie`，`sub_4D5DB1 → sub_4DF2EC`）；**86**（非房長主按鈕：`u8 flag, u32 cookie`）；**87**（選圖：`u16 mapId, u32 group`，`sub_4D1E59` → **109** + 大廳 **85(0x02)**）；**96**（練習：`u8 idx, u8 flag`）；**145**：`u8(1)`（載圖完成回應 S→C 182）；**150**：空負載（`sub_4D2D9E`） | 失敗回 **112**：`u8 code`（1=`CantDecideMap`, 2=`AllMustReady`, 3=`SmallPlayerNo`, 4=`SmallMapPlayer`, 5=`SmallTeamNo`, 6=`TeamDoesntMatch`, 7=`PremiumOnly`, 8=`IsNotLadderMap`, 9=段位/道具綜合）；成功**第 1 批**下發 **109**（`u16 mapId, u32 group`）→ **113 `Game_LoadMap`**（非空！8 槽 `CUser` 摘要＋`mapId/mapName`＋`spawnCount×9B`＋`hasEsfn[+ss]`，切 stage 13，詳 §7.4）＋大廳 **85(0x01)**；**第 2 批**（等 C→S 14 或 ~250ms 後）才發 **182**（空，僅 stage 13 處理）；每次 C→S 145 廣播 **136**（`u8 slot`），收齊全員後下發 **135 `Game_RoundStart`**（seed, localSlot, 計時, MTUDP relayIpLE/port + 10×3 候選位址）；對局中斷線下發 **157**（`u8 slot`，`sub_4ECEF0`）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`） |
 | **UDP 逾時 / 伺服器中繼協商** | **149**：`u8 peerSlot`（打洞逾時，本地已開 `sub_5ECBF0`）；**147**：`u8 peerSlot, u32 elapsedMs, u8 udpMode`（收包逾時，本地未開；皆 `sub_57BEF6`） | 以 `Room.relay_links` 去重補齊有向邊：**149** 僅對 `peerSlot` 發 **125(`u8 senderSlot`)**；**147** 對雙方各發 **125(`u8 peerSlot`)**（僅 stage 13 處理）。啟用後雙方改發 `[myUidBE][peerUidBE][raw inner]` UDP 副本至伺服器，伺服器剝 8B 前綴後轉發 raw inner（詳 §5.3）。嚴重斷線另可發 **190**（空，`BadNetwork` 離局）／**191**（`u8 slot`） |
-| **對局權威鏡像與控制封包**（詳 §7.4(5b)） | **107**：放水球（9B／`b5` 14B，`sub_4E8AEF`）；**109**：水球卡牆／中鏢（6B `[u16 bombKey,row,col,u16 delay]`）；**110**：推地面物件（6B，未本地執行）；**111**：地面機關（3B）；**112**：踢球接觸（3B `[slot,col,row]`，col 在前）；**113**：受困／死亡／拾取道具（`u8 slot\|act<<4, u16 px, u16 py`＋依 act 尾段，`act=4` 為 `{row,col,instId}`）；**120**：飛鏢（8B，已本地建立）；**108 / 134 / 138**：槽位佇列 9B / 8B / `2+2n` B；**126**：`u8 targetSlot`；**129 / 130**：`u8 ack(=1)`；**131**：`u8 n × {slot,y,x}`；**136**：`u16, raw[20]`；**137**：`u16, u32`；**141 / 142**：3B / 4B；**143**：`str, u8, u8`；**148**：`u8 slot(255=自己), u32 uid, u8 code`（`sub_4EAB99`） | 權威鏡像：**107→138**（全員，22B＋選配，指派 `bombKey`）；**109(delay=0)→137**（全員，`kind=1` 立即引爆）；**110→140**（全員含發送者，同 6B）；**112→139**（全員，`slot\|dir<<4, bombKey, row, col`）；**120→145**（**排除發送者**，`u8 0`＋8B）；**113→144**（排除發送者，`act=3` 重打包 2B→1B，`act=4` 仲裁 `instId`）。下發事件：**141** 物件屬性、**142** 破磚 3B、**151** 批次掉寶（每格 `{instId,col,row}`）、**154/156/165/167/170/173/174/180/181**（181=拾取 `[slot,instId,row,col]`）；**146** 地圖物件、**149** `u16 componentId`＋元件自解析、**166** 小回合切換（→ **129/130**）、**171** 6B 狀態。注意 **S→C 148**（`sub_4F2F8B`）為擊殺面板，與 C→S 148 **完全不同** |
-| **回合結算 / 離房回大廳** | **113 act=3**（最後存活觸發自動結算）；**78**：空負載（`sub_5AA580`；準備室離房或結算確認，客戶端本地切 stage 11 並重送 64+80） | 最後存活隊伍／玩家成立時設 `round_ending`、擋下 107/110/112/120，待 `round_end_delay`（預設 4.0s）後；回合結束**第 1 批**發 **153**：`u8 resultKind(==3→stage 19；!=3→stage 12), u8 f93, ≤3×{u8 empty[+raw[3]]}`（`sub_4F2D1A`）＋大廳 **85(0x81)** 並清空 `relay_links`，**第 2 批**補 **93+102+104**；收到 **78** 時對本人回 **78** 在線名單，對其餘房員發 **103**（`i8 -1, u32 uid, u8 0, u16 0, u8 0x80\|oldSlot`）＋ **104**（房長移交首位成員；對局中離房發 **157**）；房空對大廳發 **86** |
+| **對局權威鏡像與控制封包**（詳 §5(5b)、§7.5） | **107**：放水球（9B／`b5` 14B，`sub_4E8AEF`）；**109**：水球卡牆／中鏢（6B `[u16 bombKey,row,col,u16 delay]`）；**110**：推地面物件（6B，未本地執行）；**111**：地面道具拾取請求（3B `[slot,instId,typeId]`，未本地套用）；**112**：踢球接觸（3B `[slot,col,row]`，col 在前）；**113**：角色動作（`u8 slot\|act<<4, u16 px, u16 py`＋依 act 尾段：`act=2` 進水球、`act=3` 脫困存活 `[rescuerSlot,flag]`、`act=4` 受害者死亡噴裝 `[killer|255,n×{row,col,instId}]`、`act=15` 復活幣）；**120**：飛鏢（8B，已本地建立）；**108 / 134 / 138**：槽位佇列 9B / 8B / `2+2n` B；**126**：用針戳鄰近水球 `u8 targetSlot(255=揮空)`；**129 / 130**：`u8 ack(=1)`；**131**：`u8 n × {slot,y,x}`；**136**：`u16, raw[20]`；**137**：`u16, u32`；**141**：3B；**142**：持有物噴出 4B `[slot,instId,row,col]`（綠惡魔／生存／刺蝟）；**143**：`str, u8, u8`；**148**：`u8 slot(255=自己), u32 uid, u8 code`（`sub_4EAB99`） | 權威鏡像：**107→138**（全員，22B＋選配，`BomberAttr` 水球上限把關＋權威火力覆寫＋指派 `bombKey`）；**109(delay=0)→137**（全員，`kind=1` 立即引爆）；**110→140**（全員含發送者，同 6B）；**111→141**（全員，先到先吃＋能力鏡像，`f2∈{97,99}` 補 2B `0,0`）；**112→139**（全員，`slot\|dir<<4, bombKey, row, col`）；**120→145**（**排除發送者**，`u8 0`＋8B）；**126→144 act=3 flag=1（全員，扣針救隊友）／144 act=4＋158（針殺敵隊）**；**142→181**（全員，持有物噴出落地）；**113→144**（`act=1/2` 去 8B 尾段、`act=3` 2B→1B 給其他端、`act=4` 仲裁噴裝→**全員** `144 act=4`＋**158** 真正死亡、`act=12/15` 本人專屬 `msgId` 尾段）。下發事件：**142** 強制破磚 3B（非爆炸破箱用）、**151** 批次掉寶（每格 `{instId,col,row}`）、**154/156/158/165/167/170/173/174/180/181**（158=真正死亡 `sub_44A253`、180=定格生成 `[instId,typeId,row,col]`、181=持有物噴出 `[slot,instId,row,col]`）；**146** 地圖物件、**149** `u16 componentId`＋元件自解析、**166** 小回合切換（→ **129/130**）、**171** 6B 狀態。注意 **S→C 148**（`sub_4F2F8B`）為擊殺面板，與 C→S 148 **完全不同** |
+| **回合結算 / 離房回大廳** | **113 act=4**／**126 針殺**／**`--bubble-timeout` 逾時**（最後存活觸發自動結算）；**78**：空負載（`sub_5AA580`；準備室離房或結算確認，客戶端本地切 stage 11 並重送 64+80） | 最後存活隊伍／玩家成立時設 `round_ending`、擋下 107/110/112/120，待 `round_end_delay`（預設 4.0s）後；回合結束**第 1 批**發 **153**：`u8 resultKind(==3→stage 19；!=3→stage 12), u8 f93, ≤3×{u8 empty[+raw[3]]}`（`sub_4F2D1A`）＋大廳 **85(0x81)** 並清空 `relay_links`，**第 2 批**補 **93+102+104**；收到 **78** 時對本人回 **78** 在線名單，對其餘房員發 **103**（`i8 -1, u32 uid, u8 0, u16 0, u8 0x80\|oldSlot`）＋ **104**（房長移交首位成員；對局中離房發 **157**）；房空對大廳發 **86** |
 | **天梯配對 / 外掛斷線** | — | **118**：空（`LadderWait`）；**119**：空（`LadderCancel`）；**191**：`u8 slot`（大廳 `sub_4AD3CA`／對局 `sub_4F0621` 查 `j[153+slot]` 玩家名，`BannedByHack` / `BannedByHack2`） |
 
 > **同 TCP 批次禁忌（`[P0]`）**：以下切 Stage 封包**絕對不可**與後續新 Stage 封包在同一次 TCP 寫入中發出，否則客戶端會在舊 Stage 分派整批而丟棄後段（`emu_server.py` 以 `need_prepare_sync` 於下次 C→S 14／準備室操作時補發，182 另設 250ms 保底計時器）：
@@ -103,15 +103,15 @@ server/
   bnb_codec.py        # 完整線路編解碼器（純 Python 標準庫；含 TCP m0..3、CRC8/32、Adler32、MTUDP 封框）
   bnb_resources.py    # CISmartStream LE 資源讀寫器 + Fx.idx v15 鏈式 XOR 解碼 / 319 張地圖表
   bnb_map.py          # CData 串流密碼/CRC32 + Fx.idd mmap 唯讀倉儲 + .i16 地圖/ObjectTable/TileInfo 解碼（319/319 通過）
-  bnb_sim.py          # ItemAttr/BomberAttr 解析 + CItemBoxOwner LCG 預分配掉寶 + 單快照十字連鎖爆破 + 滑行停球格預測
+  bnb_sim.py          # ItemAttr(含 60% 噴裝率/ships)/BomberAttr 解析 + PlayerLoadout/apply_pickup/release_item/consume_active + CItemBoxOwner LCG 預分配掉寶 + 單快照十字連鎖爆破 + 滑行停球格預測
   emu_server.py       # 三埠 asyncio 參考伺服器（登入 :8510/tcp + 頻道/大廳/準備室/開局 :8520/tcp + MTUDP 中繼 :8521/udp）
   bnb_inspect.py      # 封包檢視器（hex / log / pcap / pcapng、TCP 重組、自動模式、重同步、113/135/MTUDP 精確解碼）
   test_bnb_codec.py   # 16 項線路/密碼學單元測試（含獨立手算 golden frames）
   test_bnb_resources.py # 8 項資源容器單元測試（含 channel2 客戶端特例、packagemap、esfn 與 Fx.idx 地圖表）
   test_bnb_map.py     # 7 項 .i16 地圖單元測試（CRC/1–3B 尾加解密往返、ObjectTable/TileInfo、Village00/Camp01 硬牆與推箱、全 319 圖 CRC+EOF+出生點掃描、毀損密文拒絕）
   test_bnb_inspect.py # 9 項檢視器端到端測試（分片、亂序重傳、中途重同步、113 地圖名門檻、8B 中繼與 9B 前綴 keepalive、大廳目錄與對局 TCP C→S 107–113/120/126/129–131/134/136–138/141–143/147–149、S→C 125/137–142/144–146/149/151/153/154/156/165–167/170/171/173/174/180/181/190/191 逐位元組消耗）
-  test_bnb_sim.py     # 8 項確定性對局規則測試（ItemAttr 解析/前綴查表、LCG 掉落池上限 125、Village00 golden drops、319 圖 instId 連續性、連鎖快照破箱/燒寶、滑行阻擋）
-  test_emu_server.py  # 14 項多客戶端全流程測試（導向錯誤碼、資源協商、stage 10 嚴禁 82 回歸守衛、CCreateDlg 75/密碼房 76、離房房長移交、112/113→延後 182→145→135、Village00 真實硬牆 107→138/109→137/110→140/112→139/113→144/120→145 仲裁與防偽造/防雙吃/截斷防護、Camp01 MovableBox 推箱保留預分配道具＋雙球連鎖破 Fixed/Movable 箱（無 142/151/181）＋火焰燒寶與真實掉寶拾取仲裁、fallback 引信自動引爆與回合結束清理、4 人 2v2 最後存活自動延遲 153、MTUDP 補集消除/權威綁定/1B keepalive 無 pong、solo/auto-start/no-udp）
+  test_bnb_sim.py     # 12 項確定性對局規則測試（ItemAttr 解析/前綴查表、LCG 掉落池上限 125、Village00 golden drops、319 圖 instId 連續性、連鎖快照破箱/燒寶、滑行阻擋、BomberAttr 列序與水球/火力欄位、apply_pickup 全效果與坐騎自動補藥/主動替換/Lucci/問號、release_item 噴裝回退下限）
+  test_emu_server.py  # 17 項多客戶端全流程測試（導向錯誤碼、資源協商、stage 10 嚴禁 82 回歸守衛、CCreateDlg 75/密碼房 76、離房房長移交、112/113→延後 182→145→135、Village00 真實硬牆 107→138（BomberAttr 上限與權威火力）/109→137/110→140/112→139/111→141 防偽造/防雙吃/120→145、BomberAttr 各角色 111→141 上限與 Lucci +2B、Camp01 MovableBox 推箱＋雙球連鎖破箱（無 142/151/181）＋火焰燒寶與 111 拾取、4 人 2v2 受害者 113 act=3 同隊救援/act=4 敵方戳殺無效格重排噴裝＋142→181 綠惡魔噴裝＋126 無針拒絕/有針扣針救人＋--bubble-timeout 自動結算 153、act=13 脫困與 act=15 復活幣 sender-only 重打包、fallback 引信自動引爆、MTUDP 補集消除/權威綁定/1B keepalive 無 pong、solo/auto-start/no-udp）
 tools/
   render_spec.py      # 由 opcodes.json 重新產生本文件第 8、9 章完整表格
   spec_intro.md       # 本文件第 1～7 章源稿
@@ -124,18 +124,18 @@ docs/
 ### 11.2 執行測試與啟動伺服器
 
 ```bash
-# 1. 全部單元測試（僅需 Python 3 標準庫；共 62 項）
+# 1. 全部單元測試（僅需 Python 3 標準庫；共 69 項）
 python3 -m unittest discover -s server -p 'test_*.py'
 # 或個別執行：
 python3 server/test_bnb_codec.py       # 16/16 OK
 python3 server/test_bnb_resources.py   # 8/8 OK
 python3 server/test_bnb_map.py         # 7/7 OK（319/319 張 .i16 解密 + CRC + EOF + 出生點無硬牆掃描）
 python3 server/test_bnb_inspect.py     # 9/9 OK
-python3 server/test_bnb_sim.py         # 8/8 OK（含 319/319 張圖 itemSeed 預分配掉寶與連鎖爆破）
-python3 server/test_emu_server.py      # 14/14 OK（含 Village00 硬牆放球、Camp01 推箱/連鎖破箱/燒寶、fallback 引信、4 人 2v2 自動結算、三人同 IP 125 協商去重、9B 前綴 keepalive、同 NAT UID 防冒充）
+python3 server/test_bnb_sim.py         # 12/12 OK（含 319/319 張圖 itemSeed 預分配掉寶、連鎖爆破、BomberAttr 與道具拾取/噴裝能力鏡像）
+python3 server/test_emu_server.py      # 17/17 OK（含 Village00 硬牆放球/球數上限與火力覆寫、111→141 拾取、142→181 噴裝、113 act=3/4/13/15 水球狀態機、126 針筒、--bubble-timeout、Camp01 推箱/連鎖破箱/燒寶、fallback 引信、4 人 2v2 自動結算、三人同 IP 125 協商去重、9B 前綴 keepalive、同 NAT UID 防冒充）
 # 註：負面測試會在 stderr 印出一行預期內的 `WARNING:bnb.emu:... op90 rejected slot=0 (self=1)`
 
-# 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138/110 拒絕/120→145/109→137→113 act=3 最後存活延遲 153 自動結算回房→重新 Ready 開第二局→78 離房 157/153→86 移除；TCP/UDP 均綁定 port 0）
+# 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138（火力覆寫與球數上限）/110 拒絕/120→145/109→137/111→141 拾取/142→181 噴裝/113 act=3 自救存活→act=4 受害者死亡噴裝重排→158→延遲 153 自動結算回房→重新 Ready 開第二局→78 離房 157/153→86 移除；TCP/UDP 均綁定 port 0）
 python3 server/emu_server.py --self-test
 
 # 3. 啟動參考伺服器（同進程監聽登入 :8510/tcp、頻道/大廳/開局 :8520/tcp、MTUDP 中繼 :8521/udp；--login-ip / --redirect-ip 指定對外 IP）
@@ -148,6 +148,7 @@ python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --udp-p
 #   --no-udp            停用 MTUDP 中繼（S->C 135 relayIp=0, udpMode=0）
 #   --no-force-sync     僅在客戶端資源版本不同時下發 Stage B 資源
 #   --fuse-fallback 3.5 客戶端未送 C->S 109 時的保底引信秒數（預設 3.5；0 = 停用，完全依賴客戶端回報）
+#   --bubble-timeout 7.5 受困玩家 AFK 未送 C->S 113 act=4 時由伺服器補戳水球（144 act=4 + 158）的秒數（預設 7.5；0 = 停用）
 
 # 4. 重新渲染規格書
 python3 tools/render_spec.py
@@ -225,7 +226,7 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 > - **握手／登入**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14（支援 4B 短心跳與 8B 完整心跳）、S→C 4（含 `uid_v18` / `v23_nonZero` 標註與 `Feat(9)` 尾段）、S→C 5/6（註冊結果）。
 > - **選頻道／導向**：C→S 5、C→S 9、S→C 7（含錯誤碼字串與 `inet_aton` 位元序 IP）、S→C 10 / 76（解開 `channel2` 頻道表）、S→C 12（`u16[]` 頻道狀態，附 `sub_59DC29` 判定）。
 > - **大廳／準備室**：C→S 6（`uid_v18` / `v23` 票券欄位）、S→C 16（`Lobby_EnterInfo`）＋ **13**（`tabFlags` → stage 11）、C→S **40 / 64 / 75 / 76 / 78 / 80 / 81 / 87 / 95**、S→C 193 / 200 / 210（`fxstock` / `stringtable` / `packagemap`）、S→C 21 / 24 / **78 / 79 / 80 / 81 / 82 / 85（固定遮罩序 01,02,04,08,20,10,40,80）/ 86** / 93 / 104 / 105 / 106 / 107。
-> - **遊戲／MTUDP**：S→C **113**（`Fx.idx` 地圖名前綴與出生點 `sub_4D2A35` 門檻交叉檢查）、**125**、**135**、136、**137 / 138 / 139 / 140 / 141 / 142 / 144 / 145 / 146 / 149 / 151 / 154 / 156 / 165 / 166 / 167 / 170 / 171 / 173 / 174 / 180 / 181 / 190 / 191**、**153**、157；C→S **107 / 108 / 109 / 110 / 111 / 112 / 113**（依高 nibble 動作分支）/ **120 / 126 / 129 / 130 / 131 / 134 / 136 / 137 / 138 / 141 / 142 / 143 / 145 / 147 / 148 / 149**；UDP datagram 自動區分 **raw 3B `[0,flag,targetSlot]` 打洞**、**type-1 `[1,senderSlot,op,...]`**、**1B `[4]` keepalive** 與 **8B 中繼前綴**（含 **9B** 前綴 keepalive）。
+> - **遊戲／MTUDP**：S→C **113**（`Fx.idx` 地圖名前綴與出生點 `sub_4D2A35` 門檻交叉檢查）、**125**、**135**、136、**137 / 138 / 139 / 140 / 141 / 142 / 144 / 145 / 146 / 149 / 151 / 154 / 156 / 165 / 166 / 167 / 170 / 171 / 173 / 174 / 180 / 181 / 190 / 191**、**153**、157、**158**；C→S **107 / 108 / 109 / 110 / 111 / 112 / 113**（依高 nibble 動作分支）/ **120 / 126 / 129 / 130 / 131 / 134 / 136 / 137 / 138 / 141 / 142 / 143 / 145 / 147 / 148 / 149**；UDP datagram 自動區分 **raw 3B `[0,flag,targetSlot]` 打洞**、**type-1 `[1,senderSlot,op,...]`**、**1B `[4]` keepalive** 與 **8B 中繼前綴**（含 **9B** 前綴 keepalive）。
 >
 > 其餘 opcode 使用 `opcodes.json` 符號追蹤變體進行條件分支探索（未知條件自動比較 take/skip 兩分支，取消耗長度最合理者）。
 

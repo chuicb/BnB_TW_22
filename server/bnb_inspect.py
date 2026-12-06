@@ -757,7 +757,10 @@ class PayloadDecoder:
 
             if direction == "c2s" and op == 126:
                 add("targetSlot", "u8", r.u8())
-                return self._finish("Game_UsePin (sub_4F3D22: u8 targetSlot, 255=none)", out, r, payload)
+                return self._finish(
+                    "Game_NeedleUseOnBubble (sub_4F3D22 non-trapped branch: u8 targetSlot, 255=whiff; "
+                    "consumes 1 needle -> S->C 144 act=3 flag=1 rescue / act=4+158 pop; self-pin is 113 act=3)",
+                    out, r, payload)
 
             if direction == "c2s" and op == 113:
                 b0 = r.u8()
@@ -839,9 +842,11 @@ class PayloadDecoder:
 
             if direction == "c2s" and op == 111:
                 add("slot", "u8", r.u8())
-                add("cellAttr84", "u8", r.u8())
-                add("cellAttr96", "u8", r.u8())
-                return self._finish("Game_GroundTrigger (sub_4E8BEA <- sub_4EF031)", out, r, payload)
+                add("instId", "u8", r.u8())  # == CItemSpotOwner pool index   # CGOItem+84 == CItemSpotOwner pool index
+                add("typeId", "u8", r.u8())    # CGOItem+96
+                return self._finish(
+                    "Game_ItemPickupRequest (sub_4E8BEA <- sub_4E91BC <- sub_4EF031; retries 200ms until S->C 141)",
+                    out, r, payload)
 
             if direction == "c2s" and op == 112:
                 add("slot", "u8", r.u8())
@@ -891,12 +896,19 @@ class PayloadDecoder:
                 add("param", "u32", r.u32())
                 return self._finish("Game_DestroyObject (sub_579EE3)", out, r, payload)
 
-            if direction == "c2s" and op in (141, 142):
-                n = 3 if op == 141 else 4
-                for i in range(n):
+            if direction == "c2s" and op == 141:
+                for i in range(3):
                     add(f"v{i + 1}", "u8", r.u8())
+                return self._finish("Game_ComponentEvent3 (sub_58585E)", out, r, payload)
+
+            if direction == "c2s" and op == 142:
+                add("slot", "u8", r.u8())
+                add("instId", "u8", r.u8())  # == CItemSpotOwner pool index
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
                 return self._finish(
-                    "Game_ComponentEvent3 (sub_58585E)" if op == 141 else "Game_NeedleQueue4 (sub_4E8A8A)",
+                    "Game_CarriedItemScatter (sub_4E8A8A <- sub_4E89B1 <- sub_4ED954 GreenDevil/Survival "
+                    "/ CGOHedgehog::sub_500BC9; sub_586C9A released 1 owned item -> S->C 181)",
                     out, r, payload)
 
             if direction == "c2s" and op == 143:
@@ -968,11 +980,12 @@ class PayloadDecoder:
 
             if direction == "s2c" and op == 141:
                 add("slot", "u8", r.u8())
-                add("instId", "u8", r.u8())
+                add("instId", "u8", r.u8())  # == CItemSpotOwner pool index
                 add("typeId", "u8", r.u8())
                 if r.remaining:
-                    add("attrTail", f"raw[{r.remaining}]", r.raw(r.remaining).hex())
-                return self._finish("Game_ObjectAttrSync (sub_4ECAAA)", out, r, payload)
+                    add("attrTail", f"raw[{r.remaining}]",
+                        f"{r.raw(r.remaining).hex()} (sub_5879E3 reads +2B when CItemAttr f2 in 97/99)")
+                return self._finish("Game_ItemPickedUp (sub_4ECAAA -> sub_5879E3/sub_587F30)", out, r, payload)
 
             if direction == "s2c" and op == 142:
                 add("slot", "u8", r.u8())
@@ -989,8 +1002,6 @@ class PayloadDecoder:
                 add("py", "u16", r.u16())
                 if act == 0:
                     add("b", "u8", r.u8()); add("a", "u8", r.u8()); add("flag", "u8", r.u8())
-                elif act == 1:
-                    add("tileVal", "u32", r.u32()); add("tick", "u32", r.u32())
                 elif act == 3:
                     add("flag", "u8", r.u8())
                 elif act == 4:
@@ -1008,9 +1019,18 @@ class PayloadDecoder:
                         add(f"members[{i}].y", "u16", r.u16())
                 elif act == 9:
                     add("row", "u8", r.u8()); add("col", "u8", r.u8()); add("packed", "u8", r.u8())
+                elif act == 12:
+                    add("targetSlot", "u8", r.u8())
+                    if r.remaining >= 4:
+                        add("msgId (sender only)", "u32", r.u32())
                 elif act == 14:
                     add("sndId", "u8", r.u8()); add("flag", "u8", r.u8())
-                elif act not in (2, 6, 7, 8, 10, 11, 12, 13, 15):
+                elif act == 15:
+                    if r.remaining:  # sender only: u8 hasVal (+ u32 msgId if hasVal != 0)
+                        hv = r.u8(); add("hasVal (sender only)", "u8", hv)
+                        if hv != 0 and r.remaining >= 4:
+                            add("msgId (sender only)", "u32", r.u32())
+                elif act not in (1, 2, 6, 7, 8, 10, 11, 13):
                     return None
                 return self._finish("Game_PlayerActionBroadcast (sub_4F267E, mirror of C->S 113)", out, r, payload)
 
@@ -1087,19 +1107,29 @@ class PayloadDecoder:
                 add("val", "u16", r.u16())
                 return self._finish("Game_TimerOrCounter16 (sub_4EA592)", out, r, payload)
 
+            if direction == "s2c" and op == 158:
+                add("slot", "u8", r.u8())
+                return self._finish(
+                    "Game_PlayerDeath (sub_4F13F5 -> sub_4E0C44 -> CGOBomber::sub_44A253: anim 43, "
+                    "+50416=1 dead flag, RebirthToGhost event)",
+                    out, r, payload)
+
             if direction == "s2c" and op == 180:
-                add("instId", "u8", r.u8())
+                add("instId", "u8", r.u8())  # == CItemSpotOwner pool index
                 add("typeId", "u8", r.u8())
-                add("x", "u8", r.u8())
-                add("y", "u8", r.u8())
-                return self._finish("Game_ObjectSpawn4 (sub_4EAC86 -> sub_4E2338)", out, r, payload)
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                return self._finish("Game_ItemSpawnAtCell (sub_4EAC86 -> sub_4E2338; [poolIdx,typeId,row,col])",
+                                    out, r, payload)
 
             if direction == "s2c" and op == 181:
                 add("slot", "u8", r.u8())
-                add("instId", "u8", r.u8())
+                add("instId", "u8", r.u8())  # == CItemSpotOwner pool index
                 add("row", "u8", r.u8())
                 add("col", "u8", r.u8())
-                return self._finish("Game_ItemPickup (sub_4EEC85 -> sub_4E2234)", out, r, payload)
+                return self._finish(
+                    "Game_CarriedItemScatterSpawn (sub_4EEC85 -> sub_4E2234; broadcast of C->S 142)",
+                    out, r, payload)
 
             if direction == "s2c" and op == 146:
                 fl = r.u8()

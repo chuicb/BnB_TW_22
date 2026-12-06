@@ -17,6 +17,7 @@ class BnbSimTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.repo = bm.MapRepository(REPO_ROOT)
         cls.catalog = bs.ItemCatalog.from_cdata(cls.repo.read_cdata("Attr/ItemAttr"))
+        cls.bombers = bs.BomberCatalog.from_cdata(cls.repo.read_cdata("Attr/BomberAttr"))
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -173,6 +174,121 @@ class BnbSimTests(unittest.TestCase):
         self.assertEqual(bs.slide_destination(3, 5, 1, is_blocked, has_bomb), (1, 5))   # Up -> wall (0,5)
         self.assertEqual(bs.slide_destination(3, 5, 3, is_blocked, has_bomb), (12, 5))  # Down -> bottom edge
         self.assertEqual(bs.slide_destination(5, 2, 3, is_blocked, has_bomb), (5, 2))   # blocked immediately
+
+    def test_item_attr_header_and_ships(self) -> None:
+        # Header u32 #0 -> dword_929D70[36110] (60% pickup/pop-drop roll); 12 ride entries follow.
+        self.assertEqual(self.catalog.pickup_chance, 60)
+        self.assertEqual(len(self.catalog.ships), 12)
+        self.assertIs(self.catalog.get(1), self.catalog.items[1])
+        self.assertIsNone(self.catalog.get(999))
+
+    def test_bomber_attr_disk_order_and_loadout_init(self) -> None:
+        self.assertEqual(len(self.bombers), 11)
+        # Disk row order is NOT C00..C10 sorted: sub_5C686A indexes 408 * char_id directly.
+        names = [r.name for r in self.bombers.rows]
+        self.assertEqual(names, [f"Character/C{x:02d}" for x in (0, 1, 3, 5, 4, 6, 2, 7, 8, 9, 10)])
+        c00 = bs.PlayerLoadout.from_bomber(self.bombers.get(0))
+        self.assertEqual((c00.bombs, c00.max_bombs, c00.power, c00.max_power, c00.roller, c00.max_roller),
+                         (1, 10, 1, 7, 1, 7))
+        c01 = bs.PlayerLoadout.from_bomber(self.bombers.get(1))
+        self.assertEqual((c01.bombs, c01.max_bombs, c01.power, c01.max_power), (2, 7, 1, 9))
+        c02 = bs.PlayerLoadout.from_bomber(self.bombers.get(6))
+        self.assertEqual((c02.bombs, c02.power, c02.max_power), (1, 2, 7))
+        c08 = bs.PlayerLoadout.from_bomber(self.bombers.get(8))
+        self.assertEqual((c08.bombs, c08.power), (3, 3))
+        # Out-of-range wire char_id falls back to row 0 while preserving the requested char_id.
+        fallback = bs.PlayerLoadout.from_bomber(self.bombers.get(63), 63)
+        self.assertEqual((fallback.char_id, fallback.bombs, fallback.max_bombs), (63, 1, 10))
+
+    def test_apply_pickup_full_table_and_consume(self) -> None:
+        from random import Random
+        cat = self.catalog
+        st = bs.PlayerLoadout.from_bomber(self.bombers.get(0))  # C00: 1/10 bombs, 1/7 power, 1/7 roller
+
+        bs.apply_pickup(st, cat.get(0), cat)   # Bomb -> eff 1 -> bombs +1
+        bs.apply_pickup(st, cat.get(1), cat)   # Fire -> eff 2 -> power +1
+        bs.apply_pickup(st, cat.get(2), cat)   # Roller -> eff 3 -> roller +1
+        bs.apply_pickup(st, cat.get(4), cat)   # Punch -> eff 5
+        self.assertEqual((st.bombs, st.power, st.roller, st.shoe, st.punch), (2, 2, 2, False, True))
+
+        # RedDevil (112): category=1, effects [4 Shoe, 3 Roller, 3 Roller, 3 Roller] ALL applied.
+        res_devil = bs.apply_pickup(st, cat.get(112), cat)
+        self.assertTrue(st.shoe)
+        self.assertEqual(st.roller, 5)
+        self.assertIn("shoe=1", res_devil.changes)
+
+        # MaxPower (5): eff 6 -> power = max_power (7); further Fire is capped at 7.
+        bs.apply_pickup(st, cat.get(5), cat)
+        bs.apply_pickup(st, cat.get(1), cat)
+        self.assertEqual(st.power, 7)
+        for _ in range(20):
+            bs.apply_pickup(st, cat.get(0), cat)
+            bs.apply_pickup(st, cat.get(2), cat)
+        self.assertEqual((st.bombs, st.roller), (10, 7))
+
+        # Ride Turtle0 (48) auto-loads ItemCan (110, x1) via sub_4490D0 on name1.
+        bs.apply_pickup(st, cat.get(48), cat)
+        self.assertEqual((st.mount_type, st.active_type, st.active_count), (48, 110, 1))
+        # Active item replaces the held stack (sub_44BA5F): Dart (84) has max count 3.
+        bs.apply_pickup(st, cat.get(84), cat)
+        self.assertEqual((st.active_type, st.active_count), (84, 3))
+        self.assertFalse(bs.consume_active(st, {86}))  # needle-only consume does not eat Dart
+        self.assertTrue(bs.consume_active(st))
+        self.assertTrue(bs.consume_active(st))
+        self.assertTrue(bs.consume_active(st))
+        self.assertFalse(bs.consume_active(st))
+        self.assertEqual((st.active_type, st.active_count), (-1, 0))
+
+        # Skeleton0 (7) auto-loads Potion (88, x3).
+        bs.apply_pickup(st, cat.get(7), cat)
+        self.assertEqual((st.active_type, st.active_count), (88, 3))
+
+        # Lucci (cat 99): Bronze +10, Gold +50, Pocket1 -1000 clamped at 0.
+        bs.apply_pickup(st, cat.get(58), cat)
+        bs.apply_pickup(st, cat.get(60), cat)
+        self.assertEqual(st.lucci, 60)
+        bs.apply_pickup(st, cat.get(65), cat)
+        self.assertEqual(st.lucci, 0)
+
+        # QuestionMark (129): deterministic random active item grant when hands are empty.
+        st.active_type, st.active_count = -1, 0
+        res_q = bs.apply_pickup(st, cat.get(129), cat, Random(7))
+        self.assertTrue(res_q.applied)
+        self.assertGreaterEqual(st.active_type, 0)
+        self.assertGreater(st.active_count, 0)
+        self.assertIsNotNone(cat.get(st.active_type))
+        self.assertEqual(st.active_count, cat.get(st.active_type).fields[1])
+
+    def test_release_item_scatter_inverse(self) -> None:
+        cat = self.catalog
+        st = bs.PlayerLoadout.from_bomber(self.bombers.get(0))  # C00 init: 1 bomb, 1 power
+        # Scattering an item never pushed stats below BomberAttr init values.
+        bs.release_item(st, cat.get(0))
+        bs.release_item(st, cat.get(1))
+        self.assertEqual((st.bombs, st.power, st.roller), (1, 1, 1))
+
+        for tid in (0, 0, 1, 1, 2, 4, 112):
+            bs.apply_pickup(st, cat.get(tid), cat)
+        bs.apply_pickup(st, cat.get(5), cat)   # MaxPower -> power=7
+        bs.apply_pickup(st, cat.get(120), cat) # Pin (Pushpin) x3 active
+        self.assertEqual((st.bombs, st.power, st.roller, st.shoe, st.punch), (3, 7, 5, True, True))
+        self.assertEqual((st.active_type, st.active_count), (120, 3))
+
+        ch_pin = bs.release_item(st, cat.get(120))
+        self.assertEqual((st.active_type, st.active_count), (120, 2))
+        self.assertIn("active=", ch_pin[0])
+        bs.release_item(st, cat.get(112))      # RedDevil: shoe=0, roller -3
+        bs.release_item(st, cat.get(4))        # Punch off
+        bs.release_item(st, cat.get(2))        # Roller -1
+        bs.release_item(st, cat.get(0))        # Bomb -1
+        bs.release_item(st, cat.get(1))        # Fire -1
+        bs.release_item(st, cat.get(5))        # MaxPower released -> power -1
+        self.assertEqual((st.bombs, st.power, st.roller, st.shoe, st.punch), (2, 5, 1, False, False))
+
+        bs.apply_pickup(st, cat.get(48), cat)  # Turtle0 ride
+        bs.release_item(st, cat.get(48))
+        self.assertEqual(st.mount_type, -1)
+        self.assertIn(120, bs.NEEDLE_TYPE_IDS)
 
 
 if __name__ == "__main__":

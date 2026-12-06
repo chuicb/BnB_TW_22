@@ -32,7 +32,8 @@ Verified client functions:
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from random import Random
 import struct
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -75,8 +76,15 @@ def normalize_item_name(name: str) -> str:
 class ItemCatalog:
     """Global CItemAttr table parsed from Fx.idd 'Attr/ItemAttr'."""
 
-    def __init__(self, items: Sequence[ItemAttr]):
+    def __init__(self, items: Sequence[ItemAttr], pickup_chance: int = 60,
+                 ships: Optional[Mapping[int, Tuple[int, ...]]] = None):
         self.items: Tuple[ItemAttr, ...] = tuple(items)
+        # Header u32 #0 -> CItemResourceMan+144440 (dword_929D70[36110]): global pickup/drop
+        # chance (%) used by sub_586BC9 when S->C 135 flag (this[16184]) == 0 (TW ItemAttr = 60).
+        self.pickup_chance: int = pickup_chance
+        # Ride stat table (192B RAM entries, sub_586789): shipId -> 8 i32 fields.
+        self.ships: Dict[int, Tuple[int, ...]] = dict(ships or {})
+        self._by_id: Dict[int, ItemAttr] = {it.type_id: it for it in self.items}
         # sub_58667F compares ONLY entry name1 (a1+40 == CItemAttr+20), entry by entry in
         # ascending index order: first full case-insensitive match, then stripped-prefix match.
         self._entries: Tuple[Tuple[int, str, str], ...] = tuple(
@@ -86,6 +94,9 @@ class ItemCatalog:
 
     def __len__(self) -> int:
         return len(self.items)
+
+    def get(self, type_id: int) -> Optional[ItemAttr]:
+        return self._by_id.get(type_id)
 
     def lookup(self, name: str) -> Optional[int]:
         if name in self._cache:
@@ -104,15 +115,16 @@ class ItemCatalog:
     def from_cdata(cls, payload: bytes) -> "ItemCatalog":
         r = br.LEReader(payload)
         try:
-            _f0 = r.u32()
+            f0 = r.u32()
             _f1 = r.u32()
             n_ships = r.u32()
             if n_ships > 256:
                 raise MapFormatError(f"ItemAttr: implausible ship count {n_ships}")
+            ships: Dict[int, Tuple[int, ...]] = {}
             for _ in range(n_ships):
-                r._take(4)  # ship id (i32)
+                ship_id = struct.unpack("<i", r._take(4))[0]
                 _name = r._take(r.u32())
-                r._take(8 * 4)  # 8 i32 ship fields
+                ships[ship_id] = struct.unpack("<8i", r._take(32))
             items: List[ItemAttr] = []
             while r.remaining > 0:
                 tid = len(items)
@@ -125,7 +137,367 @@ class ItemCatalog:
                                       weight=fields[0], fields=fields))
         except (br.ResourceFormatError, struct.error) as exc:
             raise MapFormatError(f"ItemAttr underflow: {exc}") from exc
-        return cls(items)
+        pickup_chance = f0 if f0 < 0x80000000 else f0 - 0x100000000
+        return cls(items, pickup_chance=pickup_chance, ships=ships)
+
+
+@dataclass(frozen=True)
+class BomberAttr:
+    """One Attr/BomberAttr row (CBomberAttr loader 0x5C6900 area, 408B RAM stride).
+
+    Disk: str name + 10 x i32 (verified via CBombOwner::sub_43866E / sub_43876E & reset 0x50A665):
+      [0] camp (0=normal, 1=pirate, 2=special)   -> RAM v3+320
+      [1] init_speed (devil/transform speed)     -> RAM v3+324 (sub_5C67D9 / sub_5C6BEC)
+      [2] max_speed (speed/roller stat cap)      -> RAM v3+336 (sub_5C67F6 / sub_5C6C9D)
+      [3] init_bombs -> CBombOwner+2             -> RAM v3+348 (sub_5C6813 / sub_5C6C27)
+      [4] max_bombs (clamped <= 10 by loader)    -> RAM v3+360 (sub_5C6830 / sub_5C6CAB)
+      [5] init_power -> CBombOwner+5             -> RAM v3+372 (sub_5C684D / sub_5C6C62)
+      [6] max_power                              -> RAM v3+384 (sub_5C686A / sub_5C6CB9)
+      [7..9] reserved / UI constants (10, 100, roller frame count)
+      Note: disk row order is C00,C01,C03,C05,C04,C06,C02,C07,C08,C09,C10; wire char_id indexes
+      rows directly (408 * char_id), so row 6 == Character/C02 (1 bomb, power 2).
+    """
+
+    index: int
+    name: str
+    camp: int
+    init_speed: int
+    max_speed: int
+    init_bombs: int
+    max_bombs: int
+    init_power: int
+    max_power: int
+    extra: Tuple[int, int, int]
+
+
+class BomberCatalog:
+    """Attr/BomberAttr (11 rows in TW 22: Character/C00..C10)."""
+
+    def __init__(self, rows: Sequence[BomberAttr]):
+        self.rows: Tuple[BomberAttr, ...] = tuple(rows)
+        self._by_name: Dict[str, BomberAttr] = {r.name.lower(): r for r in self.rows}
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def get(self, char_id: int) -> BomberAttr:
+        """Wire slotBits[1] & 0x3F == BomberAttr row index for 0..10 (sub_5C6BA5 identity < 8);
+        out-of-range / hidden ids fall back to C00 (index 0)."""
+        if 0 <= char_id < len(self.rows):
+            return self.rows[char_id]
+        if not self.rows:
+            raise MapFormatError("BomberAttr is empty")
+        return self.rows[0]
+
+    @classmethod
+    def from_cdata(cls, payload: bytes) -> "BomberCatalog":
+        r = br.LEReader(payload)
+        rows: List[BomberAttr] = []
+        try:
+            while r.remaining > 0:
+                name = r._take(r.u32()).split(b"\x00", 1)[0].decode("ascii", errors="replace")
+                v = struct.unpack("<10i", r._take(40))
+                rows.append(BomberAttr(
+                    index=len(rows), name=name, camp=v[0],
+                    init_speed=v[1], max_speed=v[2],
+                    init_bombs=v[3], max_bombs=min(10, max(1, v[4])),
+                    init_power=v[5], max_power=max(1, v[6]),
+                    extra=(v[7], v[8], v[9])))
+        except (br.ResourceFormatError, struct.error) as exc:
+            raise MapFormatError(f"BomberAttr underflow: {exc}") from exc
+        return cls(rows)
+
+
+# Fallback C00 (Character/C00) when Attr/BomberAttr is unavailable.
+DEFAULT_BOMBER_ATTR = BomberAttr(
+    index=0, name="Character/C00", camp=0,
+    init_speed=5, max_speed=7, init_bombs=1, max_bombs=10,
+    init_power=1, max_power=7, extra=(10, 100, 9))
+
+# sub_4490D0 (fed CItemAttr name1 via sub_587055): mounting a ride / skeleton auto-loads a
+# matching active item when local slot >= 0.
+RIDE_AUTOFILL_BY_NAME: Dict[str, int] = {
+    "item/itemturtle0": 110,      # Item/ItemCan
+    "item/itemoctopus0": 110,     # Item/ItemCan
+    "item/itemrailcar": 111,      # Item/ItemMotor
+    "item/itemairshipbroken": 109,  # Item/ItemSpanner
+    "item/itemkart": 127,         # Nitro
+    "item/itemkart0": 127,        # Nitro
+    "item/itemskeleton0": 88,     # Item/ItemPotion
+    "item/itemskeleton1": 88,     # Item/ItemPotion
+}
+
+# Active items that pop the user's own bubble while trapped (act=3 flag=1 / act=14 / act=12).
+NEEDLE_TYPE_IDS: Set[int] = frozenset({86, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 120})
+TYPE_ID_NIDDLE = 86
+TYPE_ID_CP_NIDDLE = 94
+TYPE_ID_RESCUE_COIN = 106
+TYPE_ID_QUESTION_MARK = 129
+
+# sub_587178 effect codes (fields[3..6] when category fields[2] == 1).
+_EFFECT_FLAG_NAMES: Dict[int, str] = {
+    7: "hollow",
+    8: "skeleton0",
+    9: "skeleton1",
+    10: "moonwalk",
+    11: "superman",
+    12: "greendevil",
+    15: "skate",
+    17: "goggle",
+    19: "camouflage",
+}
+
+
+@dataclass
+class PlayerLoadout:
+    """Server-side mirror of CGOBomber + CBombOwner stats for one round."""
+
+    char_id: int = 0
+    bombs: int = 1
+    power: int = 1
+    roller: int = 1
+    max_bombs: int = 10
+    max_power: int = 7
+    max_roller: int = 7
+    init_bombs: int = 1
+    init_power: int = 1
+    shoe: bool = False
+    punch: bool = False
+    mount_type: int = -1
+    active_type: int = -1
+    active_count: int = 0
+    lucci: int = 0
+    flags: Set[str] = field(default_factory=set)
+    event_items: Dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_bomber(cls, attr: BomberAttr, char_id: Optional[int] = None) -> "PlayerLoadout":
+        max_bombs = min(10, max(1, attr.max_bombs))
+        max_power = max(1, attr.max_power)
+        max_roller = max(1, attr.max_speed)
+        return cls(
+            char_id=attr.index if char_id is None else char_id,
+            bombs=max(1, min(max_bombs, attr.init_bombs)),
+            power=max(1, min(max_power, attr.init_power)),
+            roller=1,  # round-start reset (0x50A672): sub_437FB8(this + 11490, 1)
+            max_bombs=max_bombs,
+            max_power=max_power,
+            max_roller=max_roller,
+            init_bombs=max(1, min(max_bombs, attr.init_bombs)),
+            init_power=max(1, min(max_power, attr.init_power)),
+        )
+
+    def reset_on_revive(self) -> None:
+        """Round-internal revive (RescueCoin / CpNiddle does NOT reset stats; full revive does)."""
+        self.bombs = self.init_bombs
+        self.power = self.init_power
+        self.roller = 1
+        self.shoe = False
+        self.punch = False
+        self.mount_type = -1
+        self.flags.clear()
+
+
+@dataclass(frozen=True)
+class PickupResult:
+    type_id: int
+    applied: bool
+    changes: Tuple[str, ...] = ()
+
+
+def apply_pickup(loadout: PlayerLoadout, item: ItemAttr, catalog: Optional[ItemCatalog] = None,
+                 rng: Optional[Random] = None) -> PickupResult:
+    """Mirror sub_587F30 + sub_5879E3 + sub_587178 on the authoritative PlayerLoadout.
+
+    - fields[1] > 0: active item (sub_44BA5F) REPLACES held item, count = fields[1].
+    - fields[2] == 1: instant effects fields[3..6] (0 = no-op; ALL FOUR evaluated, e.g. RedDevil
+      112 = [4 Shoe, 3 Roller, 3 Roller, 3 Roller]).
+    - fields[2] == 2: ride; sub_4490D0 auto-fills the ride's active item.
+    - fields[2] == 99: Lucci delta fields[3] (clamped >= 0).
+    - fields[2] in (97, 98): Treasure / Alphabet counters.
+    """
+    f = item.fields
+    changes: List[str] = []
+
+    def autofill(name1: str) -> None:
+        if loadout.active_type >= 0 or catalog is None:
+            return
+        tid = RIDE_AUTOFILL_BY_NAME.get(name1.lower())
+        if tid is None:
+            return
+        grant = catalog.get(tid)
+        if grant is not None and grant.fields[1] > 0:
+            loadout.active_type = grant.type_id
+            loadout.active_count = grant.fields[1]
+            changes.append(f"autofill={grant.name}x{grant.fields[1]}")
+
+    if f[1] > 0:
+        loadout.active_type = item.type_id
+        loadout.active_count = f[1]
+        return PickupResult(item.type_id, True, (f"active={item.name}x{f[1]}",))
+
+    cat = f[2]
+    if cat == 1:
+        for eff in f[3:7]:
+            if eff == 0:
+                continue
+            if eff == 1:  # ItemBomb -> bombs +1 at CBombOwner+2 (sub_4385BE, cap sub_5C6CAB = f4)
+                nv = min(loadout.max_bombs, loadout.bombs + 1)
+                if nv != loadout.bombs:
+                    loadout.bombs = nv
+                    changes.append(f"bombs={nv}")
+            elif eff == 2:  # ItemFire -> power +1 at CBombOwner+5 (sub_4386BE, cap sub_5C6CB9 = f6)
+                nv = min(loadout.max_power, loadout.power + 1)
+                if nv != loadout.power:
+                    loadout.power = nv
+                    changes.append(f"power={nv}")
+            elif eff == 3:  # Roller -> roller +1 capped at BomberAttr.max_speed (sub_447936)
+                nv = min(loadout.max_roller, loadout.roller + 1)
+                if nv != loadout.roller:
+                    loadout.roller = nv
+                    changes.append(f"roller={nv}")
+            elif eff == 4:  # Shoe (sub_447A85(p, 1))
+                if not loadout.shoe:
+                    loadout.shoe = True
+                    changes.append("shoe=1")
+            elif eff == 5:  # Punch glove (sub_447AD7(p, 1))
+                if not loadout.punch:
+                    loadout.punch = True
+                    changes.append("punch=1")
+            elif eff == 6:  # MaxPower (sub_4387B3)
+                if loadout.power != loadout.max_power:
+                    loadout.power = loadout.max_power
+                    changes.append(f"power={loadout.power}(max)")
+            elif eff in (8, 9):
+                loadout.flags.add(_EFFECT_FLAG_NAMES[eff])
+                changes.append(_EFFECT_FLAG_NAMES[eff])
+                autofill(item.name)
+            elif eff in _EFFECT_FLAG_NAMES:
+                loadout.flags.add(_EFFECT_FLAG_NAMES[eff])
+                changes.append(_EFFECT_FLAG_NAMES[eff])
+            elif eff == 21:  # QuestionMark (CGOEatQuestionMarkEffect): grant random active item
+                if loadout.active_type < 0 and catalog is not None:
+                    pool = [it for it in catalog.items
+                            if it.fields[1] > 0 and it.type_id != TYPE_ID_QUESTION_MARK]
+                    if pool:
+                        idx = rng.randrange(len(pool)) if rng is not None else 0
+                        grant = pool[idx]
+                        loadout.active_type = grant.type_id
+                        loadout.active_count = grant.fields[1]
+                        changes.append(f"qmark={grant.name}x{grant.fields[1]}")
+            elif eff == 99:  # event / collectible (sub_44E413)
+                loadout.event_items[item.name] = loadout.event_items.get(item.name, 0) + 1
+                changes.append(f"event={item.name}")
+        return PickupResult(item.type_id, bool(changes), tuple(changes))
+
+    if cat == 2:  # Ride (sub_585800 x4 + sub_4490D0 autofill)
+        loadout.mount_type = item.type_id
+        changes.append(f"mount={item.name}")
+        autofill(item.name)
+        return PickupResult(item.type_id, True, tuple(changes))
+
+    if cat == 99:  # Lucci (sub_447E6C)
+        delta = f[3]
+        nv = max(0, loadout.lucci + delta)
+        loadout.lucci = nv
+        changes.append(f"lucci={nv}({delta:+d})")
+        return PickupResult(item.type_id, True, tuple(changes))
+
+    if cat in (97, 98):  # Treasure / Alphabet
+        loadout.event_items[item.name] = loadout.event_items.get(item.name, 0) + max(1, f[3])
+        changes.append(f"collect={item.name}")
+        return PickupResult(item.type_id, True, tuple(changes))
+
+    return PickupResult(item.type_id, False, ())
+
+
+def release_item(loadout: PlayerLoadout, item: ItemAttr) -> Tuple[str, ...]:
+    """Inverse of one carried item's stat contribution when scattered back onto the floor.
+
+    Called when CItemSpotOwner releases an owned pool slot (sub_586BC9 death scatter at 60% or
+    sub_586C9A single-item GreenDevil/Survival/Hedgehog scatter via C->S 142 -> S->C 181).
+    Floors stat stats at BomberAttr init values (never below the character's starting loadout).
+    """
+    f = item.fields
+    changes: List[str] = []
+    if f[1] > 0:
+        if loadout.active_type == item.type_id and loadout.active_count > 0:
+            loadout.active_count -= 1
+            changes.append(f"active={item.name}x{loadout.active_count}")
+            if loadout.active_count <= 0:
+                loadout.active_type = -1
+                loadout.active_count = 0
+        return tuple(changes)
+
+    cat = f[2]
+    if cat == 1:
+        for eff in f[3:7]:
+            if eff == 1:
+                nv = max(loadout.init_bombs, loadout.bombs - 1)
+                if nv != loadout.bombs:
+                    loadout.bombs = nv
+                    changes.append(f"bombs={nv}")
+            elif eff in (2, 6):
+                nv = max(loadout.init_power, loadout.power - 1)
+                if nv != loadout.power:
+                    loadout.power = nv
+                    changes.append(f"power={nv}")
+            elif eff == 3:
+                nv = max(1, loadout.roller - 1)
+                if nv != loadout.roller:
+                    loadout.roller = nv
+                    changes.append(f"roller={nv}")
+            elif eff == 4 and loadout.shoe:
+                loadout.shoe = False
+                changes.append("shoe=0")
+            elif eff == 5 and loadout.punch:
+                loadout.punch = False
+                changes.append("punch=0")
+            elif eff in _EFFECT_FLAG_NAMES and _EFFECT_FLAG_NAMES[eff] in loadout.flags:
+                loadout.flags.discard(_EFFECT_FLAG_NAMES[eff])
+                changes.append(f"-{_EFFECT_FLAG_NAMES[eff]}")
+            elif eff == 99 and loadout.event_items.get(item.name, 0) > 0:
+                left = loadout.event_items[item.name] - 1
+                if left:
+                    loadout.event_items[item.name] = left
+                else:
+                    loadout.event_items.pop(item.name, None)
+                changes.append(f"event={item.name}:{left}")
+        return tuple(changes)
+
+    if cat == 2:
+        if loadout.mount_type == item.type_id:
+            loadout.mount_type = -1
+            changes.append("mount=-1")
+        return tuple(changes)
+    if cat == 99:
+        nv = max(0, loadout.lucci - max(0, f[3]))
+        if nv != loadout.lucci:
+            loadout.lucci = nv
+            changes.append(f"lucci={nv}")
+        return tuple(changes)
+    if cat in (97, 98):
+        left = max(0, loadout.event_items.get(item.name, 0) - max(1, f[3]))
+        if left:
+            loadout.event_items[item.name] = left
+        else:
+            loadout.event_items.pop(item.name, None)
+        changes.append(f"collect={item.name}:{left}")
+    return tuple(changes)
+
+
+def consume_active(loadout: PlayerLoadout,
+                   allowed_types: Optional[Set[int]] = None) -> bool:
+    """Consume one charge of the held active item; returns True if a charge was consumed."""
+    if loadout.active_type < 0 or loadout.active_count <= 0:
+        return False
+    if allowed_types is not None and loadout.active_type not in allowed_types:
+        return False
+    loadout.active_count -= 1
+    if loadout.active_count <= 0:
+        loadout.active_type = -1
+        loadout.active_count = 0
+    return True
 
 
 class MsvcLcg:

@@ -11771,7 +11771,7 @@
     {
      "proto": "TCP",
      "name": "Game_BombPlace",
-     "desc": "對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6,b5=踢丟)；若 b5 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器指派 bombKey 後對全員廣播 S→C 138）",
+     "desc": "對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6,b5=踢丟)；若 b5 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器依 Attr/BomberAttr + 已拾取道具校驗同場水球上限並以權威火力覆寫 low4，指派 bombKey 後對全員廣播 S→C 138）",
      "default_mode": 2,
      "site_count": 11,
      "variants": [
@@ -12076,7 +12076,7 @@
        "u8 flags (low4=power, b7=attr7, b6=useBombSprite, b5=kickOrThrow)",
        "if flags&0x20: u8 row2, u8 col2, u8 moveVal, u16 extra10"
       ],
-      "note": "9B base / 14B with b5. Flushed by sub_4E9399 every 200ms (or forced). Normal place is locally predicted with bombKey=-1; kick/throw (b5) is NOT executed locally. Server assigns bombKey and broadcasts S2C 138 to ALL members (including sender)."
+      "note": "9B base / 14B with b5. Flushed by sub_4E9399 every 200ms (or forced). Normal place is locally predicted with bombKey=-1; kick/throw (b5) is NOT executed locally. Server enforces live_bomb_count(slot) < PlayerLoadout.bombs (BomberAttr init_bombs + picked ItemBomb, capped at max_bombs<=10), overrides low4 power with authoritative PlayerLoadout.power (sub_43866E reads CBombOwner+2 bombs vs sub_438581 live count; sub_43876E reads CBombOwner+5 power), assigns bombKey and broadcasts S2C 138 to ALL members (including sender)."
      }
     }
    ],
@@ -12842,8 +12842,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_GroundTrigger",
-     "desc": "地面機關/物件觸發（sub_4E8BEA ← sub_4E91BC ← sub_4EF031：u8 slot, u8 cell+84, u8 cell+96 → 3B，每槽最多 10 筆去重佇列）",
+     "name": "Game_ItemPickupRequest",
+     "desc": "一般地面道具拾取請求（sub_4EF031 → sub_4E91BC 每槽 10 筆去重佇列 → sub_4E8BEA 每 200ms flush：u8 slot, u8 instId(=CGOItem+84=CItemSpotOwner 250 池索引 poolIdx 0..249), u8 typeId(=CGOItem+96, ItemAttr 索引) → 3B；客戶端未在本地套用效果，會重送直到收到 S→C 141）",
      "stages": [],
      "site_count": 0,
      "default_mode": 2,
@@ -12857,10 +12857,10 @@
       "func": "0x4E8BEA/0x4E91BC/0x4EF031",
       "fields": [
        "u8 slot",
-       "u8 cellAttr84",
-       "u8 cellAttr96"
+       "u8 instId (== CGOItem+84 == CItemSpotOwner poolIdx 0..249)",
+       "u8 typeId (== CGOItem+96, ItemAttr index)"
       ],
-      "note": "3B per-slot 10-entry dedup queue for ground mechanism triggers (sub_4E9E6E)."
+      "note": "3B NORMAL GROUND ITEM PICKUP request (sub_4EF031 collision -> sub_4E91BC 10-entry per-slot dedup queue -> sub_4E8BEA 200ms flush). Client does NOT apply the item locally and retries until S2C 141 arrives. Server atomically claims live ground instId with matching typeId (first-come-first-served, proximity <=1 cell), applies ItemAttr effect to PlayerLoadout (capped by BomberAttr) and broadcasts S2C 141 to ALL."
      }
     }
    ],
@@ -13021,7 +13021,7 @@
     {
      "proto": "TCP",
      "name": "Game_PlayerAction",
-     "desc": "對局角色受困/死亡/拾取道具（非放水球！放水球是 C→S 107。sub_4F3C7B/4EDB76/4EDF1F/4F3D22/4EE839：u8 slot|act<<4, u16 px, u16 py；act=1/2 加 u32 tileVal,u32 tick；act=3 加 u8 targetSlot(255=無),u8 flag；act=4 道具拾取(sub_4E1424) 加 u8 targetSlot(255=自己),u8 n,n×{u8 row,u8 col,u8 instId}；act=6/11 無尾段 → 對其他端廣播 S→C 144）",
+     "desc": "對局角色狀態動作（非放水球！放水球是 C→S 107；亦非拾取道具！拾取是 C→S 111。表頭 u8 slot|act<<4, u16 px, u16 py：act=0 表情/狀態 3B；act=1 坐騎被炸毀(sub_44AF53) +u32 tileVal,u32 tick；act=2 進水球受困(sub_44DA8F, anim 56) +u32 tileVal,u32 tick；act=3 脫離水球存活：自救針 sub_4F3C7B 送 [255, flag=1]、同隊碰撞救援 sub_4F3D22 由被困者送 [rescuerSlot, flag=0]；act=4 死亡噴裝上報：被困者被敵方碰撞或 >=200 tick 逾時(sub_4F3D22) 或 NPC/模式擊殺(sub_4EE839/sub_51A86B) 送 [killerSlot|255, u8 n, n×{u8 row, u8 col, u8 instId}](sub_586BC9 60% 噴出 f7==0 持有物, sub_4E1424 序列化)；act=5 批次傳送；act=6 勝利姿勢、act=11 護盾擋下/移動鏡像無尾段；act=9 格點 3B；act=12 情侶針 [targetSlot,u32 msgId,...]；act=13 脫困無尾段；act=14 造型針 [sndIdx,flag]；act=15 復活幣自救 [remaining≤1,itemType,v9,(u32 msgId,u8,str) if v9>0]）",
      "default_mode": 2,
      "site_count": 23,
      "variants": [
@@ -13984,17 +13984,23 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4F3C7B/0x4EDB76/0x4EDF1F/0x4F3D22/0x4EE839",
+      "func": "0x4F3C7B/0x4EDB76/0x4EDF1F/0x4F3D22/0x4EE839/0x44E498",
       "fields": [
        "u8 slotAct (low4=slot, hi4=act)",
        "u16 px",
        "u16 py",
-       "if act in {1,2}: u32 tileVal, u32 tick",
-       "if act==3: u8 targetSlot (255=-1 none), u8 flag (0|1)",
-       "if act==4: u8 targetSlot (255=self), u8 count, count * {u8 row, u8 col, u8 instId} (sub_4E1424)",
-       "if act in {6,11}: (no tail)"
+       "if act==0: u8 b, u8 a, u8 flag [+ u32 msgId if flag>0 (sub_44E498)]",
+       "if act in {1,2}: u32 tileVal, u32 tick (act=1 ride broken sub_44AF53; act=2 ENTER bubble sub_44DA8F)",
+       "if act==3: u8 rescuerSlot (255=self), u8 flag (1=self needle sub_4F3C7B; 0=teammate touch sub_4F3D22 sent by VICTIM after local vftable+204)",
+       "if act==4: u8 killerSlot (255=timeout/NPC/none), u8 count, count * {u8 row, u8 col, u8 instId(poolIdx)} (sub_586BC9 60% scatter of owned f7==0 items + sub_4E1424)",
+       "if act==5: u8 count, count * {u8 slot, u16 x, u16 y}",
+       "if act==9: u8 row, u8 col, u8 packed",
+       "if act==12: u8 targetSlot, u32 msgId [, u8 localIdx, str text]",
+       "if act==14: u8 sndIdx, u8 flag",
+       "if act==15: u8 remaining (<=1), u8 itemType (106 RescueCoin), u8 v9 [, if v9>0: u32 msgId, u8 localIdx, str text]",
+       "if act in {6,7,8,10,11,13}: (no tail)"
       ],
-      "note": "Trap/death/item-pickup action — normal balloon placement is C2S 107, NOT act=3! Relay to other members as S2C 144 (sub_4F267E). act==4: server keeps only instIds currently on ground at exact (row,col), consumes them first-come-first-served, and strips fabricated/duplicate/burned claims (re-packed count may be 0). Total = 5B (act 6/11), 7B (act 3), 7+3n B (act 4), 13B (act 1/2)."
+      "note": "Player state action — balloon place is C2S 107, ground pickup is C2S 111! act=3 is ESCAPE ALIVE (relay 1B flag to OTHERS). act=4 is VICTIM DEATH report (enemy contact pop / >=200-tick bubble timeout in sub_4F3D22, or NPC/mode sub_4EE839/sub_51A86B): victim already ran sub_586BC9 + sub_4EACF6 locally but did NOT spawn ground items or set dead flag; server validates ownership (f7==0) & relocates invalid cells, then broadcasts S2C 144 act=4 + S2C 158 to ALL and checks round outcome."
      }
     }
    ],
@@ -16201,8 +16207,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_UsePin",
-     "desc": "對局使用針（自救/救人）目標（sub_4F3D22：u8 targetSlot，255(-1)=無目標）",
+     "name": "Game_NeedleUseOnBubble",
+     "desc": "對未受困者使用針戳鄰近水球（sub_4F3D22 非受困分支：u8 targetSlot，255(-1)=揮空；走路碰撞救/殺不是 126，而是被困者送 113 act=3/4！伺服器扣 1 根針：同隊對全員含被困者廣播 S→C 144 act=3 flag=1，敵隊廣播 144 act=4(killer=用針者)+158；自救針走 sub_4F3C7B → 113 act=3 flag=1）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16232,8 +16238,9 @@
      "verified_layout": {
       "func": "0x4F3D22",
       "fields": [
-       "u8 targetSlot (255=-1 none)"
-      ]
+       "u8 targetSlot (255=whiff)"
+      ],
+      "note": "Needle/Pin active-item use by a NON-trapped alive player overlapping a trapped player (hitbox intersection <400 px^2). Consumes 1 needle (typeId 86/95..105/120, not 94 CpNiddle). Teammate -> S2C 144 act=3 [target|0x30, px, py, flag=1] to ALL (target did NOT escape locally); enemy -> server scatter + S2C 144 act=4 (killer=slot) + S2C 158 to ALL. S2C 126 is CExchangeStage trade UI, never sent in-game."
      }
     }
    ],
@@ -18019,8 +18026,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_ObjectAttrSync",
-     "desc": "地面物件實例屬性同步（sub_4ECAAA：u8 slot, u8 instId, u8 typeId [+ 特殊屬性 97/99 時 raw rest]；typeId 是 dword_929D70 索引(stride 244B)，非 ownerSlot）",
+     "name": "Game_ItemPickedUp",
+     "desc": "道具拾取權威確認（回應 C→S 111，對全員廣播；sub_4ECAAA → sub_5879E3 / sub_587F30 / sub_587178：u8 slot, u8 instId(poolIdx), u8 typeId(ItemAttr 244B 索引)；當 ctx+64532!=0 且 CItemAttr f2(類別)∈{97 Treasure,99 Lucci} 時 sub_5879E3 再讀 2B（伺服器補 0,0），長度不符回報 desync code=3；拾取者清除 111 佇列並套用能力，其他端移除同 instId 地面 CGOItem 並鏡像該玩家數值）",
      "stages": [
       "CGameStage"
      ],
@@ -18050,13 +18057,14 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4ECAAA",
+      "func": "0x4ECAAA/0x5879E3/0x587F30",
       "fields": [
        "u8 slot",
-       "u8 instId (0..249)",
-       "u8 typeId (dword_929D70 index, stride 244B)",
-       "if ctx+64532!=0 and attr+43 in {97,99}: raw rest (mismatch -> C2S 148 code=3)"
-      ]
+       "u8 instId (poolIdx 0..249)",
+       "u8 typeId (CItemAttr index, stride 244B)",
+       "if ctx+64532!=0 and CItemAttr.fields[1]==0 and fields[2] in {97 Treasure, 99 Lucci}: u8 extraA (0), u8 extraB (0) (mismatch -> C2S 148 code=3)"
+      ],
+      "note": "Authoritative pickup grant for C2S 111, broadcast to ALL. Picker clears its sub_4E91BC retry queue and runs sub_587F30 -> sub_587178 (all 4 effects f3..f6 for cat=1; active replace if f1>0; ride autofill by name1 via sub_4490D0; Lucci delta f3 for cat=99). Peers remove CGOItem(instId) and mirror player(slot) stats."
      }
     }
    ],
@@ -18070,8 +18078,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_NeedleQueue4",
-     "desc": "對局佇列槽位狀態 flush（4×u8，sub_4E8A8A ← sub_4E9399；經 sub_57B69C 重用封包）",
+     "name": "Game_CarriedItemScatter",
+     "desc": "噴出一件持有道具至隨機空格（非拾取！綠惡魔 sub_587178 eff=12 / 生存變鬼 sub_50692C → sub_4ED954、刺蝟坐騎受擊 CGOHedgehog::sub_500BC9：本地 sub_586C9A 將一件 f7==0 持有池項目 owner 設 0x80000000，sub_4E154E 隨機挑非自身空格，經 sub_4E89B1 → sub_4E8A8A 送 [u8 slot, u8 instId(poolIdx), u8 row, u8 col]（row 在前！）→ 伺服器驗證後對全員廣播 S→C 181）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -18120,13 +18128,14 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4E8A8A",
+      "func": "0x4E8A8A/0x4E89B1/0x4ED954/0x500BC9",
       "fields": [
-       "u8 n0xBa",
-       "u8 b4",
-       "u8 b8",
-       "u8 b12"
-      ]
+       "u8 slot",
+       "u8 instId (owned poolIdx released by sub_586C9A)",
+       "u8 row",
+       "u8 col"
+      ],
+      "note": "4B carried-item scatter (GreenDevil eff=12 / Survival ghost sub_50692C / CGOHedgehog::sub_500BC9). Row BEFORE col (sub_4E154E writes out[0]=col,out[1]=row; caller passes v12[1],v12[0]). Server checks picked_owner[instId]==slot, ItemAttr f7==0, target walkable/item-free/bomb-free & != sender cell, releases stats (release_item) and broadcasts S2C 181 [slot,instId,row,col] to ALL. NEVER echo as S2C 142."
      }
     }
    ],
@@ -18328,7 +18337,7 @@
     {
      "proto": "TCP",
      "name": "Game_PlayerActionBroadcast",
-     "desc": "對局角色動作鏡像廣播（sub_4F267E，對應 C→S 113：u8 slot|act<<4, u16 px, u16 py + 依 act 0..15 分支；act=4 直接對每個 {u8 row,u8 col,u8 instId} 呼叫 sub_4E2234 同步拾取道具）",
+     "desc": "對局角色動作廣播（sub_4F267E：u8 slot|act<<4, u16 px, u16 py + act 分支。act=1/2/6/7/8/10/11/13 無尾段（act=1 sub_44AF53 第二參數為 edi 非 reader！）；act=0 讀 3B；act=3 讀 u8 flag → vftable+204(p,flag)=sub_44A18B 脫困存活（flag!=0 給 33 tick 無敵）；act=4 讀 [killerSlot, u8 n, n×{u8 row,u8 col,u8 instId}]：記 killer 擊殺 sub_4F18E1(killer,5)、對每筆呼叫 sub_4E2234 從死者位置噴出地面道具、播音效 28、sub_4EB218 通知元件（仍須再接 S→C 158 才會設死亡旗標）；act=12 全員讀 u8 targetSlot，僅 slot 本人(sub_446195) 再讀 u32 msgId；act=15 全員播 CGORescueCoinEffect 讀 0B，僅本人再讀 u8 hasVal [+u32 msgId if hasVal!=0]）",
      "stages": [
       "CGameStage"
      ],
@@ -18364,17 +18373,18 @@
        "u16 px",
        "u16 py",
        "if act==0: u8 b, u8 a, u8 flag",
-       "if act==1: u32 tileVal, u32 tick (read in sub_44AF53)",
-       "if act==3: u8 flag",
-       "if act==4: u8 targetSlot, u8 count, count * {u8 row, u8 col, u8 instId}",
+       "if act==1: (NO tail! sub_44AF53 arg2 is EDI old-state, NOT reader)",
+       "if act==2: (NO tail: SetPos + vftable+200 = sub_44A0C8 enter bubble)",
+       "if act==3: u8 flag (SetPos + vftable+204 = sub_44A18B escape ALIVE; flag!=0 -> 33-tick invuln +46164)",
+       "if act==4: u8 killerSlot, u8 count, count * {u8 row, u8 col, u8 instId(poolIdx)}",
        "if act==5: u8 count, count * {u8 slot, u16 x, u16 y}",
        "if act==9: u8 row, u8 col, u8 packed (hi4,low4)",
-       "if act==12: u8 targetSlot [if sub_446195: u8 hasVal, u32 val]",
-       "if act==14: u8 sndId, u8 flag",
-       "if act==15: [if sub_446195: u8 hasVal, if hasVal!=0: u32 val]",
-       "if act in {2,6,7,8,10,11,13}: (no tail)"
+       "if act==12: u8 targetSlot [+ u32 msgId ONLY on sender client (sub_446195 -> LABEL_59, NO hasVal byte!)]",
+       "if act==14: u8 sndId (sound sndId+133), u8 flag (escape bubble)",
+       "if act==15: 0B on peers (CGORescueCoinEffect + sound 141); ONLY on sender: u8 hasVal [+ u32 msgId if hasVal!=0]",
+       "if act in {6,7,8,10,11,13}: (no tail; act=13 = vftable+204(v5,0) escape)"
       ],
-      "note": "Mirror broadcast of C2S 113 to OTHER members. NOTE act==3 in S2C 144 reads 1B flag, whereas C2S 113 act==3 sends 2B (targetSlot, flag) — server must drop targetSlot when re-packing act=3. For act==4 (pickup) server arbitrates against live ground items: strip unknown/burned/already-picked instIds or cell mismatches and re-pack count (0 = none claimed)."
+      "note": "Server re-pack of C2S 113 (plus server-initiated act=3/act=4 from C2S 126 needle or bubble timeout). act=1/2 strip the 8B C2S tail; act=3 drops rescuerSlot (2B -> 1B) and goes to OTHERS for C2S 113, or ALL for C2S 126 needle. act=4 MUST go to ALL (even with count=0) followed by S2C 158: credits killer via sub_4F18E1(killer,5), spawns scattered items via sub_4E2234, plays sound 28 and notifies components. act=0 strips optional trailing u32 msgId."
      }
     }
    ],
@@ -19514,8 +19524,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_RebirthToGhost",
-     "desc": "角色變幽靈復活（CGameStage::sub_4F13F5：u8 slot，觸發 RebirthToGhost UI 事件）",
+     "name": "Game_PlayerDeath",
+     "desc": "角色真正死亡/變幽靈（CGameStage::sub_4F13F5 → sub_4E0C44 → CGOBomber::sub_44A253：u8 slot；全程式唯一將 player+50416 設為 1 死亡旗標之路徑！設 anim 43、計算幽靈復活需求 sub_5857C6/(rand()%2+2)、sub_444A39(p,1) 停用碰撞，並在生存模式 dword_929D68!=0 時觸發 RebirthToGhost UI 事件；一般戳破水球流程為先收 S→C 144 act=4 噴裝/記擊殺，再收 158 真正死亡）",
      "stages": [
       "CGameStage"
      ],
@@ -19535,10 +19545,11 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4F13F5",
+      "func": "0x4F13F5/0x4E0C44/0x44A253",
       "fields": [
        "u8 slot"
-      ]
+      ],
+      "note": "REAL DEATH: sub_44A253 is the ONLY function in CA.exe that sets player+50416 (this+12604)=1! Sets anim 43, computes ghost-revive item quota sub_5857C6/(rand()%2+2), detaches mount (sub_447651), deactivates collider sub_444A39(p,1); fires RebirthToGhost UI message when survival component dword_929D68!=0. Send AFTER S2C 144 act=4 on every bubble pop death."
      }
     }
    ],
@@ -20170,8 +20181,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_ObjectSpawn4",
-     "desc": "生成地面物件（sub_4EAC86：u8 instId, u8 typeId, u8 x, u8 y → 4B，sub_4E49E2 + sub_4E2338）",
+     "name": "Game_ItemSpawnAtCell",
+     "desc": "指定格點生成道具（sub_4EAC86 → sub_4E2338：u8 instId(poolIdx), u8 typeId, u8 row, u8 col → 4B；row 在 col 前）",
      "stages": [
       "CGameStage"
      ],
@@ -20206,13 +20217,14 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4EAC86",
+      "func": "0x4EAC86/0x4E2338",
       "fields": [
-       "u8 instId",
+       "u8 instId (poolIdx)",
        "u8 typeId",
-       "u8 x",
-       "u8 y"
-      ]
+       "u8 row",
+       "u8 col"
+      ],
+      "note": "4B direct item spawn at cell (row BEFORE col); sub_585715 binds typeId, sub_5856C8 sets (row,col), sub_458500 spawns CGOItem."
      }
     }
    ],
@@ -20227,8 +20239,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_ItemPickup",
-     "desc": "道具拾取同步（sub_4EEC85：u8 slot, u8 instId(0..249), u8 row(≤12), u8 col(≤14) → 4B；呼叫 sub_4E2234 套用道具效果，typeId 1=速度,2=水球數,3=水柱,4/5=特殊）",
+     "name": "Game_CarriedItemScatterSpawn",
+     "desc": "持有道具噴出落地（C→S 142 的廣播回應，非拾取！sub_4EEC85 → sub_4E2234：u8 slot, u8 instId(poolIdx 0..249), u8 row(≤12), u8 col(≤14) → 4B；sub_58575B 將池項目設 active=1, owner=0x80000000，sub_458500 從 player(slot) 目前像素位置拋向 (40*col, 40*row+39)，typeId 由池內 +8 查得 sub_585731；不可對普通破箱掉落發送，破箱掉落已由 itemSeed 在本地 sub_458500 生成）",
      "stages": [
       "CGameStage"
      ],
@@ -20266,11 +20278,11 @@
       "func": "0x4EEC85/0x4E2234",
       "fields": [
        "u8 slot",
-       "u8 instId (0..249)",
+       "u8 instId (poolIdx 0..249)",
        "u8 row (<=12)",
        "u8 col (<=14)"
       ],
-      "note": "4B item pickup. typeId 1=speed, 2=maxBombs, 3=power, 4/5=special."
+      "note": "4B carried-item scatter spawn (broadcast of C2S 142, NOT pickup!). Validates row<=12 && col<=14, empty walkable cell; sub_58575B marks pool active=1/owner=0x80000000, sub_5856C8 sets cell, sub_585731 reads typeId from pool+8, sub_458500 throws item from player(slot) pos to (40*col, 40*row+39), sound 55 on local slot. Never send for normal blast box-breaks."
      }
     }
    ],
