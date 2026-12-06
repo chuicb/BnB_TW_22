@@ -28,10 +28,11 @@ def fmt_expr(e):
     return str(e)
 
 class State:
-    __slots__ = ('regs', 'stack', 'mem', 'packets', 'next_pid', 'esp_delta', 'ebp_based', 'esp_base', 'flags')
+    __slots__ = ('regs', 'stack', 'esp_args', 'mem', 'packets', 'next_pid', 'esp_delta', 'ebp_based', 'esp_base', 'flags')
     def __init__(self):
         self.regs = {r: None for r in ('eax','ebx','ecx','edx','esi','edi','ebp','esp')}
         self.stack = []
+        self.esp_args = {}
         self.mem = {}
         self.packets = {}
         self.next_pid = 1
@@ -43,6 +44,7 @@ class State:
         s = State.__new__(State)
         s.regs = dict(self.regs)
         s.stack = list(self.stack)
+        s.esp_args = dict(self.esp_args)
         s.mem = dict(self.mem)
         s.packets = {k: {**v, 'writes': list(v['writes'])} for k, v in self.packets.items()}
         s.next_pid = self.next_pid
@@ -126,21 +128,73 @@ def write_op(ins, op, val, st):
             st.regs[rn] = val
         else:
             base = REG_MAP.get(rn, rn)
-            st.regs[base] = None
+            old = st.regs.get(base)
+            if isinstance(val, int):
+                if op.size == 2:
+                    st.regs[base] = ((old & 0xFFFF0000) | (val & 0xFFFF)) if isinstance(old, int) else (val & 0xFFFF)
+                elif rn[-1] == 'l':
+                    st.regs[base] = ((old & 0xFFFFFF00) | (val & 0xFF)) if isinstance(old, int) else (val & 0xFF)
+                else:  # ah/bh/ch/dh
+                    st.regs[base] = ((old & 0xFFFF00FF) | ((val & 0xFF) << 8)) if isinstance(old, int) else None
+            else:
+                st.regs[base] = None
     elif op.type == X86_OP_MEM:
+        if op.mem.base == X86_REG_ESP and op.mem.index == 0 and 0 <= op.mem.disp <= 64:
+            st.esp_args[op.mem.disp] = val
         k = mem_key(ins, op.mem, st)
         if k is not None:
             st.mem[k] = val
 
+
+# Known stack-argument counts (excludes `this` in ECX); trims callee-saved register pushes
+# that precede the real outgoing argument in inlined helpers.
+WRITER_ARITY = {
+    'w_u8': 1, 'w_u16': 1, 'w_u32': 1, 'w_u64': 1,
+    'w_str': 1, 'w_cpstr': 2, 'w_ss': 1, 'w_raw': 2, 'w_encstr': 2,
+    'at_u8': 2, 'at_u16': 2, 'at_u32': 2, 'at_u64': 2, 'at_str': 2, 'at_raw': 3,
+    'reset(op)': 1, 'reset(op,mode)': 2, 'reset': 1,
+}
+
+def fmt_wargs(name, cargs):
+    wargs = [fmt_expr(a) for a in reversed(cargs)]
+    n = WRITER_ARITY.get(name)
+    return wargs[:n] if n is not None else wargs
+
+def collect_cargs(st, max_n=8):
+    """Collect outgoing stack args in push-order [argN, ..., arg1, arg0].
+    Supports both `push` and MSVC `mov [esp+disp], val` outgoing-slot writes."""
+    out = []
+    for i in range(max_n):
+        if 4 * i in st.esp_args:
+            out.append(st.esp_args[4 * i])
+        elif not st.esp_args and i < len(st.stack):
+            out.append(st.stack[-1 - i])
+        else:
+            break
+    return list(reversed(out))  # push-order [argN, ..., arg1, arg0], matching st.stack
+
+def clear_cargs(st, nargs):
+    n = 4 * nargs
+    st.esp_args = {k - n: v for k, v in st.esp_args.items() if k >= n and k - n <= 64}
+    st.esp_delta += n
+    st.stack = []
+
 def step_simple(ins, st):
     mn = ins.mnemonic; ops = ins.operands
     if mn == 'push':
-        st.stack.append(read_op(ins, ops[0], st) if ops else None)
+        v = read_op(ins, ops[0], st) if ops else None
+        st.stack.append(v)
         st.esp_delta -= 4
+        st.esp_args = {k + 4: val for k, val in st.esp_args.items() if k + 4 <= 64}
+        st.esp_args[0] = v
     elif mn == 'pop':
+        v = st.esp_args.pop(0, None)
+        if v is None and st.stack:
+            v = st.stack[-1]
         if st.stack: st.stack.pop()
         st.esp_delta += 4
-        if ops: write_op(ins, ops[0], None, st)
+        st.esp_args = {k - 4: val for k, val in st.esp_args.items() if k >= 4}
+        if ops: write_op(ins, ops[0], v, st)
     elif mn == 'lea' and ops[0].type == X86_OP_REG and ops[1].type == X86_OP_MEM:
         k = mem_key(ins, ops[1].mem, st)
         if k is not None:
@@ -167,9 +221,15 @@ def step_simple(ins, st):
                 if len(ops) > 1 and ops[1].type == X86_OP_IMM:
                     d = ops[1].imm if mn == 'sub' else (-ops[1].imm if mn == 'add' else 0)
                     st.esp_delta -= d
-                    if mn == 'add':
-                        n = ops[1].imm // 4
+                    if mn == 'add' and d < 0:
+                        up = -d
+                        st.esp_args = {k - up: val for k, val in st.esp_args.items() if k >= up}
+                        n = up // 4
                         st.stack = st.stack[:-n] if 0 < n <= len(st.stack) else []
+                    elif mn == 'sub' and 0 < d <= 64:
+                        st.esp_args = {k + d: val for k, val in st.esp_args.items() if k + d <= 64}
+                    elif mn == 'sub' and d > 64:
+                        st.esp_args = {}
             else:
                 old = st.regs.get(REG_MAP.get(rn, rn))
                 if isinstance(old, int) and len(ops) > 1 and ops[1].type == X86_OP_IMM:
@@ -188,8 +248,7 @@ def step_simple(ins, st):
     elif mn == 'call':
         t = ops[0].imm if ops and ops[0].type == X86_OP_IMM else None
         if t in WRITERS or t in SENDERS or t in CTOR_RESET or t in DTORS:
-            st.esp_delta += 4 * len(st.stack)
-        st.stack = []
+            clear_cargs(st, len(collect_cargs(st)))
         st.regs['eax'] = f"ret({funcs[t]['sig'].split('(')[0].split()[-1] if t in funcs else hex(t)})" if t else None
         st.regs['ecx'] = None; st.regs['edx'] = None
 
@@ -258,8 +317,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
 
             if mn == 'call' and ops:
                 this_v2 = st.regs.get('ecx')
-                cargs = list(st.stack)
-                st.stack = []
+                cargs = collect_cargs(st)
                 k2, p2 = find_packet(this_v2, st, ctx.all_packets)
                 t = ops[0].imm if ops[0].type == X86_OP_IMM else None
 
@@ -273,7 +331,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                             tp = ctx.all_packets[vt[1]]
                         if tp is not None and 24 <= mem.disp <= 100:
                             vname = vtbl_name(mem.disp)
-                            wargs = [fmt_expr(a) for a in reversed(cargs)]
+                            wargs = fmt_wargs(vname, cargs)
                             if mem.disp in (96, 100):
                                 tp['sent'] = True
                                 tp['send_calls'].append((pc, vname, wargs, list(conds)))
@@ -292,7 +350,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                                             st.packets[kk] = npk
                                     tp = npk
                             tp['events'].append((pc, vname, wargs, list(conds)))
-                            st.esp_delta += 4 * len(cargs)
+                            clear_cargs(st, len(cargs))
                             st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                             pc += ins.size; continue
 
@@ -309,7 +367,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                             if isinstance(this_v2, tuple) and len(this_v2) == 2 and this_v2[0] in ('frame','esp','deref'):
                                 st.packets[this_v2] = npk
                             ctx.all_packets[new_id] = npk
-                            st.esp_delta += 4 * len(cargs)
+                            clear_cargs(st, len(cargs))
                             st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                             pc += ins.size; continue
                         elif p2 is None and isinstance(this_v2, tuple) and len(this_v2) == 2 and this_v2[0] in ('frame','esp','deref'):
@@ -320,15 +378,15 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                                    'writes': [], 'send_calls': [], 'events': [], 'sent': False}
                             st.packets[this_v2] = npk
                             ctx.all_packets[new_id] = npk
-                            st.esp_delta += 4 * len(cargs)
+                            clear_cargs(st, len(cargs))
                             st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                             pc += ins.size; continue
                     elif t in WRITERS and p2 is not None:
                         wname = WRITERS[t]
-                        wargs = [fmt_expr(a) for a in reversed(cargs)]
+                        wargs = fmt_wargs(wname, cargs)
                         p2['writes'].append((pc, wname, wargs, list(conds)))
                         p2['events'].append((pc, wname, wargs, list(conds)))
-                        st.esp_delta += 4 * len(cargs)
+                        clear_cargs(st, len(cargs))
                         st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                         pc += ins.size; continue
                     elif t in ctx.send_wrappers:
@@ -341,7 +399,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                             tp['sent'] = True
                             tp['send_calls'].append((pc, SENDERS.get(t, f'sendwrap_{t:X}'), [fmt_expr(x) for x in reversed(cargs)], list(conds)))
                             tp['events'].append((pc, 'SEND', [], list(conds)))
-                        st.esp_delta += 4 * len(cargs)
+                        clear_cargs(st, len(cargs))
                         st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                         pc += ins.size; continue
                     elif t in DTORS and p2 is not None:
@@ -379,6 +437,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                             depth += 1
                             continue
                         st.regs['eax'] = f"ret({funcs[t]['sig'].split('(')[0].split()[-1] if t in funcs else hex(t)})"
+                        st.stack = []
                 st.regs['ecx'] = None; st.regs['edx'] = None
                 pc += ins.size; continue
 
@@ -465,7 +524,7 @@ def trace_from_ctor(fa, insns, idx_ctor, fend):
     target = insns[idx_ctor].operands[0].imm
     proto, kind = CTOR_RESET[target]
     st0, _ = build_initial_state(insns, 0)
-    kstart = max(0, idx_ctor - 14)
+    kstart = max(0, idx_ctor - 24)
     for j in range(kstart, idx_ctor):
         pj = insns[j]
         if pj.mnemonic.startswith('j') or pj.mnemonic in ('call', 'ret'):
@@ -474,7 +533,7 @@ def trace_from_ctor(fa, insns, idx_ctor, fend):
         step_simple(pre, st0)
     ctor_ins = insns[idx_ctor]
     this_v = st0.regs.get('ecx')
-    args = list(st0.stack)
+    args = collect_cargs(st0)
     op_v = args[-1] if args else None
     mode_v = args[-2] if len(args) >= 2 else None
     pk_key = this_v
@@ -484,7 +543,7 @@ def trace_from_ctor(fa, insns, idx_ctor, fend):
           'ctor_kind': kind, 'this_key': str(pk_key), 'writes': [], 'send_calls': [], 'events': [], 'sent': False}
     st0.packets = {pk_key: pk}
     st0.mem[pk_key] = ('vtbl', 1)
-    st0.stack = []
+    clear_cargs(st0, len(args))
     st0.regs['eax'] = ('pktref', 1)
     st0.regs['ecx'] = None; st0.regs['edx'] = None
     ctx = Ctx({1: pk})

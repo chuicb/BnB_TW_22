@@ -498,6 +498,8 @@ if __name__ == '__main__':
             r = trace_recv(cls, proto, op, fa, ent)
             cls_res[op] = r
         all_s2c[f'{cls}_{proto}'] = cls_res
+        with open(os.path.join(CACHE_DIR, 's2c_packets.json'), 'w') as fp:
+            json.dump(all_s2c, fp, indent=1)
         with_reads = sum(1 for r in cls_res.values() if r['reads'])
         print(f"{cls:22s} {proto} 0x{fa:06X}: {len(cls_res)} ops, {with_reads} with field reads", flush=True)
     # Template CPacket<T> deserializers
@@ -513,6 +515,8 @@ if __name__ == '__main__':
         for op_s, ent_hex in opmap.items():
             dres[int(op_s)] = trace_recv(f'Dialog_{fa_hex}', 'TCP', int(op_s), dfa, int(ent_hex, 16))
         all_s2c[f'Dialog_{fa_hex}_TCP'] = dres
+        with open(os.path.join(CACHE_DIR, 's2c_packets.json'), 'w') as fp:
+            json.dump(all_s2c, fp, indent=1)
         print(f"Dialog {fa_hex:8s}           : {len(dres)} ops, {sum(1 for r in dres.values() if r['reads'])} with reads", flush=True)
     print(f"TemplatePacket_TCP       : 2 ops (70: {len(tpl[70]['reads'])} reads, 183: {len(tpl[183]['reads'])} reads)", flush=True)
     with open(os.path.join(CACHE_DIR, 's2c_packets.json'), 'w') as fp:

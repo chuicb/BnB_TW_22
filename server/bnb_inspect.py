@@ -101,6 +101,18 @@ def _identify_smartstream(op: int, payload: bytes) -> Optional[str]:
         if op == 53:
             d = br.decode_filterstr(payload)
             return f"filterstr ({len(d)} banned words)"
+        if op in (10, 76):
+            d = br.decode_channel_list(payload)
+            return f"channel2 ({len(d)} channels: {[c['name'] for c in d[:4]]})"
+        if op == 200:
+            d = br.decode_stringtable(payload)
+            return f"stringtable ({len(d)} items)"
+        if op == 210:
+            d = br.decode_packagemap(payload)
+            return f"packagemap ({len(d)} entries)"
+        if op == 193:
+            n = struct.unpack_from("<H", payload, 0)[0]
+            return f"fxstock ({n} shop items)"
         if len(payload) >= 2:
             n = struct.unpack_from("<H", payload, 0)[0]
             if 0 < n < 1000:
@@ -365,7 +377,7 @@ class PayloadDecoder:
                     for i in range(n_acct):
                         p = f"acct[{i}]"
                         add(p + ".f12", "u32", r.u32())
-                        ip_v = r.u32(); add(p + ".ip", "u32", socket.inet_ntoa(struct.pack(">I", ip_v)), ip_v)
+                        ip_v = r.u32(); add(p + ".ip", "u32", socket.inet_ntoa(struct.pack("<I", ip_v)), ip_v)
                         add(p + ".portOrSvc", "u32", r.u32())
                         add(p + ".sessionKey1", "u32", f"0x{r.u32():08X}")
                         add(p + ".accountId", "str", r.string())
@@ -405,13 +417,159 @@ class PayloadDecoder:
                 return self._finish("Login_Result (sub_567400/566E08)", out, r, payload)
 
             if direction == "s2c" and op == 7:
-                code = r.u8(); add("code", "u8", code)
-                if code not in (0, 2, 4, 5, 11):
+                code = r.u8()
+                err_names = {0: "ErrCannotConnect", 2: "PremiumRecommend", 4: "ErrVersionMisMatch",
+                             5: "ErrServerNotActive", 11: "ErrCheckingServer"}
+                add("code", "u8", f"{code} ({err_names[code]})" if code in err_names else code, code)
+                if code not in err_names:
                     add("worldOrType", "u8", r.u8())
                     add("channelRaw", "u32", r.u32())
-                    ip_v = r.u32(); add("serverIp", "u32", socket.inet_ntoa(struct.pack(">I", ip_v)), ip_v)
+                    ip_v = r.u32(); add("serverIp", "u32(inet_aton)", socket.inet_ntoa(struct.pack("<I", ip_v)), ip_v)
                     add("serverPort", "u16", r.u16())
-                return self._finish("Channel_Redirect (sub_56C0C8)", out, r, payload)
+                return self._finish("Server_RedirectResult (sub_56C0C8)", out, r, payload)
+
+            if direction == "s2c" and op in (10, 76):
+                if op == 76:
+                    hv = r.u32(); add("hashEcho", "u32", f"0x{hv:08X}", hv)
+                has = r.u8(); add("hasUpdate", "u8", has)
+                if has:
+                    raw = r.smartstream()
+                    kind = _identify_smartstream(op, raw) or "channel2 LE payload"
+                    add("smartstream", "smartstream", f"<{len(raw)}B: {kind}>", len(raw))
+                return self._finish("Channel_ListPush (sub_5D42CF)" if op == 10 else "Channel_ListReply (sub_4B945F)", out, r, payload)
+
+            if direction == "s2c" and op == 12:
+                n = r.u16(); add("channelCount", "u16", n)
+                if n > 64 or r.remaining != 2 * n:
+                    return None  # CLoginStage overrides op 12 with a different layout
+                stats = [r.u16() & 0xFF for _ in range(n)]
+                add("statuses", "u16[]", stats)
+                return self._finish("Channel_StatusList (sub_5D4139/56AB92)", out, r, payload)
+
+            if direction == "s2c" and op == 16:
+                add("w1", "u8", r.u8()); add("w2", "u8", r.u8())
+                add("a", "u32", r.u32()); add("b", "u32", r.u32())
+                for nm in ("fxstockVer", "stringtableVer", "packagemapVer"):
+                    v = r.u32(); add(nm, "u32", f"0x{v:08X}", v)
+                add("channelName", "str", r.string())
+                n = r.u32(); add("slotCount", "u32", n)
+                if n > 12:
+                    return None
+                for i in range(n):
+                    add(f"slot[{i}].idx", "u8", r.u8())
+                    add(f"slot[{i}].uid", "u32", r.u32())
+                    add(f"slot[{i}].nick", "str", r.string())
+                return self._finish("Lobby_EnterInfo (sub_4BB82A)", out, r, payload)
+
+            if direction == "s2c" and op in (193, 200, 210):
+                raw = r.smartstream()
+                kind = _identify_smartstream(op, raw)
+                if kind is None:
+                    return None
+                add("smartstream", "smartstream", f"<{len(raw)}B: {kind}>", len(raw))
+                names = {193: "Sync_Fxstock (sub_4B95B0)", 200: "Sync_Stringtable (sub_4B95F7)",
+                         210: "Sync_Packagemap (sub_4B966A)"}
+                return self._finish(names[op], out, r, payload)
+
+            if direction == "s2c" and op == 21:
+                s1 = r.string(); add("lineOrPrefix", "str", s1)
+                if s1.startswith("//") and r.remaining > 1:
+                    add("message", "str", r.string())
+                add("goldColorFlag", "u8", r.u8())
+                return self._finish("Chat_Broadcast (sub_4B070C)", out, r, payload)
+
+            if direction == "s2c" and op == 24:
+                code = r.u8(); add("code", "u8", code)
+                if code == 0:
+                    add("nick", "str", r.string())
+                return self._finish("Chat_WhisperNotify (sub_4AE106)", out, r, payload)
+
+            if direction == "s2c" and op == 79:
+                code = r.u8(); add("code", "u8", code)
+                if code == 0:
+                    add("slot", "u16", r.u16())
+                    add("roomId", "u32", r.u32())
+                    add("mode", "u8", r.u8())
+                    add("f2002", "u8", r.u8())
+                    add("f2014", "u8", r.u8())
+                return self._finish("Room_CreateResult (sub_4C3F09/4CCE53)", out, r, payload)
+
+            if direction == "s2c" and op in (80, 81):
+                add("code", "u8", r.u8())
+                nm = "Room_JoinResult (sub_4C77C2)" if op == 80 else "Room_EnterCheckResult"
+                return self._finish(nm, out, r, payload)
+
+            if direction == "s2c" and op == 93:
+                add("title", "str", r.string())
+                add("password", "str", r.string())
+                add("mode", "u8", r.u8())
+                add("f2002", "u8", r.u8())
+                return self._finish("Room_InfoChanged (sub_4D6BC2)", out, r, payload)
+
+            if direction == "s2c" and op == 104:
+                slot = r.u8(); add("slot", "i8", slot - 256 if slot >= 128 else slot)
+                bits = r.raw(3)
+                add("slotBits", "raw[3]", f"ready={bits[0]&1} char={bits[1]&0x3F} color={bits[2]&0x1F} ({bits.hex()})")
+                add("chiefSlot", "u8", r.u8())
+                return self._finish("Room_MemberFlags (sub_4D9D08)", out, r, payload)
+
+            if direction == "s2c" and op == 105:
+                b1 = r.u8(); add("slotColor1", "u8", f"slot={b1 >> 4} color={b1 & 0xF}", b1)
+                add("chief", "u8", r.u8())
+                b2 = r.u8(); add("slotColor2", "u8", f"slot={b2 >> 4} color={b2 & 0xF}", b2)
+                return self._finish("Room_TeamColorResult (sub_4D4434)", out, r, payload)
+
+            if direction == "s2c" and op == 106:
+                add("slot", "u8", r.u8()); add("charOrTeam", "u8", r.u8()); add("extra", "u8", r.u8())
+                return self._finish("Room_SlotCharResult (sub_4D35DA)", out, r, payload)
+
+            if direction == "s2c" and op == 107:
+                b = r.u8(); add("slotReady", "u8", f"slot={b >> 4} ready={b & 1}", b)
+                return self._finish("Room_ReadyResult (sub_4D2888)", out, r, payload)
+
+            if direction == "c2s" and op == 5:
+                add("world", "u8", r.u8())
+                add("channelIndexInWorld", "u32", r.u32())
+                return self._finish("Channel_Select (sub_56AF39)", out, r, payload)
+
+            if direction == "c2s" and op == 6:
+                n = r.u8(); add("accountCount", "u8", n)
+                if not (1 <= n <= 2):
+                    return None
+                for i in range(n):
+                    add(f"acct[{i}].id", "str", r.string())
+                    add(f"acct[{i}].key1", "u32", f"0x{r.u32():08X}")
+                    add(f"acct[{i}].key2", "u32", f"0x{r.u32():08X}")
+                add("flag", "u8", r.u8())
+                add("sessionKey1", "u32", f"0x{r.u32():08X}")
+                add("sessionKey2", "u32", f"0x{r.u32():08X}")
+                return self._finish("Channel_TransferAuth (sub_5D893D)", out, r, payload)
+
+            if direction == "c2s" and op == 9:
+                v = r.u32(); add("localChannelAdler32", "u32", f"0x{v:08X}", v)
+                return self._finish("Channel_HashQuery (sub_566E08)", out, r, payload)
+
+            if direction == "c2s" and op == 16:
+                add("message", "str", r.string())
+                return self._finish("Chat_Public (sub_4AD598)", out, r, payload)
+
+            if direction == "c2s" and op == 20:
+                add("targetNick", "str", r.string())
+                add("message", "str", r.string())
+                return self._finish("Chat_Whisper (sub_4AD598)", out, r, payload)
+
+            if direction == "c2s" and op == 40:
+                add("zero", "u8", r.u8())
+                return self._finish("Lobby_EnterRequest (sub_4A29A1)", out, r, payload)
+
+            if direction == "c2s" and op == 81:
+                n = r.u8(); add("nPlayers", "u8", n)
+                if not (1 <= n <= 2):
+                    return None
+                for i in range(n):
+                    add(f"player[{i}].charOr12", "u8", r.u8())
+                v = r.u32(); add("createFlags", "u32", f"0x{v:08X}", v)
+                return self._finish("Room_CreateNormal (sub_4CCCE2)", out, r, payload)
 
             if direction == "s2c" and op in (5, 6):
                 add("code", "u8", r.u8())
@@ -440,7 +598,8 @@ class PayloadDecoder:
 
             if direction == "c2s" and op == 14:
                 add("timeGetTime", "u32", r.u32())
-                add("counter", "u32", r.u32())
+                if r.remaining >= 4:
+                    add("counter", "u32", r.u32())
                 return self._finish("Ping_KeepAlive (sub_5AA9CC)", out, r, payload)
 
         except (bc.PacketCodecError, struct.error, OSError):

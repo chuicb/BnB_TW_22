@@ -178,11 +178,53 @@ class TestInspector(unittest.TestCase):
         self.assertEqual(chunks[1][1].hex(), "0f00a563117aa39997326def303eb4")
         insp = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0, auto_mode=False)
         r0 = insp.feed("c2s", chunks[0][1])[0]
-        self.assertIn("underflow", r0["decoded"]["error"])
+        # 11-byte short ping (u32 timeGetTime only) is a valid verified layout.
+        self.assertTrue(r0["decoded"]["verified_layout"])
+        self.assertEqual(r0["decoded"]["fields"][0]["value"], 12345)
+        self.assertEqual(r0["decoded"]["consumed"], r0["decoded"]["total"])
+        cli_short = bc.SocketCipherState(is_server=False)
+        cli_short.set_key_a(0)
+        bad_frame = bc.PacketWriter(14, 2).u16(1).build(cli_short)  # 2-byte payload < u32
+        insp_bad = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0, auto_mode=False)
+        r_trunc = insp_bad.feed("c2s", bad_frame)[0]
+        self.assertIn("underflow", r_trunc["decoded"]["error"])
         insp2 = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0, auto_mode=False)
         r1 = insp2.feed("c2s", chunks[1][1])[0]
         self.assertEqual(r1["decoded"]["consumed"], r1["decoded"]["total"])
         self.assertTrue(r1["decoded"]["verified_layout"])
+
+    def test_post_login_special_decoders(self):
+        # S->C 7 success with non-palindromic IP: wire bytes must read 10.20.30.40
+        ip_u32 = struct.unpack("<I", socket.inet_aton("10.20.30.40"))[0]
+        b7 = bc.PacketWriter(7, 3).u8(1).u8(1).u32(0).u32(ip_u32).u16(8520).body()[2:]
+        d7 = self.dec.decode(7, b7, 3, "s2c")
+        self.assertTrue(d7["verified_layout"])
+        self.assertEqual(d7["consumed"], d7["total"])
+        self.assertEqual(d7["fields"][3]["value"], "10.20.30.40")
+        # S->C 7 error code 11 has no trailing fields
+        d7e = self.dec.decode(7, bc.PacketWriter(7, 3).u8(11).body()[2:], 3, "s2c")
+        self.assertIn("ErrCheckingServer", d7e["fields"][0]["value"])
+        self.assertEqual(d7e["consumed"], d7e["total"])
+
+        # S->C 10 channel2 smartstream + S->C 12 u16 statuses
+        ch_pl = br.encode_channel_list([{"name": "新手頻道 1", "world": 1}, {"name": "自由頻道 1", "world": 2}])
+        d10 = self.dec.decode(10, bc.PacketWriter(10, 3).u8(1).smartstream(ch_pl).body()[2:], 3, "s2c")
+        self.assertIn("channel2 (2 channels", d10["fields"][1]["value"])
+        self.assertEqual(d10["consumed"], d10["total"])
+        d12 = self.dec.decode(12, bc.PacketWriter(12, 3).u16(2).u16(0).u16(1).body()[2:], 3, "s2c")
+        self.assertEqual(d12["fields"][1]["value"], [0, 1])
+        self.assertEqual(d12["consumed"], d12["total"])
+
+        # C->S 6 channel transfer auth + C->S 5 select + S->C 200 stringtable
+        b6 = (bc.PacketWriter(6, 2).u8(1).string("alice").u32(0x1111).u32(0x2222)
+              .u8(0).u32(0xAAAA).u32(0xBBBB).body()[2:])
+        d6 = self.dec.decode(6, b6, 2, "c2s")
+        self.assertTrue(d6["verified_layout"])
+        self.assertEqual(d6["consumed"], d6["total"])
+        d200 = self.dec.decode(200, bc.PacketWriter(200, 3)
+                               .smartstream(br.load_local_payload("stringtable.ini")).body()[2:], 3, "s2c")
+        self.assertIn("stringtable (114 items)", d200["fields"][0]["value"])
+        self.assertEqual(d200["consumed"], d200["total"])
 
 
 if __name__ == "__main__":

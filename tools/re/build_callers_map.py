@@ -7,7 +7,10 @@ import os
 
 from capstone.x86 import X86_OP_IMM
 
-from core import CACHE_DIR, funcs, md, read_bytes
+from core import ROOT, funcs, md, read_bytes
+
+CACHE_DIR = os.environ.get("BNB_RE_CACHE", os.path.join(ROOT, ".re_cache"))
+os.makedirs(CACHE_DIR, exist_ok=True)
 
 
 def main() -> None:

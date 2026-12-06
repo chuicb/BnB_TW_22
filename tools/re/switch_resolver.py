@@ -486,9 +486,13 @@ if __name__ == '__main__':
         res = resolve_switch(dfa, fend, matched0=True)
         op_map = {}
         for lo, hi, entry, kind in res['leaves']:
+            # Dialog forwarders use `if (op == N)` chains sharing a common fallthrough tail;
+            # skip the default leaf spanning thousands of unmatched opcodes.
+            if hi != lo:
+                continue
             for op in range(lo, hi + 1):
                 op_map[op] = f'0x{entry:x}'
         dialog_res[f'0x{dfa:06X}'] = op_map
-        print(f"Dialog 0x{dfa:06X}: {len(op_map)} opcodes -> {sorted(op_map.keys())}")
+        print(f"Dialog 0x{dfa:06X}: {len(op_map)} opcodes -> {sorted(op_map.keys())[:40]}")
     with open(os.path.join(CACHE_DIR, 'dialog_dispatch.json'), 'w') as fp:
         json.dump(dialog_res, fp, indent=1)

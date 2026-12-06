@@ -144,7 +144,11 @@ def render(db: dict) -> str:
         protos = "/".join(e["proto"] for e in entries)
         names = "; ".join(dict.fromkeys(f"[{e['proto']}] {e['name']}" + (f"：{e['desc']}" if e["desc"] else "") for e in entries))
         nsites = sum(e["site_count"] for e in entries)
-        first_f = fmt_c2s_fields(entries[0]["variants"][0]["fields"]) if entries[0]["variants"] else "?"
+        vlay = next((e["verified_layout"] for e in entries if e.get("verified_layout")), None)
+        if vlay:
+            first_f = ", ".join(f"`{x}`" for x in vlay["fields"][:4])
+        else:
+            first_f = fmt_c2s_fields(entries[0]["variants"][0]["fields"]) if entries[0]["variants"] else "?"
         if len(first_f) > 110:
             first_f = first_f[:107] + "…"
         lines.append(f"| {op} | `0x{op:02X}` | {protos} | {names} | {nsites} | {first_f} |")
@@ -162,6 +166,12 @@ def render(db: dict) -> str:
                 lines.append(f"- **說明**：{e['desc']}")
             if e.get("owner_classes"):
                 lines.append(f"- **RTTI 類別歸屬**：{', '.join('`' + c + '`' for c in e['owner_classes'])}")
+            if e.get("verified_layout"):
+                vl = e["verified_layout"]
+                lines.append(f"- **人工審計線路版面（TW，`{vl['func']}`）**：")
+                lines.append("  ```text\n  " + "\n  ".join(vl["fields"]) + "\n  ```")
+                if vl.get("note"):
+                    lines.append(f"  - 備註：{vl['note']}")
             merged = {}
             for v in e["variants"]:
                 k = c2s_variant_key(v["fields"])
@@ -227,7 +237,10 @@ def render(db: dict) -> str:
                     if short_stage(s) not in stg_set and "Dialog" in s or ("Template" in s and short_stage(s) not in stg_set):
                         stg_set.append(short_stage(s))
         stgs = ", ".join(short_stage(s) for s in stg_set[:6]) or "CStage(fallback)"
-        first_f = fmt_s2c_fields(e["variants"][0]["fields"]) if e["variants"] else "?"
+        if e.get("verified_layout"):
+            first_f = ", ".join(f"`{x}`" for x in e["verified_layout"]["fields"][:3])
+        else:
+            first_f = fmt_s2c_fields(e["variants"][0]["fields"]) if e["variants"] else "?"
         if len(first_f) > 100:
             first_f = first_f[:97] + "…"
         lines.append(f"| {op} | `0x{op:02X}` | [{proto_tag}] {name} | {stgs} | {first_f} |")
@@ -245,6 +258,12 @@ def render(db: dict) -> str:
                 lines.append(f"- **直接處理 Stage**：{', '.join('`' + s + '`' for s in e['stages'])}")
             if obj.get("s2c_handler_classes"):
                 lines.append(f"- **處理函式所屬類別**：{', '.join('`' + c + '`' for c in obj['s2c_handler_classes'])}")
+            if e.get("verified_layout"):
+                vl = e["verified_layout"]
+                lines.append(f"- **人工審計線路版面（TW，`{vl['func']}`）**：")
+                lines.append("  ```text\n  " + "\n  ".join(vl["fields"]) + "\n  ```")
+                if vl.get("note"):
+                    lines.append(f"  - 備註：{vl['note']}")
             merged = {}
             for v in e["variants"]:
                 k = s2c_variant_key(v["fields"])

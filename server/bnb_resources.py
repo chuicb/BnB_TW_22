@@ -224,6 +224,105 @@ def encode_multisvr(groups: List[Dict[str, object]], servers: List[Dict[str, obj
     return w.bytes()
 
 
+# ---------------------------------------------------------------------------
+# channel2_%03d%s.ssd — sub_5D3BFC / sub_5D3D3F (S->C op 10 / 76 inner payload)
+# Layout: u16 count; count * {
+#   str name(<=32B), u16 f37900, u32 f41996, u32 capacity(43020), u16 world(44044),
+#   u32 f46092, u32 populationRaw(47116), u8 f48144, u8 f52240, u16 f56336, u16 f60432
+# }
+# Client quirk (sub_5D3D3F): if (populationRaw & 0xFF) // 5 == 1 and capacity == 10:
+#   populationRaw = (populationRaw & ~0xFF) | ((populationRaw & 0xFF) % 5); capacity = 18
+# ---------------------------------------------------------------------------
+
+CHANNEL_FIELDS = (
+    "name", "f37900", "f41996", "capacity", "world",
+    "f46092", "population", "f48144", "f52240", "f56336", "f60432",
+)
+
+
+def decode_channel_list(payload: bytes, apply_client_quirk: bool = False) -> List[Dict[str, object]]:
+    r = LEReader(payload)
+    count = r.u16()
+    out: List[Dict[str, object]] = []
+    for _ in range(count):
+        ch: Dict[str, object] = {
+            "name": r.cp_str(),
+            "f37900": r.u16(),
+            "f41996": r.u32(),
+            "capacity": r.u32(),
+            "world": r.u16(),
+            "f46092": r.u32(),
+            "population": r.u32(),
+            "f48144": r.u8(),
+            "f52240": r.u8(),
+            "f56336": r.u16(),
+            "f60432": r.u16(),
+        }
+        if apply_client_quirk:
+            pop = int(ch["population"])
+            cap = int(ch["capacity"])
+            if ((pop & 0xFF) // 5) == 1 and cap == 10:
+                ch["population"] = (pop & ~0xFF) | ((pop & 0xFF) % 5)
+                ch["capacity"] = 18
+        out.append(ch)
+    if r.remaining:
+        raise ResourceFormatError(f"channel_list trailing {r.remaining} bytes")
+    return out
+
+
+def encode_channel_list(channels: List[Dict[str, object]]) -> bytes:
+    if len(channels) > 64:
+        raise ResourceFormatError("client channel arrays hold at most 64 entries (stride 0x400)")
+    w = LEWriter().u16(len(channels))
+    for ch in channels:
+        name_b = str(ch["name"]).encode("cp950")
+        if len(name_b) > 32:
+            raise ResourceFormatError(f"channel name exceeds 32-byte _mbsncpy buffer: {ch['name']!r}")
+        w.raw_str(name_b)
+        w.u16(int(ch.get("f37900", 0)))
+        w.u32(int(ch.get("f41996", 0)))
+        w.u32(int(ch.get("capacity", 300)))
+        w.u16(int(ch.get("world", 1)))
+        w.u32(int(ch.get("f46092", 0)))
+        w.u32(int(ch.get("population", 0)))
+        w.u8(int(ch.get("f48144", 0)))
+        w.u8(int(ch.get("f52240", 0)))
+        w.u16(int(ch.get("f56336", 0)))
+        w.u16(int(ch.get("f60432", 0)))
+    return w.bytes()
+
+
+# ---------------------------------------------------------------------------
+# packagemap.ini — sub_59426D / PackageMap::sub_5886A9 (S->C op 210 inner payload)
+# Layout: u16 count; count * { u32 mapId, u32 item1, u32 item2, u32 item3 }
+# fxstock.ini — sub_593FF6 (S->C op 193 inner payload): u16 count of 0x188-byte
+# ShopItem records; count == 0 is a valid empty table and marks the cache ready.
+# ---------------------------------------------------------------------------
+
+
+def decode_packagemap(payload: bytes) -> List[Dict[str, int]]:
+    r = LEReader(payload)
+    count = r.u16()
+    out = []
+    for _ in range(count):
+        out.append({"map_id": r.u32(), "item1": r.u32(), "item2": r.u32(), "item3": r.u32()})
+    if r.remaining:
+        raise ResourceFormatError(f"packagemap trailing {r.remaining} bytes")
+    return out
+
+
+def encode_packagemap(items: List[Dict[str, int]]) -> bytes:
+    w = LEWriter().u16(len(items))
+    for it in items:
+        w.u32(int(it["map_id"])).u32(int(it["item1"])).u32(int(it["item2"])).u32(int(it["item3"]))
+    return w.bytes()
+
+
+def empty_u16_table() -> bytes:
+    """Minimal valid empty CISmartStream table (u16 count = 0), e.g. fxstock.ini / packagemap.ini."""
+    return b"\x00\x00"
+
+
 def build_stage_b_update(has_update: bool, payload: bytes | None, mode: int = 2) -> bytes:
     """Encode the common Stage-B S->C body after opcode: u8 hasUpdate [+ smartstream(payload)]."""
     if not has_update or payload is None:

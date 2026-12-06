@@ -2,16 +2,16 @@
 
 > **分析標的**：`CA.exe`（5,591,040 bytes，PE ImageBase `0x400000`）與 Hex-Rays 反編譯檔 `CA.exe.c`（commit `7ce85f0`）
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
-> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、MTUDP 封框與 P2P 前綴、兩階段握手、登入／分流／頻道轉移，以及 **297 個有效 opcode**（C→S 177 個、S→C 229 個、雙向共用 109 個）的逐欄位追蹤結果。
+> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、MTUDP 封框與 P2P 前綴、兩階段握手、登入／頻道清單／導向重連／大廳資源同步／準備室槽位，以及 **298 個有效 opcode**（C→S 178 個、S→C 229 個、雙向共用 109 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件；已人工考證命名 C→S 40 / S→C 63 個）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 50 / S→C 76** 個）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
-> - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr`）與 Stage B 封包產生器
-> - `server/emu_server.py`：可啟動的 `asyncio` 參考伺服器骨架（TX Mode 2 / RX Mode 3、Stage A/B 資源同步、登入與分流；含 `--self-test`）
-> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步與條件欄位解碼）
-> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**5/5**）、`test_bnb_inspect.py`（**5/5**），全部通過
+> - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap`）與 Stage B 封包產生器
+> - `server/emu_server.py`：可啟動的雙埠 `asyncio` 參考伺服器（登入 `:8510` + 頻道／大廳／準備室 `:8520`；涵蓋 Stage A/B、登入、頻道清單、導向重連、三項大廳資源表、聊天／密語／位置查詢、建房／進房／準備同步；含 `--self-test`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步與登入後已驗證封包的精確欄位解碼）
+> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**7/7**）、`test_bnb_inspect.py`（**6/6**）、`test_emu_server.py`（**4/4**），共 **33/33** 全部通過
 
 ## 可信度標記說明
 
@@ -56,19 +56,25 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 │  CLoginStage    │ ◄──────────────────────────────────────
 │  (0x569420)     │   Stage B: C→S 0 (4×u32 版本) → S→C 189,2,1,53
 └─────────────────┘   C→S 31 (帳號清單) / C→S 11 (GI Token 驗證)
-        │             S→C 4 (code=0 + 帳號/頻道資訊 + 台版 Feat(9) 尾段) → C→S 9
-        ▼
-┌─────────────────┐   C→S 7/5 選擇頻道 → S→C 7 (u8 world, u32 ch, u32 ip, u16 port)
-│ CSelectServer   │   收到 S→C 7 成功後：sub_5AA9A8 斷開目前 socket → sub_5D828F 設定目標
-│  (0x56D2FB)     │   → sub_5AC031 連線至遊戲頻道 (IP, Port)
+        │             S→C 4 (code=0 + 帳號/SessionKey + 台版 Feat(9) 尾段)
+        ▼             S→C 10 (channel2 頻道表 SmartStream) + S→C 12 (u16 頻道狀態陣列)
+┌─────────────────┐   C→S 9 (本地 channel2 Adler32) → S→C 76 (hashEcho + 頻道表) + S→C 12
+│ CSelectServer   │   C→S 5 (u8 world, u32 ch) 選擇頻道 → S→C 7 (code, [world, ch, ipLE, port])
+│  (0x56D2FB)     │   收到 S→C 7 成功後：sub_5AA9A8 斷開目前 socket → sub_5D828F 設定目標
+└─────────────────┘   → sub_5AC031 → sub_5D8ED4 連線至頻道伺服器 (IP, Port)
+        │
+        ▼ TCP 重連（Channel / Game Server）
+┌─────────────────┐   Stage A 重做一次（S→C Connect m0 配發新 keyA），【不做 Stage B】
+│ CSelectServer   │   C→S 6 (帳號清單 + SessionKey1/2 轉移驗證) → S→C 16 (Lobby_EnterInfo)
+│   (等待態=2)    │   S→C 16 觸發切換 stage=14 → 自動送 C→S 40；版本不符送 C→S 276/278/281
 └─────────────────┘
         │
-        ▼ TCP 連線（Game / Channel Server，UDP 對應 Port = TCP Port + 1）
-┌─────────────────┐   C→S 6 (多帳號 + SessionKey1/2 轉移驗證)
-│ CSessionStage   │ ──► CLobbyStage ──► CPrepareStage(一般/公會/練習)
-│  (0x4B7DF2)     │ ──► CGameStage (135..191 遊戲內封包 + UDP 0..4)
+        ▼
+┌─────────────────┐   CLobbyStage (14): C→S 40 → S→C 50/20/21；建房 81→79 / 進房 76→80
+│ CLobbyStage     │ ──► CPrepareStage (12): S→C 93 (房名) + 102 (成員) + 104 (槽位旗標)
+│ CSessionStage   │ ──► CGameStage (135..191 遊戲內封包 + UDP 0..4)
 │  CChatStage     │ ──► CShopStageNew / CExchangeStage / CUserMarketStage
-└─────────────────┘   全程背景心跳：C→S 14 (u32 timeGetTime, u32 counter)
+└─────────────────┘   全程背景心跳：C→S 14 (u32 timeGetTime [, u32 counter])；S→C 9 → C→S 8
 ```
 
 ---
@@ -261,7 +267,7 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 | `esfn`（彩蛋籃名稱） | `esfn.ssd`（39 B） | `u8 count` + `str name`（如 `"Basket00 "`）等 | 25 B | `0x491E0722` |
 
 - **`csysstr`**：`CStringMan::sub_5CFE6C` 讀入後經 `sub_6682F0` 正規化鍵名（原始鍵首字元常帶分類前綴如 `?`、`2`、`!`）。已完整匯出至 `protocol/csysstr.json`。
-- **`stringtable`**：若本地版本不符，客戶端發送 **C→S 278** 空封包向伺服器索取新版（S→C 278）。
+- **`stringtable`**：在 S→C 16 比對版本不符時，客戶端發送 **C→S 278** 空封包向伺服器索取新版（**S→C 200**，直接為 `smartstream`，無 `hasUpdate`；詳見 §7.3）。
 - **`multisvr` IP 位元組序陷阱**：`u32 ipLE` 在 `CISmartStream` 中以 LE 讀入，例如 `127.0.0.1` 在 payload 中的 4 bytes 為 **`7F 00 00 01`**（對應整數 `0x0100007F`），後接 `port = 8510 (0x213E)` LE bytes `3E 21`、`flag = 08`。
 
 ---
@@ -458,7 +464,7 @@ u8  g668
     ```text
     u8  worldOrType                      ; LOBYTE(v33)
     u32 channelRaw                       ; 客戶端轉型為 (unsigned __int16)v34（取低 16 bit）
-    u32 serverIp                         ; 直接傳入 sub_5D828F（網路位元組序 dword）
+    u32 serverIp                         ; x86 in_addr：線上 4 bytes 須等於 inet_aton(ip)，以 BE writer 寫入時須用 <I unpack（見 §7.3）
     u16 serverPort                       ; 為 0 或 IP 為 0 視為 ErrCannotConnect
     ```
   - 成功後客戶端斷開舊連線（`sub_5AA9A8`），呼叫 `sub_5D828F(conn, world, channel16, ip, port)`，連線成功（`sub_5AC031`）立即送出 **C→S op 6**。
@@ -522,5 +528,105 @@ u8  g668
 - `Feat(17)=True`：S→C op 11 在 3×u16 之後有 `u8 extType` 區塊。
 - `Feat(22)=True`：啟用 `LABEL_14` 的拍賣／個人商店轉發 `sub_5C279C`（ops 199, 257..259）。
 - `Feat(32)=False`：S→C op 289 的分支在台版完全不執行（**台版伺服器不應依賴 op 289**）。
+- `Feat(23)=False`：S→C op 16（`Lobby_EnterInfo`）在 `str channelName` 後**不讀** `sub_5B988A` 區塊。
+
+### 7.3 登入後流程：頻道清單、導向重連與大廳初始化 [已驗證]
+
+本節所有版面均直接核對接收端反編譯碼，並在 `server/emu_server.py`（雙埠登入 + 頻道伺服器）與 `test_emu_server.py` 中以 byte-exact 消耗測試驗證。
+
+#### (1) 頻道清單同步：S→C 10 / 12 與 C→S 9 ↔ S→C 76
+
+客戶端頻道清單管理器為 `dword_92E6EC`（最多 **64** 個頻道），磁碟快取檔名為 `channel2_%03d%s.ssd`（`sub_5D3BFC`）。
+
+```text
+S→C 10 (CStage::sub_5D42CF → sub_5D3E91):          ; 任何 Stage 皆可由 CStage fallback 接收
+  u8 hasUpdate
+  if hasUpdate == 1: smartstream(channel2 LE)      ; 寫入 channel2_??.ssd 並解析
+  else:                                            ; 直接從本地 channel2_??.ssd 讀取
+  隨後自動呼叫 sub_5D82C4 更新目前 world/channel 目標索引
+
+channel2 LE 內層 (sub_5D3D3F):
+  u16 count
+  count * {
+    str name (<=32B), u16 f37900, u32 f41996, u32 capacity, u16 world,
+    u32 f46092, u32 populationRaw, u8 f48144, u8 f52240, u16 f56336, u16 f60432
+  }
+  ; 客戶端特例：若 (populationRaw & 0xFF)//5 == 1 且 capacity == 10：
+  ;   populationRaw 低 8 位元改為 %5，capacity 改為 18
+
+S→C 12 (CStage::sub_5D4139 / CSelectServerStage::sub_56AB92):
+  u16 count                                        ; CStage 版本要求 count == 頻道總數
+  count * u16 status                               ; 注意！sub_697510 是 2-byte BE，客戶端只存低 8 位元
+
+C→S 9 (於 S→C 4 解析期間或收到 S→C 75 時送出):
+  u32 localChannelAdler32                          ; sub_5D3C81 = *(dword_92E6E8 + 48140)
+
+S→C 76 (CStage::sub_4B945F):
+  u32 hashEcho
+  if hashEcho == sub_5D3C81():                     ; 比對「收包當下」的 +48140！
+      <同 S→C 10 的 u8 hasUpdate [+ smartstream]> + sub_5D82C4
+```
+
+> **實作陷阱（`hashEcho`）**：`+48140` 只在 `sub_5D3BFC`（進入選頻道 Stage 時開檔）計算；S→C 10 寫入新檔**不會**更新 `+48140`。因此 S→C 76 必須**原樣 echo C→S 9 送來的 `u32`**，不能改成伺服器端的新 Adler32，否則客戶端會因 `v2 != result` 直接略過後面的 `hasUpdate + smartstream`，造成後續封包錯位！
+
+#### (2) 選擇頻道與導向：C→S 5 → S→C 7 → 重連 Stage A → C→S 6
+
+```text
+C→S 5 (CSelectServerStage::sub_56AF39):            ; 注意：選頻道是 op 5，不是 op 7！
+  u8 world                                         ; LOBYTE(sub_44525F(...))
+  u32 channelIndexInWorld                          ; sub_5D40F5（同分類中之前的數量）
+  ; 台版 Feat(6)=False：沒有尾端 u16
+
+S→C 7 (CSelectServerStage::sub_56C0C8):
+  u8 code
+  ; 錯誤碼（後面完全無負載）：0=ErrCannotConnect, 2=PremiumRecommend,
+  ;   4=ErrVersionMisMatch, 5=ErrServerNotActive, 11=ErrCheckingServer
+  ; 其他任何值（例如 1）視為成功，續讀：
+  u8 worldOrType                                   ; 寫入 socket+12（不可為 0xFE/-2）
+  u32 channel                                      ; 客戶端取低 16 bits
+  u32 serverIpLE                                   ; 直接作為 in_addr 傳給 connect()！線上位元組 = inet_aton(ip)
+  u16 serverPort                                   ; BE u16 → htons
+
+[客戶端關閉登入 socket → TCP 連線至 (serverIp, serverPort)]
+S→C Stage A (Connect Mode 0):                      ; sub_5AC031 → sub_5D8ED4 → sub_5D8E9F → sub_5D86DD
+  ; 重新配發 newKeyA，RX 切回 Mode 3；【頻道連線不做 Stage B】
+
+C→S 6 (sub_5D893D，FD_CONNECT / Stage A 成功後立即送出):
+  u8 accountCount                                  ; sub_5D949D (1P=1, 2P=2)
+  accountCount * { str accountId, u32 key1, u32 key2 }
+  u8 flag                                          ; *(socket+8)
+  u32 sessionKey1                                  ; dword_92AAEC+888（S→C 4 配發）
+  u32 sessionKey2                                  ; dword_92AAEC+892
+  ; 註：CLobbyStage::sub_4C55BA（遊戲房二次導向）送的 op 6 變體為
+  ;     u8 n * { str accountId, u32 key1 }，無 key2 與尾端三欄。
+```
+
+> **IP 位元組序陷阱**：`PacketWriter.u32` 在 Mode 2/3 先以 Big-Endian 寫出（再做 `^0x96CA5395` 純量 XOR）。若直接對 `inet_ntohl` 結果呼叫 `w.u32()`，線上 4 bytes 會被反轉（例如 `127.0.0.1` 變成 `1.0.0.127`）。正確做法：`w.u32(struct.unpack("<I", socket.inet_aton(ip))[0])`。
+
+#### (3) 進入大廳：S→C 16 →（C→S 276/278/281 → S→C 193/200/210）＋ C→S 40
+
+```text
+S→C 16 (CStage::sub_4BB82A，Lobby_EnterInfo):
+  u8 w1, u8 w2                                     ; sub_5ED2DC / sub_5ED196
+  u32 a, u32 b                                     ; sub_5ED2F2 / sub_5ED522（b 會被 0..max 夾取，填 0 恆安全）
+  u32 fxstockVer                                   ; sub_594353：不符 → 客戶端送 C→S 276
+  u32 stringtableVer                               ; sub_59449A：不符 → 客戶端送 C→S 278（本地檔為 0x7E604D13）
+  u32 packagemapVer                                ; sub_5943FB：不符 → 客戶端送 C→S 281
+  str channelName                                  ; sub_4411A7 頻道標題
+  ; 台版 Feat(23)=False：無 sub_5B988A 區塊
+  u32 slotCount (<=12)                             ; sub_5935DC
+  slotCount * { u8 slot, u32 uid, str nick }
+  ; 結尾切換至 stage 14（CLobbyStage）→ OnEnter 自動清空地圖表並送出 C→S 40 (u8=0)
+
+S→C 193 / 200 / 210 (回應 C→S 276 / 278 / 281):
+  ; sub_4B95B0 / sub_4B95F7 / sub_4B966A：直接呼叫 sub_697660 讀取 smartstream！
+  ; 【沒有 Stage B 的 u8 hasUpdate 前綴！】多送一個 byte 會導致 SmartStream 長度解碼失敗。
+  ;   193: fxstock.ini     (sub_593FF6: u16 n，n=0 為合法空表並標記就緒)
+  ;   200: stringtable.ini (sub_594136: u16 n * {u32 id, str text})
+  ;   210: packagemap.ini  (sub_59426D / sub_5886A9: u16 n * {4 * u32})
+
+C→S 40 (sub_4A29A1): u8(0)
+  → 伺服器可回 S→C 50（地圖解鎖表：讀至 EOF，每筆 u32 + 15×u8）、S→C 20（Top10）、S→C 21（歡迎訊息）
+```
 
 ---

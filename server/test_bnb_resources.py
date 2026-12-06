@@ -67,5 +67,33 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(used, len(inner))
 
 
+    def test_channel_list_layout_and_client_quirk(self):
+        channels = [
+            {"name": "新手頻道 1", "world": 1, "capacity": 10, "population": 7, "f37900": 1},
+            {"name": "自由頻道 1", "world": 1, "capacity": 300, "population": 42, "f56336": 2},
+        ]
+        payload = br.encode_channel_list(channels)
+        raw = br.decode_channel_list(payload)
+        self.assertEqual(raw[0]["capacity"], 10)
+        self.assertEqual(raw[0]["population"], 7)
+        self.assertEqual(br.encode_channel_list(raw), payload)
+        # sub_5D3D3F: (pop & 0xFF)//5 == 1 and capacity == 10 -> pop%5, capacity 18
+        applied = br.decode_channel_list(payload, apply_client_quirk=True)
+        self.assertEqual(applied[0]["population"], 2)
+        self.assertEqual(applied[0]["capacity"], 18)
+        self.assertEqual(applied[1]["capacity"], 300)
+        self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, payload))
+        with self.assertRaises(br.ResourceFormatError):
+            br.encode_channel_list([{"name": "x" * 33}])
+
+    def test_packagemap_and_empty_tables(self):
+        items = [{"map_id": 0, "item1": 1001, "item2": 1002, "item3": 0}]
+        payload = br.encode_packagemap(items)
+        self.assertEqual(len(payload), 2 + 16)
+        self.assertEqual(br.decode_packagemap(payload), items)
+        self.assertEqual(br.decode_packagemap(br.empty_u16_table()), [])
+        self.assertEqual(br.empty_u16_table(), b"\x00\x00")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

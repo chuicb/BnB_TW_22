@@ -31,15 +31,27 @@
   ```
   （註：`CGameStage` switch 中另有 op 146 的 S→C case，讀取 3×`u8`；實務上以全域模板工廠優先攔截 op 183。）
 
-### 10.3 好友名單：S→C op 102 / 103 [符號追蹤 + 已驗證開關]
+### 10.3 槽位成員狀態（CSessionStage / CSlotStage）與好友名單：S→C op 102 / 103 [已驗證]
 
-- **op 102**（`CSessionStage` → `vtbl+328`）：`u8`、`u32`，之後依狀態旗標（`u8`）分兩種記錄格式讀取 `{ raw[3], u32, u8, [Feat(15)=T: str, u32] }`；台版 `Feat(15)=True`，每筆好友含額外字串（暱稱／備註）與 `u32`（伺服器／頻道狀態）。
-- **op 103**（`vtbl+336`）：`u8`, `u32`（單筆狀態更新／離線通知）。
+**同一組 opcode 在聊天系與會話系 Stage 中各自覆寫虛擬槽位**，切勿混用：
+- **`CSessionStage`（`0x4B7DF2`）op 102 → `vtbl+328`、op 103 → `vtbl+336`**：
+  - 在 **`CPrepareStage` / `CSlotStage`** 中，`vtbl+328 = CSlotStage::sub_4B89E4`：解析**單一筆** `CSetPlayerOnPreparePacket`（`0x4376E4` = `CSetPlayerPacket` `0x437337` + `CSlotAccessoryPacket` `0x437484`），內含槽位、`uid`、`raw[3] slotBits`、`CUser` 摘要（`sub_4A42E8`：`str nick` + 等級/經驗/Lucci 等 13 個純量）、台版 `Feat(15)=True` 的 `str + u32`，以及三段配件/道具計數陣列（完整欄位見 §9.2 op 102 `verified_layout`）。
+  - `CPrepareStage::vtbl+336 = sub_4D4154`：先由 `CSessionStage::sub_4B789B` 讀取 `i8 slot`（`<0` 表離開）、`u32 uid`、`u8 banFlag`（`LeaveObserver` / `BannedBySuperChief`），再讀 `u16`、`u8 slotFlags`（bit7 旗標）。
+- **`CChatStage` / `CLobbyStage`**：op 102 / 103 覆寫為好友名單／好友狀態更新（`Buddy_List` / `Buddy_Update`；`CLobbyStage::vtbl+328 = sub_4C224D`、`vtbl+336 = sub_4C11E8`）。
 
-### 10.4 資源表同步：C→S 278 ↔ S→C 278 / 189 [已驗證]
+### 10.4 資源表同步：Stage B（189/2/1/53）、頻道表（10/76）與大廳三表（193/200/210）[已驗證]
 
-- 本地快取（`CLocalCache`）比對 `fxstock.ini`、`stringtable.ini`、`packagemap.ini` 版本不符時，`sub_59449A` 發送 **C→S 278（空負載）**。
-- 伺服器端對應下發使用 `COSmartStream` 承載與本地 `ssi1` 內層相同的資料流（例如 `sub_594136` 讀取 `stringtable`：`u16 count`，每筆 `u32 id`（`sub_699610`）+ `LE-u32-len str`（`sub_6997B0`））。
+| 時機 | 版本比對位置 | 客戶端索取（C→S） | 伺服器下發（S→C） | 外層格式 |
+|---|---|---|---|---|
+| **Stage B** | C→S 0 的 4×u32（第 4 個為 clientBuild） | **0** | **189 / 2 / 1 / 53** | `u8 hasUpdate` [+ `smartstream`]（op 53 無客戶端版本槽，恆下發） |
+| **選頻道** | `channel2_%03d%s.ssd` 的 Adler32 | **9**（u32 hash） | **10**（主動推播）/ **76**（回應 op 9） | **10**：`u8 hasUpdate` [+ `smartstream`]；**76**：`u32 hashEcho` + `u8 hasUpdate` [+ `smartstream`] |
+| **進大廳** | S→C 16 內的 3 個 u32 版本 | **276**（fxstock） | **193**（`sub_4B95B0`） | **直接 `smartstream`，無 `hasUpdate`** |
+| **進大廳** | 同上 | **278**（stringtable，`sub_59449A`） | **200**（`sub_4B95F7`） | **直接 `smartstream`，無 `hasUpdate`** |
+| **進大廳** | 同上 | **281**（packagemap，`sub_5943FB`） | **210**（`sub_4B966A`） | **直接 `smartstream`，無 `hasUpdate`** |
+
+- **S→C 278 不是資源下發**：大廳中的 S→C 278（`CLobbyStage::sub_4C5863`）是拍賣物品到期通知（`UMItemExpired1` / `UMItemExpired2`：`str, u32, u32…`）。
+- **S→C 48 不是房間清單**：`CStage::sub_4B9CED → sub_529E8D` 是**商店伺服器導向**（`CannotConnectToShopServer`：`u8 ok`，為 1 續讀 `u8, u32, u32 ipLE, u16 port`）。
+- **S→C 83 是房間詳細資訊彈窗**（`CRoomDetailInfoDialog`），非房間清單。
 - **編碼差異提醒**：網路封包本體是 **Big-Endian + Mode 純量 XOR**；但 **`COSmartStream` 解壓後的內容（`CISmartStream`）是 Little-Endian 且不做純量 XOR**（`sub_6995F0` LE u16、`sub_699610` LE u32、`sub_6997B0` LE u32 長度字串）。實作資源下發時切勿混用兩種位元組序。
 
 ### 10.5 聊天、喇叭、房間與開局核心封包配對 [已驗證]
@@ -50,11 +62,12 @@
 |---|---|---|
 | **公開聊天 / 一般喇叭** | **16**：`str msg`（先經 `sub_5C8E49` filterstr 過濾；`sub_4AD598` 防洗頻：連續 ≥4 次警告 `DontAbuse`，≥6 次鎖 30 秒 `CantChat30Sec`） | **21**：`str from`；若 `from` 以 `"//"` 開頭再讀 `str msg`；`u8 colorFlag`（`sub_4B070C`，`colorFlag != 0` 用 `RGB(255,216,0)` 金黃色） |
 | **彩色喇叭（喇叭道具類型 15）** | **72**：`u8 kind(1..5)`, `u8 15`, `str msg`（`sub_4A3E36`；檢查道具庫存，不足彈 `CNoSpeakerDlg`） | 同走 **21** 聊天廣播 |
-| **密語（Whisper）** | **20**：`str targetNick`, `str msg`（`sub_4AD598`，本地回顯 `sender -> target : msg`） | **24**：`u8 code`, `str nick`（`sub_4AE106`；`NotInSameChannel`） |
-| **查詢玩家位置** | **71**：`u8`（`sub_4A63C9`） | **71**：`u8 state`（`sub_4ACB63`：`LoggedToLoginServer2` / `LoggedToBnBShopServer2` / `UsingChannelWaitRoom` / `UsingGameNow` / `Exchange` / `Practice`） |
+| **密語（Whisper）** | **20**：`str targetNick`, `str msg`（`sub_4AD598`，本地回顯 `sender -> target : msg`） | 目標在線以 **21** 轉送；不在同頻道回 **24**：`u8 code(0)`, `str nick`（`sub_4AE106`；`NotInSameChannel`） |
+| **查詢玩家位置** | **71**：`u8`（`sub_4A63C9`） | **71**：`u8 found`；若 `found!=0` 續讀 `str nick, u8 state(1..6), u32, str, u16, str`（`sub_4ACB63`：`LoggedToLoginServer2` / `LoggedToBnBShopServer2` / `UsingChannelWaitRoom` / `UsingGameNow` / `Exchange` / `Practice`） |
 | **邀請入房** | **21**：`u16 roomNo`, `u32 roomId`, `str targetNick`, `[u8 1]`（`CChattingStage::sub_4B4F83` / `CPrepareStage::sub_4DB16C`；`CantInviteSelf` / `RoomLeaderOnly`） | **25**：房間邀請／房已解散通知（`ReceiveInvite` / `RoomDestroyed` / `ReceiveInviteExchange`） |
-| **加入 / 快速進房** | **76**：`u16 roomNo`, `u32 roomId`, `[u8]`（`sub_4C4D93`）；**67**：`u16 roomNo`, `u32 roomId`（`CLobbyStage::sub_4C50C4` 斜線指令） | **80**：`u8 code`（`WrongPassword` / `CantJoinRoom` / `InvalidGrade` / `InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等） |
-| **建立房間 / 改房名** | **81**：`u8 玩家數` + 每玩家資料（`CNormalLobbyStrategy::sub_4CCCE2`）；**94**：`str title`（`InvalidRoomName`） | **79**：`u8 code`（`SameRoomExist` / `NoEmptySlot` / `CantCreateRoom`）；**93**：`str`, `str`（`RoomInfoChanged`） |
+| **加入 / 快速進房** | **76**：`u16 roomNo`, `u32 roomId`, `[u8]`（`sub_4C4D93`）；**67**：`u16 roomNo`, `u32 roomId`（`CLobbyStage::sub_4C50C4` 斜線指令） | **80**：`u8 code`（`0`=成功切 stage 12；非 0=`WrongPassword` / `CantJoinRoom` / `InvalidGrade` / `InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等）；成功後補 **93 + 102 + 104** |
+| **建立房間 / 改房名** | **81**：`u8 nPlayers × u8 charOr12 + u32 createFlags`（`CNormalLobbyStrategy::sub_4CCCE2`）；**94**：`str title`（`InvalidRoomName`） | **79**：`u8 code`（`0` 成功續讀 `u16 slot, u32 roomId, u8 mode, u8 f2002, u8 f2014` 切 stage 12；`1..8` 錯誤無額外負載）；**93**：`str title, str pwd, u8 mode, u8 f2002`（`sub_4D6BC2`；`RoomInfoChanged`） |
+| **準備室槽位／換隊／準備** | **88**：`u8 (slot<<4)\|color`（`sub_4D2A67`）；**89**：`u8 slot, u8 val`（`sub_4D2AFD`）；**90**：`u8 (slot<<4)\|ready`（`sub_4D2BB8`） | **105**：`u8, u8 chief, u8`（`sub_4D4434`）；**106**：`u8 slot, u8 val, u8 extra`（`sub_4D35DA`）；**107**：`u8 (slot<<4)\|ready`（`sub_4D2888`）；成員完整狀態 **102**、槽位旗標 **104**（`i8 slot, raw[3], u8 chief`） |
 | **投票踢人（強制退場）** | **91**：`u32 targetUid`, `u8 reason`（`sub_4B4A3E` / `sub_4DAE65`）；**92**：`u32 targetUid`, `u8 agree`（`sub_4B3310`） | **110**：`u32`, `str`（彈出投票窗 `sub_4D54B1`）；**111**：`u8 code`（`BanUser` / `CannotBan` / `BanReflect`） |
 | **準備室開局與遊戲載入** | **150**：空負載（房長開局／確認，`CPrepareStage::sub_4D2D9E` → `sub_4D18B3`）；**145**：`u8(1)`（回應 S→C 182） | **113**：空（`InvalidMapReturnToLobby`）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`）；**182**：空（要求載入確認，`CGameStage::sub_4F672F`） |
 | **天梯配對 / 外掛斷線** | — | **118**：空（`LadderWait`）；**119**：空（`LadderCancel`）；**191**：`u8 code`（`BannedByHack` / `BannedByHack2`） |
@@ -69,18 +82,19 @@
 
 ```text
 protocol/
-  opcodes.json        # 297 個有效 opcode 的雙向變體、欄位、條件、RTTI 類別歸屬與 csysstr 線索
+  opcodes.json        # 298 個有效 opcode 的雙向變體、verified_layout、RTTI 類別歸屬與 csysstr 線索
   csysstr.json        # 5,335 條繁中系統字串（由 csysstr.ssd 解出）
   stringtable.json    # 114 筆道具/資源字串（由 stringtable.ini 解出）
   filterstr.json      # 30 筆禁語過濾規則（由 filterstr.ssd 解出）
 server/
   bnb_codec.py        # 完整線路編解碼器（純 Python 標準庫）
-  bnb_resources.py    # CISmartStream LE 資源讀寫器與 Stage B 下發封包產生器
-  emu_server.py       # asyncio 參考伺服器骨架（握手 + 資源同步 + 登入 + 分流 + 心跳）
+  bnb_resources.py    # CISmartStream LE 資源讀寫器（含 channel2 / packagemap）與 Stage B 下發封包產生器
+  emu_server.py       # 雙埠 asyncio 參考伺服器（登入 :8510 + 頻道/大廳/準備室 :8520）
   bnb_inspect.py      # 封包檢視器（hex / log / pcap / pcapng、TCP 重組、自動模式、重同步）
   test_bnb_codec.py   # 16 項線路/密碼學單元測試（含獨立手算 golden frames）
-  test_bnb_resources.py # 5 項資源容器單元測試
-  test_bnb_inspect.py # 5 項檢視器端到端測試（分片、亂序重傳、中途重同步、截斷診斷）
+  test_bnb_resources.py # 7 項資源容器單元測試（含 channel2 客戶端特例與 packagemap）
+  test_bnb_inspect.py # 6 項檢視器端到端測試（分片、亂序重傳、中途重同步、登入後精確解碼）
+  test_emu_server.py  # 4 項雙客戶端全流程測試（導向錯誤碼、資源協商、建房/進房/離房/準備）
 tools/
   render_spec.py      # 由 opcodes.json 重新產生本文件第 8、9 章完整表格
   spec_intro.md       # 本文件第 1～7 章源稿
@@ -93,26 +107,33 @@ docs/
 ### 11.2 執行測試與啟動伺服器
 
 ```bash
-# 1. 全部單元測試（僅需 Python 3 標準庫）
+# 1. 全部單元測試（僅需 Python 3 標準庫；共 33 項）
+python3 -m unittest discover -s server -p 'test_*.py'
+# 或個別執行：
 python3 server/test_bnb_codec.py       # 16/16 OK
-python3 server/test_bnb_resources.py   # 5/5 OK
-python3 server/test_bnb_inspect.py     # 5/5 OK (~0.3s)
+python3 server/test_bnb_resources.py   # 7/7 OK
+python3 server/test_bnb_inspect.py     # 6/6 OK
+python3 server/test_emu_server.py      # 4/4 OK
 
-# 2. 參考伺服器端到端自我對拍（綁定 ephemeral port 0，跑完自動關閉）
+# 2. 參考伺服器端到端自我對拍（雙客戶端走完 登入→選頻道→導向重連→大廳→建房→進房→準備；綁定 port 0）
 python3 server/emu_server.py --self-test
 
-# 3. 啟動參考登入伺服器（預設 0.0.0.0:8510；--login-ip 指定 S->C 7 / multisvr 回報的對外 IP）
-python3 server/emu_server.py --host 0.0.0.0 --port 8510 --login-ip 127.0.0.1
+# 3. 啟動參考伺服器（同進程監聽登入 :8510 與頻道/大廳 :8520；--login-ip / --redirect-ip 指定對外 IP）
+python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --login-ip 127.0.0.1
 
 # 4. 重新渲染規格書
 python3 tools/render_spec.py
 
-# 5. 重新執行逆向管線（需 python3 -m venv .venv && pip install capstone pefile）
-BNB_RE_CACHE=/path/to/cache python tools/re/parse_vftables.py
-BNB_RE_CACHE=/path/to/cache python tools/re/build_callers_map.py
-BNB_RE_CACHE=/path/to/cache python tools/re/c2s_extractor2.py
-BNB_RE_CACHE=/path/to/cache python tools/re/s2c_extractor.py
-BNB_RE_CACHE=/path/to/cache python tools/re/consolidate.py
+# 5. 重新執行逆向管線（需 python3 -m venv /tmp/bnb_venv && pip install capstone pefile）
+PY=/tmp/bnb_venv/bin/python
+$PY tools/re/parse_vftables.py
+$PY tools/re/build_callers_map.py
+$PY tools/re/switch_resolver.py
+$PY tools/re/send_scanner.py
+$PY tools/re/c2s_extractor2.py
+$PY tools/re/s2c_extractor.py
+$PY tools/re/consolidate.py
+python3 tools/render_spec.py
 ```
 
 ### 11.3 最小發送／接收範例
@@ -172,7 +193,12 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
   │  └─ acct[0].secret: encstr(0x44332211) = 'pw'
 ```
 
-> **內建精確解碼器（`[verified]`）**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14、S→C 4（含 `Feat(9)` 尾段）。其餘 opcode 使用 `opcodes.json` 符號追蹤變體進行條件分支探索（未知條件自動比較 take/skip 兩分支，取消耗長度最合理者）。
+> **內建精確解碼器（`[verified]`）**：
+> - **握手／登入**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14（支援 4B 短心跳與 8B 完整心跳）、S→C 4（含 `Feat(9)` 尾段）、S→C 5/6（註冊結果）。
+> - **選頻道／導向**：C→S 5、C→S 9、S→C 7（含錯誤碼字串與 `inet_aton` 位元序 IP）、S→C 10 / 76（解開 `channel2` 頻道表）、S→C 12（`u16[]` 頻道狀態）。
+> - **大廳／準備室**：C→S 6（頻道轉移驗證）、S→C 16（`Lobby_EnterInfo`）、S→C 193 / 200 / 210（`fxstock` / `stringtable` / `packagemap`）、C→S 16 / 20 / 40 / 81、S→C 21 / 24 / 79 / 80 / 81 / 93 / 104 / 105 / 106 / 107。
+>
+> 其餘 opcode 使用 `opcodes.json` 符號追蹤變體進行條件分支探索（未知條件自動比較 take/skip 兩分支，取消耗長度最合理者）。
 
 ### 11.5 與真實客戶端對接前的檢查清單
 
@@ -183,6 +209,11 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
    - Stage A 必須用 **Connect Mode 0** 且**結尾一定要附 `u8 extFlag`（通常 `0`）**。
    - Stage B 必須依序發送 **189 → 2 → 1 → 53**，全部使用 **Normal Mode 3**；每包為 `u8 hasUpdate`（若 `hasUpdate=0` 表示本地版本已吻合，不帶 SmartStream）。若伺服器資源版本與客戶端相同則送 `0` 即可大幅加速進入登入。
    - 進入遊戲階段後，客戶端發送（C→S）固定為 **Normal Mode 2**，接收（S→C）固定為 **Normal Mode 3**。
+5. **頻道伺服器重連**：收到 S→C 7 成功後，客戶端關閉登入連線並連往 `(serverIp, serverPort)`；新連線**必須再送一次 Stage A（Connect Mode 0）**，之後客戶端直接送 **C→S 6**（**不送 Stage B op 0**）。伺服器驗證後回 **S→C 16**（台版 `Feat(23)=F`，不可插入額外 byte），並能隨時回應 **C→S 276 / 278 / 281 → S→C 193 / 200 / 210**（僅 `smartstream`，無 `hasUpdate`）。
+6. **確定性錯誤注入測試鉤子**：`emu_server.py` 保留供自動化驗證客戶端錯誤對話框路徑的觸發值：
+   - 登入帳號 `badpass` → S→C 4 `code=1`；`dup` → S→C 4 `code=2`。
+   - C→S 5 `world` = `99 / 98 / 97 / 96` → S→C 7 `code = 0 / 5 / 11 / 4`。
+   - C→S 81 `createFlags = 0xDEAD` → S→C 79 `code=3`（`CantCreateRoom`）。
 
 ---
 
@@ -192,13 +223,14 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 
 | 項目 | 數量 | 說明 |
 |---|---:|---|
-| C→S 發送點實例 | **392** | 掃描 `.text` 所有 `CSendPacket` ctor / reset 呼叫點 |
-| C→S 成功追蹤至發送（或有效寫入） | **371 / 392**（排除 7 個 `sub_57B5F4..57B72D` reset 本體後為 **96.4%**） | 其餘主要為間接 vtable 或跨深度 >2 的動態包裝 |
-| S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **229 個 S→C opcode** |
-| 有效 opcode 總數（0..338 稀疏） | **297** | 雙向皆用 109 個、僅 C→S 68 個、僅 S→C 120 個 |
+| C→S 發送點實例 | **394**（分佈於 284 個函式） | 掃描 `.text` 所有 `CSendPacket` ctor / reset 呼叫點；含 `[esp+disp]` 傳參與 `push imm; pop reg; push reg` 還原 |
+| C→S 成功追蹤至發送（或有效寫入） | **373 / 394**（排除 7 個 `sub_57B5F4..57B72D` reset 本體後為 **373 / 387 = 96.4%**） | 其餘主要為間接 vtable 或跨深度 >2 的動態包裝 |
+| S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **229 個 S→C opcode**；6 個對話框轉發器精確覆蓋 **19 個 op** |
+| 有效 opcode 總數（0..338 稀疏） | **298** | 雙向皆用 109 個、僅 C→S 69 個、僅 S→C 120 個 |
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
-| C→S 變體具單一明確 RTTI 類別歸屬 | **143 / 278**（2 層反向 BFS 傳播，多類別衝突者不傳播） | 例如 `CShopStageNew`、`CChatStage`、`CGOBomber`、`CMapAction*` |
-| 人工考證語意命名 | **C→S 40 個 / S→C 63 個** | 涵蓋握手、登入、分流、聊天、喇叭、房間、投票踢人、開局、遊戲同步 |
+| C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 274 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播 |
+| 人工考證語意命名 | **C→S 50 個 / S→C 76 個** | 涵蓋握手、登入、頻道清單、導向重連、資源同步、聊天、喇叭、房間、準備室、投票踢人、開局、遊戲同步 |
+| 人工審計線路版面（`verified_layout`） | **C→S 4 個 / S→C 24 個** | 補齊 `vtbl+NNN` 虛擬分派與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 
@@ -207,5 +239,5 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
    - C→S 以 `loop_begin … loop_end` 明確標出迴圈寫入段（如 op 31、op 75）。
    - S→C 若同一欄位 PC 被多個分支重複走訪會去重；帶有 `f#N` 條件的欄位表示「僅當前面第 N 個讀取欄位滿足條件時才存在」。
 3. **`at_*`（vft `+64..+92`）與 `w_*`（vft `+32..+60`）**：`w_*` 是順序追加（內部以目前游標 `pkt+24` 呼叫 `at_*(pos, …)` 再推進游標）。若追蹤結果出現 `at_*`，表示該處直接指定寫入偏移，需以 `args` 第一個參數（游標位置）為準。
-4. **動態 opcode（`op=?`）**：共 16 個 TCP 動態發送點與 1 個 UDP 動態發送點（opcode 來自參數或查表，例如表情／道具快捷列批次封裝），完整清單列於 `protocol/opcodes.json` 的 `dynamic_c2s` 陣列。建議後續以動態插樁（x64dbg / Frida hook `0x57B628`、`0x57B757`、`0x5AA68F`）錄製真實 `(opcode, mode, body)`，並直接以 `server/bnb_inspect.py` 解析補齊名稱。
+4. **動態 opcode（`op=?`）**：`c2s_extractor2.py` 加入 `State.esp_args`（獨立追蹤 `[esp+disp]`  outgoing args，並在 `add esp, N` 正向下移）後，TCP 動態 opcode 已**全部歸零**（補回 TCP op 3/4 註冊流程與 op 329 拍賣兌換 Lucci）；目前 `dynamic_c2s` 僅剩 **1 個**：`sub_4E9554(this, n0xB)`（UDP 批次輔助函式，opcode 由呼叫者 `0x4E984E / 0x4E98A6 / 0x4E98FE` 以 `n0xB++` 走訪 `this+8` 的 72-byte 結構傳入，其中已解析出 UDP op 1 實例 `0x4E96C7`）。若需補齊其餘動態表項，可用 x64dbg / Frida hook `0x57B628`、`0x57B757`、`0x5AA68F` 錄製真實 `(opcode, mode, body)`，並直接以 `server/bnb_inspect.py` 解析。
 5. **少量未命名欄位語意**：第 8、9 章中名稱為 `TCP_C2S_<N>` / `TCP_S2C_<N>` 者，其**欄位型別、順序與台版分支條件皆已從機器碼精確提取**，僅業務命名尚未逐一人工考據；可搭配每筆列出的 `呼叫者位址 / 類別` 與 `csysstr 線索` 在 `CA.exe.c` 中對照（函式位址即為 `//----- (00XXXXXX) -----` 標頭）。
