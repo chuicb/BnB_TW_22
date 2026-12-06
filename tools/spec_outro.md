@@ -60,17 +60,29 @@
 
 | 功能 | C→S（客戶端發送，Normal Mode 2） | S→C（伺服器下發，Normal Mode 3） |
 |---|---|---|
+| **地圖解鎖（stage 10 OnEnter）** | **40**：`u8 0`（`CSelectServerStage::sub_56DBA5 → sub_4A29A1`，重連進 stage 10 時即送） | **50**：至 EOF 每筆 `u32 mapId + 15×u8`（`sub_4A27CB`）；**20**：`u8 n × {u32 score, u16 uidOrRank}`；**21**：歡迎公告。**不可回 78/82/85/86（stage 10 丟棄）** |
+| **進大廳（stage 10 → 11）** | **6**：`u8 n × {str acct, u32 uid_v18, u32 v23} + u8 flag + u32 localSk1 + u32 localSk2`（`sub_5D893D`） | **16**：`u8×2, u32×7, str chName, u32 n × {u8 slot, u32 uid, str nick}`（`sub_4BB82A`，**不切 Stage**）→ 緊接 **13**：`u8 tabFlags`（`vtbl+192 → sub_56A9DA → sub_4B96B1 → stage 11`） |
+| **大廳房間目錄 / 在線名單（stage 11 OnEnter）** | `CLobbyStage::sub_4C99DC` 自動送 **64**：`u16 startRoomNo`（→ `sub_4A48F2`）＋ **80**：`u16 startUserIdx`（→ `sub_4A496F`）＋ `[301]` | **82**：`u16 roomNo, u32 roomId, str title, u8 hasPwd, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 cur, u32 group, u8 fTail`（`0x4C1E57→sub_4C1B1B`）；**78**：`u32 n × {u8 slot, u32 uid, str nick}`（`sub_5935DC`） |
+| **房間目錄增量 / 移除** | （伺服器主動推播給大廳旁觀者） | **85**：`u16 roomNo, u32 roomId, u8 mask` + 依 **`01`(started:u8)→`02`(mapId:u16,group:u32)→`04`(mode:u8)→`08`(f2002:u8)→`20`(hasPwd:u8)→`10`(title:str)→`40`(f39:u8)→`80`(title:str,hasPwd:u8,cur:u8,0:u8)** 順序（`0x4C3ED0→sub_4C32E4`）；**86**：`u16 roomNo, u32 roomId`（`0x4C2722→sub_4C20E9`，roomId 相符才清 inUse） |
 | **公開聊天 / 一般喇叭** | **16**：`str msg`（先經 `sub_5C8E49` filterstr 過濾；`sub_4AD598` 防洗頻：連續 ≥4 次警告 `DontAbuse`，≥6 次鎖 30 秒 `CantChat30Sec`） | **21**：`str from`；若 `from` 以 `"//"` 開頭再讀 `str msg`；`u8 colorFlag`（`sub_4B070C`，`colorFlag != 0` 用 `RGB(255,216,0)` 金黃色） |
 | **彩色喇叭（喇叭道具類型 15）** | **72**：`u8 kind(1..5)`, `u8 15`, `str msg`（`sub_4A3E36`；檢查道具庫存，不足彈 `CNoSpeakerDlg`） | 同走 **21** 聊天廣播 |
 | **密語（Whisper）** | **20**：`str targetNick`, `str msg`（`sub_4AD598`，本地回顯 `sender -> target : msg`） | 目標在線以 **21** 轉送；不在同頻道回 **24**：`u8 code(0)`, `str nick`（`sub_4AE106`；`NotInSameChannel`） |
 | **查詢玩家位置** | **71**：`u8`（`sub_4A63C9`） | **71**：`u8 found`；若 `found!=0` 續讀 `str nick, u8 state(1..6), u32, str, u16, str`（`sub_4ACB63`：`LoggedToLoginServer2` / `LoggedToBnBShopServer2` / `UsingChannelWaitRoom` / `UsingGameNow` / `Exchange` / `Practice`） |
 | **邀請入房** | **21**：`u16 roomNo`, `u32 roomId`, `str targetNick`, `[u8 1]`（`CChattingStage::sub_4B4F83` / `CPrepareStage::sub_4DB16C`；`CantInviteSelf` / `RoomLeaderOnly`） | **25**：房間邀請／房已解散通知（`ReceiveInvite` / `RoomDestroyed` / `ReceiveInviteExchange`） |
-| **加入 / 快速進房** | **76**：`u16 roomNo`, `u32 roomId`, `[u8]`（`sub_4C4D93`）；**67**：`u16 roomNo`, `u32 roomId`（`CLobbyStage::sub_4C50C4` 斜線指令） | **80**：`u8 code`（`0`=成功切 stage 12；非 0=`WrongPassword` / `CantJoinRoom` / `InvalidGrade` / `InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等）；成功後補 **93 + 102 + 104** |
-| **建立房間 / 改房名** | **81**：`u8 nPlayers × u8 charOr12 + u32 createFlags`（`CNormalLobbyStrategy::sub_4CCCE2`）；**94**：`str title`（`InvalidRoomName`） | **79**：`u8 code`（`0` 成功續讀 `u16 slot, u32 roomId, u8 mode, u8 f2002, u8 f2014` 切 stage 12；`1..8` 錯誤無額外負載）；**93**：`str title, str pwd, u8 mode, u8 f2002`（`sub_4D6BC2`；`RoomInfoChanged`） |
-| **準備室槽位／換隊／準備** | **88**：`u8 (slot<<4)\|color`（`sub_4D2A67`）；**89**：`u8 slot, u8 val`（`sub_4D2AFD`）；**90**：`u8 (slot<<4)\|ready`（`sub_4D2BB8`） | **105**：`u8, u8 chief, u8`（`sub_4D4434`）；**106**：`u8 slot, u8 val, u8 extra`（`sub_4D35DA`）；**107**：`u8 (slot<<4)\|ready`（`sub_4D2888`）；成員完整狀態 **102**、槽位旗標 **104**（`i8 slot, raw[3], u8 chief`） |
+| **加入 / 快速進房** | **76**（無密碼 `sub_4C4D93`）：`u16 roomNo, u32 roomId, [u8 if mode==128]`；**76**（密碼窗 `CSessionPasswdDlg` `sub_4C7D37`）：另接 `str pwd, u8 nAcc × u8 charOr12`；**67**：`u16 roomNo, u32 roomId`（斜線指令） | **80**：`u8 code`（**0**=切 stage 12；**1**=`WrongPassword`；**2**=`CantJoinRoom` 已滿/已開局；其他=`InvalidGrade`/`InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等）；成功後對新房員**延後一批**補 **93 + 102 + 104**，對既有房員立即補其 **102 + 104** 並對大廳推 **85(0x80)** |
+| **建立房間 / 改房名** | **75**（`CCreateDlg` 一般建房，`sub_4CD379`）：`str title, str pwd, u8 mode, u8 nLocal × u8 charOr12, u8 f2002, u32 mapGroup`；**81**（舊版/快速建房 `sub_4CCCE2`）：`u8 nPlayers × u8 charOr12 + u32 createFlags`；**94**：`str title`（`InvalidRoomName`） | **79**：`u8 code`（`0` 成功續讀 **`u16 roomNo`（房間表索引，非 chief_slot！）**, `u32 roomId, u8 mode, u8 f2002, u8 f2014` 切 stage 12；`1..8` 錯誤無額外負載）；**93**：`str title, str pwd, u8 mode, u8 f2002`（`sub_4D6BC2`；`RoomInfoChanged`）＋大廳 **85(0x10)** |
+| **準備室槽位／換隊／準備** | **88**：`u8 (slot<<4)\|color`（`sub_4D2A67`）；**89**：`u8 slot, u8 val`（`sub_4D2AFD`）；**90**：`u8 (slot<<4)\|ready`（`sub_4D2BB8`）；**95**：`u8 slot, u8 a3, u8 a4, u16 a5`（`sub_4D2716`） | **105**：`u8 (slot<<4)\|color, u8 chief, u8 (slot2<<4)\|color2`（`sub_4D4434`）；**106**：`u8 slot, u8 val, u8 extra`（`sub_4D35DA`）；**107**：`u8 (slot<<4)\|ready`（`sub_4D2888`）；成員完整狀態 **102**、槽位旗標 **104**（`i8 slot, raw[3], u8 chief`） |
 | **投票踢人（強制退場）** | **91**：`u32 targetUid`, `u8 reason`（`sub_4B4A3E` / `sub_4DAE65`）；**92**：`u32 targetUid`, `u8 agree`（`sub_4B3310`） | **110**：`u32`, `str`（彈出投票窗 `sub_4D54B1`）；**111**：`u8 code`（`BanUser` / `CannotBan` / `BanReflect`） |
-| **準備室開局與遊戲載入** | **93**（房長開始鈕 `0xDAC`：`[u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup, u8 teamFlag, …] + u32 mapGroupCookie`，`sub_4D5DB1 → sub_4DF2EC`）；**86**（非房長主按鈕：`u8 flag, u32 cookie`）；**87**（選圖：`u16 mapId, u32 group`）；**96**（練習：`u8 idx, u8 flag`）；**145**：`u8(1)`（載圖完成回應 S→C 182）；**150**：空負載（`sub_4D2D9E`） | 失敗回 **112**：`u8 code`（1=`CantDecideMap`, 2=`AllMustReady`, 3=`SmallPlayerNo`, 4=`SmallMapPlayer`, 5=`SmallTeamNo`, 6=`TeamDoesntMatch`, 7=`PremiumOnly`, 8=`IsNotLadderMap`, 9=段位/道具綜合）；成功依序下發 **109**（`u16 mapId, u32 group`）→ **113 `Game_LoadMap`**（非空！8 槽 `CUser` 摘要＋`mapId/mapName`＋`spawnCount×9B`＋`hasEsfn[+ss]`，須通過地圖名前綴與 `sub_4D2A35` 出生點門檻，詳 §7.4）→ **182**（空，切 stage 13 載圖）；每次 C→S 145 廣播 **136**（`u8 slot` 載入完成），收齊全員後下發 **135 `Game_RoundStart`**（seed, localSlot, 計時, MTUDP relayIpLE/port + 10×3 候選位址）；對局中斷線下發 **157**（`u8 slot`，`sub_4ECEF0`）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`） |
+| **準備室開局與遊戲載入** | **93**（房長開始鈕 `0xDAC`：`[u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup, u8 teamFlag, …] + u32 mapGroupCookie`，`sub_4D5DB1 → sub_4DF2EC`）；**86**（非房長主按鈕：`u8 flag, u32 cookie`）；**87**（選圖：`u16 mapId, u32 group`，`sub_4D1E59` → **109** + 大廳 **85(0x02)**）；**96**（練習：`u8 idx, u8 flag`）；**145**：`u8(1)`（載圖完成回應 S→C 182）；**150**：空負載（`sub_4D2D9E`） | 失敗回 **112**：`u8 code`（1=`CantDecideMap`, 2=`AllMustReady`, 3=`SmallPlayerNo`, 4=`SmallMapPlayer`, 5=`SmallTeamNo`, 6=`TeamDoesntMatch`, 7=`PremiumOnly`, 8=`IsNotLadderMap`, 9=段位/道具綜合）；成功**第 1 批**下發 **109**（`u16 mapId, u32 group`）→ **113 `Game_LoadMap`**（非空！8 槽 `CUser` 摘要＋`mapId/mapName`＋`spawnCount×9B`＋`hasEsfn[+ss]`，切 stage 13，詳 §7.4）＋大廳 **85(0x01)**；**第 2 批**（等 C→S 14 或 ~250ms 後）才發 **182**（空，僅 stage 13 處理）；每次 C→S 145 廣播 **136**（`u8 slot`），收齊全員後下發 **135 `Game_RoundStart`**（seed, localSlot, 計時, MTUDP relayIpLE/port + 10×3 候選位址）；對局中斷線下發 **157**（`u8 slot`，`sub_4ECEF0`）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`） |
+| **UDP 逾時 / 回退 TCP** | **147**：`u8 peerSlot, u32 elapsedMs, u8 mode`；**149**：`u8 peerSlot`（皆 `CUDPPeerMan::sub_57BEF6`） | 標記該 peer `udp_fallback`（S→C 190 `BadNetwork` 為無負載彈窗離局 `sub_4F054D`） |
+| **回合結算 / 離房回大廳** | **78**：空負載（`sub_5AA580`；準備室離房或結算確認，客戶端本地切 stage 11 並重送 64+80） | 回合結束**第 1 批**發 **153**：`u8 resultKind(==3→stage 19；!=3→stage 12), u8 f93, ≤3×{u8 empty[+raw[3]]}`（`sub_4F2D1A`）＋大廳 **85(0x81)**，**第 2 批**補 **93+102+104**；收到 **78** 時對本人回 **78** 在線名單，對其餘房員發 **103**（`i8 -1, u32 uid, u8 0, u16 0, u8 0x80\|oldSlot`）＋ **104**（房長移交首位成員）；房空對大廳發 **86** |
 | **天梯配對 / 外掛斷線** | — | **118**：空（`LadderWait`）；**119**：空（`LadderCancel`）；**191**：`u8 code`（`BannedByHack` / `BannedByHack2`） |
+
+> **同 TCP 批次禁忌（`[P0]`）**：以下切 Stage 封包**絕對不可**與後續新 Stage 封包在同一次 TCP 寫入中發出，否則客戶端會在舊 Stage 分派整批而丟棄後段（`emu_server.py` 以 `need_prepare_sync` 於下次 C→S 14／準備室操作時補發，182 另設 250ms 保底計時器）：
+> - `S→C 79(code=0)` / `S→C 80(code=0)` / `S→C 81(code=0)`（→ stage 12） **✕** 同批 `93 + 102 + 104`
+> - `S→C 113`（→ stage 13） **✕** 同批 `182`
+> - `S→C 153`（→ stage 12） **✕** 同批 `93 + 102 + 104`
+> - stage 10 的 `C→S 40` **✕** 回 `78 / 82 / 85 / 86`
 
 > **聊天斜線指令分派**：以 `/` 開頭的輸入先交給各 Stage 的 `vft+280`（`CChatStage::sub_4AEE8E` → `CChattingStage::sub_4B4F83` / `CLobbyStage::sub_4C50C4` / `CPrepareStage::sub_4DB16C`）。基底 `CChatStage` 指令（`/ignore`、`/autoready`、`/help` 等）多為純本地操作不發封包；房間相關指令（邀請、踢人、改房名、快速進房）才會觸發上表 C→S 封包。
 
@@ -93,8 +105,8 @@ server/
   bnb_inspect.py      # 封包檢視器（hex / log / pcap / pcapng、TCP 重組、自動模式、重同步、113/135/MTUDP 精確解碼）
   test_bnb_codec.py   # 16 項線路/密碼學單元測試（含獨立手算 golden frames）
   test_bnb_resources.py # 8 項資源容器單元測試（含 channel2 客戶端特例、packagemap、esfn 與 Fx.idx 地圖表）
-  test_bnb_inspect.py # 7 項檢視器端到端測試（分片、亂序重傳、中途重同步、113 地圖名門檻與 8B 中繼 UDP）
-  test_emu_server.py  # 6 項雙客戶端全流程測試（導向錯誤碼、資源協商、建房/進房/離房/準備、開局 112/113/135、MTUDP 轉發、solo/auto-start/no-udp）
+  test_bnb_inspect.py # 8 項檢視器端到端測試（分片、亂序重傳、中途重同步、113 地圖名門檻、8B 中繼與 raw 3B 打洞/1B keepalive、大廳目錄 13/78/79/82/85/86/153 與 C→S 6/64/75/76/80/87/95/147/149 逐位元組消耗）
+  test_emu_server.py  # 9 項雙客戶端全流程測試（導向錯誤碼、資源協商、stage 10 嚴禁 82 回歸守衛、CCreateDlg 75/密碼房 76、離房房長移交、112/113→延後 182→145→135、MTUDP 補集消除/權威綁定/1B keepalive 無 pong、153 結算回房、solo/auto-start/no-udp）
 tools/
   render_spec.py      # 由 opcodes.json 重新產生本文件第 8、9 章完整表格
   spec_intro.md       # 本文件第 1～7 章源稿
@@ -107,15 +119,16 @@ docs/
 ### 11.2 執行測試與啟動伺服器
 
 ```bash
-# 1. 全部單元測試（僅需 Python 3 標準庫；共 37 項）
+# 1. 全部單元測試（僅需 Python 3 標準庫；共 41 項）
 python3 -m unittest discover -s server -p 'test_*.py'
 # 或個別執行：
 python3 server/test_bnb_codec.py       # 16/16 OK
 python3 server/test_bnb_resources.py   # 8/8 OK
-python3 server/test_bnb_inspect.py     # 7/7 OK
-python3 server/test_emu_server.py      # 6/6 OK
+python3 server/test_bnb_inspect.py     # 8/8 OK
+python3 server/test_emu_server.py      # 9/9 OK
+# 註：負面測試會在 stderr 印出一行預期內的 `WARNING:bnb.emu:... op90 rejected slot=0 (self=1)`
 
-# 2. 參考伺服器端到端自我對拍（雙客戶端走完 登入→選頻道→導向重連→大廳→建房→進房→112 失敗→準備→93 開局→109/113/182→145→135→MTUDP 打洞/轉發/CRC8 丟棄/keepalive；TCP/UDP 均綁定 port 0）
+# 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/147/149→153 結算回房→78 離房→86 移除；TCP/UDP 均綁定 port 0）
 python3 server/emu_server.py --self-test
 
 # 3. 啟動參考伺服器（同進程監聽登入 :8510/tcp、頻道/大廳/開局 :8520/tcp、MTUDP 中繼 :8521/udp；--login-ip / --redirect-ip 指定對外 IP）
@@ -201,9 +214,10 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 ```
 
 > **內建精確解碼器（`[verified]`）**：
-> - **握手／登入**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14（支援 4B 短心跳與 8B 完整心跳）、S→C 4（含 `Feat(9)` 尾段）、S→C 5/6（註冊結果）。
-> - **選頻道／導向**：C→S 5、C→S 9、S→C 7（含錯誤碼字串與 `inet_aton` 位元序 IP）、S→C 10 / 76（解開 `channel2` 頻道表）、S→C 12（`u16[]` 頻道狀態）。
-> - **大廳／準備室**：C→S 6（頻道轉移驗證）、S→C 16（`Lobby_EnterInfo`）、S→C 193 / 200 / 210（`fxstock` / `stringtable` / `packagemap`）、C→S 16 / 20 / 40 / 81、S→C 21 / 24 / 79 / 80 / 81 / 93 / 104 / 105 / 106 / 107。
+> - **握手／登入**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14（支援 4B 短心跳與 8B 完整心跳）、S→C 4（含 `uid_v18` / `v23_nonZero` 標註與 `Feat(9)` 尾段）、S→C 5/6（註冊結果）。
+> - **選頻道／導向**：C→S 5、C→S 9、S→C 7（含錯誤碼字串與 `inet_aton` 位元序 IP）、S→C 10 / 76（解開 `channel2` 頻道表）、S→C 12（`u16[]` 頻道狀態，附 `sub_59DC29` 判定）。
+> - **大廳／準備室**：C→S 6（`uid_v18` / `v23` 票券欄位）、S→C 16（`Lobby_EnterInfo`）＋ **13**（`tabFlags` → stage 11）、C→S **40 / 64 / 75 / 76 / 78 / 80 / 81 / 87 / 95**、S→C 193 / 200 / 210（`fxstock` / `stringtable` / `packagemap`）、S→C 21 / 24 / **78 / 79 / 80 / 81 / 82 / 85（固定遮罩序 01,02,04,08,20,10,40,80）/ 86** / 93 / 104 / 105 / 106 / 107。
+> - **遊戲／MTUDP**：S→C **113**（`Fx.idx` 地圖名前綴與出生點 `sub_4D2A35` 門檻交叉檢查）、**135**、136、**153**、157；C→S **145 / 147 / 149**；UDP datagram 自動區分 **raw 3B `[0,flag,targetSlot]` 打洞**、**type-1 `[1,senderSlot,op,...]`**、**1B `[4]` keepalive** 與可選 8B 中繼前綴。
 >
 > 其餘 opcode 使用 `opcodes.json` 符號追蹤變體進行條件分支探索（未知條件自動比較 take/skip 兩分支，取消耗長度最合理者）。
 
@@ -216,15 +230,20 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
    - Stage A 必須用 **Connect Mode 0** 且**結尾一定要附 `u8 extFlag`（通常 `0`）**。
    - Stage B 必須依序發送 **189 → 2 → 1 → 53**，全部使用 **Normal Mode 3**；每包為 `u8 hasUpdate`（若 `hasUpdate=0` 表示本地版本已吻合，不帶 SmartStream）。若伺服器資源版本與客戶端相同則送 `0` 即可大幅加速進入登入。
    - 進入遊戲階段後，客戶端發送（C→S）固定為 **Normal Mode 2**，接收（S→C）固定為 **Normal Mode 3**。
-5. **頻道伺服器重連**：收到 S→C 7 成功後，客戶端關閉登入連線並連往 `(serverIp, serverPort)`；新連線**必須再送一次 Stage A（Connect Mode 0）**，之後客戶端直接送 **C→S 6**（**不送 Stage B op 0**）。伺服器驗證後回 **S→C 16**（台版 `Feat(23)=F`，不可插入額外 byte），並能隨時回應 **C→S 276 / 278 / 281 → S→C 193 / 200 / 210**（僅 `smartstream`，無 `hasUpdate`）。
+5. **頻道伺服器重連（stage 10 → 11）**：收到 S→C 7 成功後，客戶端關閉登入連線並連往 `(serverIp, serverPort)`；新連線**必須再送一次 Stage A（Connect Mode 0）**，之後客戶端停留在 **stage 10 `CSelectServerStage`**（**不送 Stage B op 0**）：
+   - OnEnter 會送 **C→S 40**：只回 `50 + 20 + 21`，**絕不可回 78/82/85/86**。
+   - 收到 **C→S 6**（以 `(acct[0], uid_v18[0])` 核銷票券）後，依序回 **S→C 16**（台版 `Feat(23)=F`，不可插入額外 byte；**不切 Stage**）＋ **S→C 13（`u8 0`）** 才切換至 **stage 11 `CLobbyStage`**。
+   - 進入 stage 11 後，OnEnter 自動送 **C→S 64(0) + 80(0) + [301]**；此時才回房間目錄 **82** 與在線名單 **78**，並能隨時回應 **C→S 276 / 278 / 281 → S→C 193 / 200 / 210**（僅 `smartstream`，無 `hasUpdate`）。
 6. **確定性錯誤注入測試鉤子**：`emu_server.py` 保留供自動化驗證客戶端錯誤對話框路徑的觸發值：
    - 登入帳號 `badpass` → S→C 4 `code=1`；`dup` → S→C 4 `code=2`。
    - C→S 5 `world` = `99 / 98 / 97 / 96` → S→C 7 `code = 0 / 5 / 11 / 4`。
    - C→S 81 `createFlags = 0xDEAD` → S→C 79 `code=3`（`CantCreateRoom`）。
+   - C→S 76 進入有密碼房而密碼不符 → S→C 80 `code=1`（`WrongPassword`）；房滿或已開局 → `code=2`（`CantJoinRoom`）。
 7. **準備室 → 開局三項必過門檻**（任一失敗都會彈 `InvalidMapReturnToLobby` 或卡載入）：
    - S→C 12 頻道模式低 byte 必須落在 **43..71**（`emu_server.py` 預設 **43**），不可填 0，否則 `sub_59DC29()` 為 False 導致 113 跳過 8 槽迴圈。
    - S→C 113 的 `str mapName` 必須是 `Fx.idx` 對應 `mapId` 地圖名的非空前綴（由 `bnb_resources.load_map_table()` 自動查表，如 298→`Village00`），且 `spawnCount=8` 必須讓 `j[489+3*k] != -1` 恰好對應佔用槽（空槽 `0xFF`、`val=0xFFFFFFFF`）。
    - S→C 113 的 `CUser` 摘要（`sub_4A42E8`）**不含** S→C 102 才有的尾端 `u32 f43F7`；S→C 135 的 `relayIp` 是 **LE u32（`htonl`）**，而 10×3 候選位址的 IP 是 **BE u32（網路序）**。
+8. **Stage 批次邊界（最常見的卡死根因）**：客戶端會在舊 Stage 把同一次 TCP 讀到的所有封包分派完畢才切換 Stage。因此 **`79/80(0)` 後的 `93+102+104`**、**`113` 後的 `182`**、**`153` 後的 `93+102+104`** 都必須拆到下一批（等 C→S 14 心跳或 event-loop turn；`182` 另加 ~250ms 保底）。MTUDP 打洞包是 **3B `[0,flag,targetSlot]`**（byte 1 非 senderSlot，須靠補集消除或等 type-1 綁定），keepalive 是 **1B `[4]` 且不回 pong**。
 
 ---
 
@@ -239,8 +258,8 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 | 有效 opcode 總數（0..338 稀疏） | **298** | C→S 179 / S→C 232；雙向皆用 **113** 個、僅 C→S **66** 個、僅 S→C **119** 個 |
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
 | C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 178 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播 |
-| 人工考證語意命名 | **C→S 58 項 / S→C 90 項** | 涵蓋握手、登入、頻道清單、導向重連、資源同步、聊天、喇叭、房間、準備室、投票踢人、開局載圖、回合開始、UDP 遊戲同步 |
-| 人工審計線路版面（`verified_layout`） | **TCP C→S 17 個 / TCP S→C 40 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派、間接 writer（如 C→S 93 `sub_4DF2EC`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
+| 人工考證語意命名 | **C→S 64 項 / S→C 95 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）、準備室、投票踢人、開局載圖、回合開始、回合結算（153）、離房（78/103）、UDP 遊戲同步與回退（147/149） |
+| 人工審計線路版面（`verified_layout`） | **TCP C→S 21 個 / TCP S→C 43 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 

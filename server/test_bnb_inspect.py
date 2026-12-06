@@ -241,7 +241,7 @@ class TestInspector(unittest.TestCase):
         srv = emu.BnBServer(redirect_ip="10.20.30.40", login_ip="10.20.30.40", udp_port=8521)
         s1 = emu.Session(writer=_Sink(), peer="10.0.0.1:1000", uid=1001, nick="hostp", slot=0)
         s2 = emu.Session(writer=_Sink(), peer="10.0.0.2:1001", uid=1002, nick="guestp", slot=1, team=1, ready=True)
-        room = emu.Room(room_id=7, title="t", chief_uid=1001, map_id=298, map_name="Village00",
+        room = emu.Room(room_id=7, room_no=7, title="t", chief_uid=1001, map_id=298, map_name="Village00",
                         members={0: s1, 1: s2}, started=True)
 
         captured = {}
@@ -276,7 +276,7 @@ class TestInspector(unittest.TestCase):
         # Bad map name must be flagged as InvalidMapReturnToLobby
         bad = bytearray(captured[113])
         # Rebuild via writer with mismatched name to test the check without offset math
-        room_bad = emu.Room(room_id=7, title="t", chief_uid=1001, map_id=298, map_name="Camp01",
+        room_bad = emu.Room(room_id=7, room_no=7, title="t", chief_uid=1001, map_id=298, map_name="Camp01",
                             members={0: s1}, started=True)
         emu.Session.send_packet = cap
         try:
@@ -287,7 +287,7 @@ class TestInspector(unittest.TestCase):
         b_bad = {f["name"]: f["value"] for f in d_bad["fields"]}
         self.assertIn("MISMATCH", b_bad["mapNameValid"])
 
-        # MTUDP native relay prefix + op 2 game packet, plus bare 2-byte NAT punch
+        # MTUDP optional relay prefix + op 2 game packet, plus REAL raw 3B punch & 1B keepalive
         op2 = bc.PacketWriter(2, 0).u8(0).u8(0x10).u8(7).u16(3).u16(4).body()
         dgram = bc.udp_encode_frame(struct.pack(">II", 1001, 1002) + b"\x01\x00" + op2)
         recs = bi.decode_udp_datagram(self.dec, dgram, direction="c2s")
@@ -296,8 +296,55 @@ class TestInspector(unittest.TestCase):
         self.assertEqual((recs[0]["peer_type"], recs[0]["opcode"]), ("Game", 2))
         self.assertEqual(recs[0]["decoded"]["consumed"], 7)
 
-        nat = bi.decode_udp_datagram(self.dec, bc.udp_encode_frame(b"\x00\x01"))
-        self.assertEqual((nat[0]["peer_type"], nat[0]["peer_slot"]), ("NAT", 1))
+        nat = bi.decode_udp_datagram(self.dec, bc.udp_encode_frame(b"\x00\x01\x02"))
+        self.assertEqual((nat[0]["peer_type"], nat[0]["punch_flag"], nat[0]["target_slot"]),
+                         ("HolePunch", 1, 2))
+        ka = bi.decode_udp_datagram(self.dec, bc.udp_encode_frame(b"\x04"))
+        self.assertEqual((ka[0]["peer_type"], len(ka)), ("KeepAlive", 1))
+
+    def test_lobby_directory_and_settle_decoders(self):
+        cases = [
+            ("s2c", 13, bc.PacketWriter(13, 1).u8(0).body()[2:], {"tabFlags": 0}),
+            ("s2c", 79, bc.PacketWriter(79, 1).u8(0).u16(3).u32(9).u8(0).u8(0).u8(0).body()[2:],
+             {"code": 0, "roomNo": 3, "roomId": 9}),
+            ("s2c", 82, bc.PacketWriter(82, 1).u16(0).u32(9).string("t").u8(1).u8(0).u8(0)
+             .u16(298).u8(0).u8(0).u8(2).u32(0).u8(0).body()[2:],
+             {"roomNo": 0, "roomId": 9, "hasPassword": 1, "curPlayers": 2}),
+            ("s2c", 85, bc.PacketWriter(85, 1).u16(0).u32(9).u8(0x13).u8(1).u16(18).u32(2)
+             .string("t2").body()[2:],
+             {"mask": 0x13, "m01.started": 1, "m02.mapGroup": 2, "m10.title": "t2"}),
+            ("s2c", 85, bc.PacketWriter(85, 1).u16(0).u32(9).u8(0x80).string("t").u8(0).u8(3)
+             .u8(0).body()[2:], {"m80.curPlayers": 3}),
+            ("s2c", 86, bc.PacketWriter(86, 1).u16(4).u32(9).body()[2:], {"roomNo": 4, "roomId": 9}),
+            ("s2c", 78, bc.PacketWriter(78, 1).u32(1).u8(0).u32(1001).string("bob").body()[2:],
+             {"userCount": 1, "user[0].uid": 1001, "user[0].nick": "bob"}),
+            ("s2c", 153, bc.PacketWriter(153, 1).u8(0).u8(0)
+             .u8(1).raw(b"\x04\x00\x00").u8(1).raw(b"\x10\x00\x00").u8(1).raw(b"\x00\x00\x00").body()[2:],
+             {"resultKind": 0, "slot[0].slotBits": "040000"}),
+            ("c2s", 6, bc.PacketWriter(6, 2).u8(1).string("acct").u32(1001).u32(1).u8(0)
+             .u32(0xAAAA).u32(0xBBBB).body()[2:], {"acct[0].uid_v18": 1001}),
+            ("c2s", 64, bc.PacketWriter(64, 2).u16(50).body()[2:], {"startRoomNo": 50}),
+            ("c2s", 80, bc.PacketWriter(80, 2).u16(0).body()[2:], {"startUserIdx": 0}),
+            ("c2s", 75, bc.PacketWriter(75, 2).string("my room").string("pw").u8(0).u8(1).u8(3)
+             .u8(0).u32(0).body()[2:], {"title": "my room", "password": "**", "local[0].charOr12": 3}),
+            ("c2s", 76, bc.PacketWriter(76, 2).u16(0).u32(9).string("pw").u8(1).u8(0).body()[2:],
+             {"roomId": 9, "password": "**"}),
+            ("c2s", 87, bc.PacketWriter(87, 2).u16(298).u32(0).body()[2:], {"mapGroup": 0}),
+            ("c2s", 95, bc.PacketWriter(95, 2).u8(1).u8(2).u8(3).u16(4).body()[2:], {"a5": 4}),
+            ("c2s", 147, bc.PacketWriter(147, 2).u8(2).u32(1500).u8(1).body()[2:],
+             {"peerSlot": 2, "elapsedMs": 1500}),
+            ("c2s", 149, bc.PacketWriter(149, 2).u8(2).body()[2:], {"peerSlot": 2}),
+        ]
+        for direction, op, body, expected in cases:
+            with self.subTest(direction=direction, op=op):
+                mode = 1 if direction == "s2c" else 2
+                d = self.dec.decode(op, body, mode, direction)
+                self.assertNotIn("error", d, d)
+                self.assertEqual(d["consumed"], d["total"], d)
+                got = {f["name"]: f["num"] if isinstance(f["value"], str) and f["type"] != "str"
+                       and f["num"] is not None else f["value"] for f in d["fields"]}
+                for k, v in expected.items():
+                    self.assertEqual(got[k], v, f"{direction} {op}: {k}")
 
 
 if __name__ == "__main__":

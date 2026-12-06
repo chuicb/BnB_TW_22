@@ -2,16 +2,16 @@
 
 > **分析標的**：`CA.exe`（5,591,040 bytes，PE ImageBase `0x400000`）與 Hex-Rays 反編譯檔 `CA.exe.c`（commit `7ce85f0`）
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
-> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與伺服器中繼前綴、兩階段握手、登入／頻道清單／導向重連／大廳資源同步／準備室槽位／開局載圖與回合開始（93/86/145 → 112/109/113/182/135），以及 **298 個有效 opcode**（C→S 179 個、S→C 232 個、雙向共用 113 個）的逐欄位追蹤結果。
+> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、結算回房（153/78/103），以及 **298 個有效 opcode**（C→S 179 個、S→C 232 個、雙向共用 113 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 58 / S→C 90** 個條目）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 64 / S→C 95** 個條目、人工審計線路版面 **TCP C→S 21 / TCP S→C 43 / UDP 10** 項）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
 > - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap` / `esfn`）、`Fx.idx` v15 鏈式 XOR 解碼與地圖表（319 張 `mapId` → 名稱）與 Stage B 封包產生器
-> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入、頻道清單、導向重連、三項大廳資源表、聊天／密語／位置查詢、建房／進房／換隊／準備、112 開局檢查、109+113+182 載圖、145→135 回合開始、UDP 打洞補發／遊戲轉發／keepalive pong；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
-> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步、S→C 113/135 精確解碼與 `Fx.idx` 地圖名交叉驗證、MTUDP 8B 中繼前綴雙路試解）
-> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_inspect.py`（**7/7**）、`test_emu_server.py`（**6/6**），共 **37/37** 全部通過
+> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、回合結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/135/153 與 C→S 6/64/75/76/78/80/87/95/147/149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與可選 8B 中繼前綴辨識）
+> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_inspect.py`（**8/8**）、`test_emu_server.py`（**9/9**），共 **41/41** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
 
@@ -46,6 +46,28 @@
 
 UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameStage::sub_4ECF93`（ops 0..4）、`CLoginStage::sub_565CC6`（op 2）有覆寫，其餘繼承 `CStage::sub_4B9743`（op 5）。
 
+#### Stage ID 單一命名空間與「TCP 批次邊界」[已驗證 · 實作關鍵]
+
+切換入口為 `sub_5AAA5C(mgr, stageId)`（寫入 `mgr+16` 待切換 ID）。主迴圈 `sub_5A9EA7 → sub_5AA3F4` 在兩次收包批次之間檢查待切換 ID，直接以 **`sub_5AEF3F(id)` 工廠**建立新 Stage、銷毀舊 Stage，並呼叫新 Stage 的 **`vft+160`（OnEnter）**；**沒有任何 ID 轉譯表**：
+
+| Stage ID | RTTI 類別 | 進入觸發 | OnEnter 自動發送 |
+|---:|---|---|---|
+| 0 / 1 | `CLoginStage` 系 | 啟動／登入 | — |
+| 3 | Credit | — | — |
+| **10** | `CSelectServerStage` | 選頻道；**導向重連後仍停留於 stage 10（`*(this+5163)==2`）** | `sub_56DBA5` → **C→S 40**（`u8 0`，地圖解鎖請求） |
+| **11** | `CLobbyStage` | **S→C 13**（`u8`）經 `vtbl+192` → `sub_56A9DA` → `sub_4B96B1` | `sub_4C99DC` → **C→S 64(0) + 80(0) + [296/301]** |
+| **12** | `CPrepareStage` | S→C 79(code=0) / 80(code=0) / 81(code=0) / 153(kind≠3) | — |
+| **13** | `CGameStage` | S→C 113（`sub_4D9F8A` 通過地圖名與出生點門檻後） | 載圖中；收到 **S→C 182** 後回 **C→S 145(1)** |
+| **14** | `CShopStageNew` | 商店（非大廳！） | — |
+| 16 | （`sub_4B96E5`） | S→C 17 | — |
+| 17 | `CChattingStage` | 聊天室 | — |
+| 19 | 結算畫面 | S→C 153（`resultKind==3`） | 確認時送 C→S 78 |
+
+> **三個最容易踩死的陷阱**：
+> 1. **整個 TCP 讀取批次都在「進入該批次時的 Stage」內分派完畢**。若伺服器把「觸發切 Stage 的封包」與「新 Stage 才能吃的封包」塞進同一次 `recv()` 可讀到的資料中（例如 `79 + 93 + 102 + 104`、`113 + 182`、`153 + 93`），後面的封包會被**舊 Stage 丟棄或以錯誤語意解析**。切 Stage 封包發出後，必須等客戶端下一次上行（如背景心跳 **C→S 14**）或一個 event-loop turn／短延遲後，再發送新 Stage 的狀態包（`emu_server.py` 以 `need_prepare_sync` 與延後 `182` 實作）。
+> 2. **`j[1998]`（`j + 7992`）不是 Stage ID**：`CStage::sub_4BB82A`（S→C 16）結尾的 `j[1998] = 14` 設定的是**大廳策略（Lobby Strategy）**（14 = 一般大廳 `CNormalLobbyStrategy`）。S→C 16 **不會切換 Stage**；必須緊接發送 **S→C 13（`u8 tabFlags`）** 才會切到 **stage 11 `CLobbyStage`**。
+> 3. **stage 10 不認識大廳房間目錄**：`CStage::sub_4BDBF5` 沒有 op 82 handler，stage 10 收到 78/82/85/86 會直接丟棄。因此回應 stage 10 的 **C→S 40** 時只能送 `50 + 20 + 21`；房間目錄 `82` 必須等 stage 11 的 **C→S 64** 才發送。
+
 ### 1.2 連線拓撲 [已驗證 + 推定]
 
 ```
@@ -56,7 +78,7 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 │  CLoginStage    │ ◄──────────────────────────────────────
 │  (0x569420)     │   Stage B: C→S 0 (4×u32 版本) → S→C 189,2,1,53
 └─────────────────┘   C→S 31 (帳號清單) / C→S 11 (GI Token 驗證)
-        │             S→C 4 (code=0 + 帳號/SessionKey + 台版 Feat(9) 尾段)
+        │             S→C 4 (code=0 + 帳號/UID(v18)/v23(≠0)/暱稱 + 台版 Feat(9) 尾段)
         ▼             S→C 10 (channel2 頻道表 SmartStream) + S→C 12 (u16 頻道狀態陣列)
 ┌─────────────────┐   C→S 9 (本地 channel2 Adler32) → S→C 76 (hashEcho + 頻道表) + S→C 12
 │ CSelectServer   │   C→S 5 (u8 world, u32 ch) 選擇頻道 → S→C 7 (code, [world, ch, ipLE, port])
@@ -65,15 +87,16 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
         │
         ▼ TCP 重連（Channel / Game Server）
 ┌─────────────────┐   Stage A 重做一次（S→C Connect m0 配發新 keyA），【不做 Stage B】
-│ CSelectServer   │   C→S 6 (帳號清單 + SessionKey1/2 轉移驗證) → S→C 16 (Lobby_EnterInfo)
-│   (等待態=2)    │   S→C 16 觸發切換 stage=14 → 自動送 C→S 40；版本不符送 C→S 276/278/281
-└─────────────────┘
+│ CSelectServer   │   OnEnter 即送 C→S 40 (u8 0) → S→C 50 (地圖解鎖) + 20 (排行) + 21 (公告)
+│  (stage 10,     │   C→S 6 (帳號 + v18 UID + v23 轉移驗證) → S→C 16 (Lobby_EnterInfo, 不切 Stage)
+│  *(this+5163)=2)│   接著 S→C 13 (u8 tabFlags) → vtbl+192 (sub_56A9DA) → 切換 stage=11
+└─────────────────┘   版本不符送 C→S 276/278/281 → S→C 193/200/210（僅 smartstream）
         │
         ▼
-┌─────────────────┐   CLobbyStage (14): C→S 40 → S→C 50/20/21；建房 81→79 / 進房 76→80
-│ CLobbyStage     │ ──► CPrepareStage (12): S→C 93 (房名) + 102 (成員) + 104 (槽位旗標)
-│ CSessionStage   │ ──► CGameStage (135..191 遊戲內封包 + UDP 0..4)
-│  CChatStage     │ ──► CShopStageNew / CExchangeStage / CUserMarketStage
+┌─────────────────┐   CLobbyStage (11): OnEnter 自動送 C→S 64(0)+80(0)+[301] → S→C 82×N + 78
+│ CLobbyStage     │   建房 CCreateDlg 75 (或 81) → S→C 79 (切 12)；進房 76/67 → S→C 80 (切 12)
+│ CSessionStage   │ ──► CPrepareStage (12): 下一批才送 S→C 93 (房名) + 102 (成員) + 104 (槽位旗標)
+│  CChatStage     │ ──► CGameStage (13): S→C 113 切 13；下一批才送 S→C 182 → C→S 145 → S→C 135
 └─────────────────┘   全程背景心跳：C→S 14 (u32 timeGetTime [, u32 counter])；S→C 9 → C→S 8
 ```
 
@@ -289,29 +312,27 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 - 單一 frame 線路總長 = `payloadLen + 2` bytes（`len` 最大值 `0xFF`，即 payload ≤ 254B）。
 - 若 payload 超過 254B，`sub_693100` 印出 `"Request to send too long udp packet"` 並回傳錯誤碼 2。
 
-### 5.3 CUDPPeerMan 前綴、伺服器中繼 8B 前綴與內層遊戲封包
+### 5.3 CUDPPeerMan 前綴、可選伺服器中繼 8B 前綴與內層遊戲封包
 
-進入 `CUDPPeerManBase`（`0x5EC943` 接收、`0x5ECA87` 廣播、`0x5ECB1E` 單播）的 payload 帶有 **2-byte 前綴**：
+進入 `CUDPPeerManBase`（`sub_5EC943` 接收、`sub_5ECA87` 廣播、`sub_5ECB1E` 單播）的 raw payload **沒有統一的 2-byte 前綴**，長度依首 byte `type` 而定：
 
-```text
-[type: u8] [slot: u8] [內層資料...]
-```
+| `type` | 線上格式（raw inner） | 發送端 / 接收端行為 |
+|---:|---|---|
+| `0` | **`00 flag targetSlot`**（**3 bytes**；`flag ∈ {0,1}`） | 發送端：`CUDPPeerClient::sub_5EC195`（flag=0）／`sub_5EC1FF`（flag=1），第 3 byte 為 `*(this+124)`＝**目標 peer 槽位**（閒置／未連通時每 >500ms 重送）。**注意 byte 1 是 flag，不是 senderSlot！**接收端 `sub_5EC943` 只讀 byte 1 嘗試對應 peer，故真正綁定槽位必須靠 type 1。 |
+| `1` | **`01 senderSlot` + `BE16(opcode)` + Mode 0 欄位** | 發送端：`sub_5ECB1E` 寫 `[1, *(peerMan+1900)=localSlot]`。接收端：`sub_5EC595` 驗證來源後剝除前 2 bytes，交給 `sub_5AA5BF` → Stage `vft+232`。**這是伺服器據以權威綁定 `(endpoint → senderSlot)` 的唯一可靠依據。** |
+| `4` | **`04`**（**1 byte** keepalive） | 接收端：`sub_5EC943`（`v6-1 == 3`）呼叫 `vtbl+36` → `CUDPPeerManBase::sub_5ECA51`，**僅執行 `*(this+476) = timeGetTime()` 就返回，完全不回送 pong！**（伺服器同樣只需刷新存活時間，**不可回 pong**，以免客戶端再次觸發無意義處理。） |
 
-| `type` | 用途 |
-|---:|---|
-| `0` | NAT 穿透打洞包（`00 slot`，共 2B；閒置 / 未連通時每 ~500ms 重送） |
-| `1` | **遊戲封包**：`01 senderSlot` + `BE16(opcode)` + Mode 0 欄位；剝除前 2 bytes 後交給 `sub_5AA5BF` → Stage `vft+232` |
-| `4` | Keepalive / Ping（`04 xx`）：`sub_5EC943` 收到 type 4 呼叫 `vtbl+36`（`sub_5ECA51`）立即回送 `04`（1B payload pong）以維持 NAT 映射 |
-
-**伺服器中繼模式（Relay）**：當客戶端尚未建立直連 P2P（或依 S→C 135 指定走中繼）時，`CUDPPeer::sub_5EC374` 在 2-byte 前綴**之外**再前置 8 bytes（兩個 u32 皆由 `sub_669030` 寫為 **Big-Endian**）：
+**可選伺服器中繼 8B 前綴（`CUDPPeer::sub_5EC374`）**：當 `*(peer+76) != 0` 時，客戶端會**額外**向 `(*(peer+64), *(peer+68), *(peer+72))` 多發一份前置 8 bytes 的副本（兩個 u32 由 `sub_669030` 寫為 **Big-Endian**）：
 
 ```text
-[sender_uid: u32 BE] [target_token: u32 BE] [type: u8] [slot: u8] [...]
+[sender_uid: u32 BE] [target_token: u32 BE] [raw inner...]
 ```
 
-- `sender_uid` 與 `sub_5D92B6` 內保存的本地 UID 同源（來自 **S→C op 4 / op 16** 的 `u32 uid`）；`target_token` 為對端 UID 或廣播 token（`0`）。
-- **解析陷阱**：小 UID（如 `1001 = 0x000003E9`）的首 byte 為 `0x00`，若只看 `inner[0] in (0,1,4)` 會把帶前綴的包誤判為 type 0 打洞包。正確做法是**先比對已知房間成員 UID**，或檢查 `len >= 10 && inner[8] in (0,1,4)` 且直連解碼不成立（`emu_server.py` 與 `bnb_inspect.py` 皆已處理）。
-- **候選位址白名單**：`sub_5EC595` 只接受來自 S→C 135 各 peer 3 組候選 `(ip, port)` 的 UDP 封包；因此 S→C 135 的每個佔用槽位都應填入 `(serverIp, udpPort)` 才能走伺服器中繼。
+- **關鍵事實**：`sub_5EC374` 中 `if (*(this+76) != 0)` **沒有 `else`**——無論是否發送 8B 前綴副本，後面都會把**不加前綴的 raw inner** 發往該 peer 的 **3 組候選位址**（S→C 135 填入的 `(relayIp, udpPort)`）。因此實務上發往伺服器 relay port 的流量以 **raw 3B 打洞 / raw type-1 / raw 1B keepalive** 為主，8B 前綴僅為可選路徑。
+- `sender_uid` 與 `sub_5D92B6` 同源（**S→C op 4 的 `v18` UID**）；`target_token` 為對端 UID 或廣播 token（`0`）。
+- **解析陷阱**：小 UID（如 `1001 = 0x000003E9`）首 byte 為 `0x00`，且 raw type-1 遊戲包也可能長度 ≥10。`emu_server.py` **優先以 raw inner 解析**（type 0 長度 3、type 4 長度 1、type 1 交給 UDP opcode 解碼）；`bnb_inspect.py` 只有在帶前綴解碼成立而直連解碼不成立（或首 byte 非 0/1/4）時才剝除 8B 前綴。
+- **候選位址白名單**：`sub_5EC595` 只接受來自 S→C 135 各 peer 3 組候選 `(ip, port)` 的 UDP 封包；因此 S→C 135 的每個佔用槽位都應填入 `(serverIp, udpPort)`。
+- **打洞路由（補集消除）**：type-0 打洞包不帶 senderSlot。若來源 endpoint 已由 type-1 綁定則直接轉發給 `targetSlot`；否則同房至多 8 人，`targetSlot` 若恰只有 1 個尚未收到打洞的其他槽位，即可唯一補集推得發送者（`emu_server.py` 的 `pending_punch` / `_resolve_pending`），且每次學到新打洞都會重跑解析並快取 `last_punch[uid][targetSlot]` 供後連線對端重放。
 
 內層遊戲封包為 **Normal Mode 0（純 Big-Endian、無外層 TCP 標頭、無滾動 XOR、無純量 XOR）**：`BE16(opcode)` 後直接接 plain 欄位。
 
@@ -425,11 +446,11 @@ repeat accountCount:
     u32 f12                             ; sub_5ED36F
     u32 f14                             ; sub_5ED389（IP/主機值）
     u32 f16                             ; sub_5ED3F2（Port/服務值）
-    u32 sessionKey1                     ; sub_5D92B6（後續 C→S 6 使用）
+    u32 uid_v18                         ; sub_5D92B6：真實玩家 UID（C→S 6 回傳；MTUDP sender_uid 同源）
     str accountId                       ; sub_5D92DB
     u8  f21                             ; sub_5D93E6
-    u32 sessionKey2                     ; sub_5D9300（若為 0 會清除 v60 旗標）
-    str nickOrToken                     ; sub_5D9332
+    u32 v23_nonZero                     ; sub_5D9300：【任一帳號為 0 會觸發 sub_5D941A 清空登入態！】建議填 idx+1
+    str nickname_v24                    ; sub_5D9332：玩家暱稱
     u32 f26                             ; sub_5ED327
     u8  f28                             ; sub_561F62
     u16 f30                             ; sub_5ED30E
@@ -493,14 +514,15 @@ u8  g668
   repeat accountCount: { str accountId; u32 key1 }
   ```
 - **`sub_5D8A3F(conn, a2)`**：同上，尾端再加 `u8 a2`。
-- **`sub_5D893D(conn, sessionKey1, sessionKey2)`（選服分流後使用）**：
+- **`sub_5D893D(conn, sk1, sk2)`（選服分流後在 stage 10 使用）**：
   ```text
   u8 accountCount
-  repeat accountCount: { str accountId; u32 key1; u32 key2 }
+  repeat accountCount: { str accountId; u32 uid_v18; u32 v23 }   ; 讀自 sub_5D92A8 / sub_5D92EC（S→C 4 的 v18/v23）
   u8 localFlag                          ; *(conn + 8)，送出後清零
-  u32 sessionKey1                       ; 來自登入階段保存值 (dword_92AAEC + 888)
-  u32 sessionKey2                       ; (dword_92AAEC + 892)
+  u32 clientLocalSk1                    ; 呼叫者傳入 (dword_92AAEC + 888) —— 客戶端本地值，非 S→C 4 欄位
+  u32 clientLocalSk2                    ; (dword_92AAEC + 892)
   ```
+  > 伺服器端不應假設尾端兩個 `u32` 與 S→C 4 的欄位相等；可靠關聯鍵為 **`(accountId[0], uid_v18[0])`**（`emu_server.py` 於登入成功時簽發 60 秒單次票券，C→S 6 核對後即 `pop`）。
 
 ### 6.7 心跳與自動挑戰回覆
 
@@ -605,21 +627,32 @@ S→C 7 (CSelectServerStage::sub_56C0C8):
 S→C Stage A (Connect Mode 0):                      ; sub_5AC031 → sub_5D8ED4 → sub_5D8E9F → sub_5D86DD
   ; 重新配發 newKeyA，RX 切回 Mode 3；【頻道連線不做 Stage B】
 
-C→S 6 (sub_5D893D，FD_CONNECT / Stage A 成功後立即送出):
+C→S 6 (sub_5D893D，stage 10 下 Stage A 成功後立即送出):
   u8 accountCount                                  ; sub_5D949D (1P=1, 2P=2)
-  accountCount * { str accountId, u32 key1, u32 key2 }
+  accountCount * { str accountId, u32 uid_v18, u32 v23 }
+                                                   ; ↑ 由 sub_5D92A8 / sub_5D92EC 讀回，即 S→C 4 的 v18(UID) 與 v23(≠0)
   u8 flag                                          ; *(socket+8)
-  u32 sessionKey1                                  ; dword_92AAEC+888（S→C 4 配發）
-  u32 sessionKey2                                  ; dword_92AAEC+892
+  u32 clientLocalSk1                               ; dword_92AAEC+888（客戶端本地狀態，非 S→C 4 下發！）
+  u32 clientLocalSk2                               ; dword_92AAEC+892
+  ; 伺服器應以 (accountId[0], uid_v18[0]) 核對登入時簽發的 60 秒單次導向票券。
   ; 註：CLobbyStage::sub_4C55BA（遊戲房二次導向）送的 op 6 變體為
-  ;     u8 n * { str accountId, u32 key1 }，無 key2 與尾端三欄。
+  ;     u8 n * { str accountId, u32 key1 }，無 v23 與尾端三欄。
 ```
 
 > **IP 位元組序陷阱**：`PacketWriter.u32` 在 Mode 2/3 先以 Big-Endian 寫出（再做 `^0x96CA5395` 純量 XOR）。若直接對 `inet_ntohl` 結果呼叫 `w.u32()`，線上 4 bytes 會被反轉（例如 `127.0.0.1` 變成 `1.0.0.127`）。正確做法：`w.u32(struct.unpack("<I", socket.inet_aton(ip))[0])`。
 
-#### (3) 進入大廳：S→C 16 →（C→S 276/278/281 → S→C 193/200/210）＋ C→S 40
+#### (3) 進入大廳：stage 10 `C→S 40` ＋ `C→S 6 → S→C 16 + S→C 13` → stage 11 `OnEnter 64+80`
 
 ```text
+; ── 時間點 A：stage 10 CSelectServerStage OnEnter（sub_56DBA5 → sub_4A29A1）──
+; 可能在 C→S 6 之前、同批或之後抵達（取決於重連時 OnEnter 與 FD_CONNECT 的先後）
+C→S 40: u8(0)
+  → 僅回 S→C 50（地圖解鎖表：讀至 EOF，每筆 u32 mapId + 15×u8）
+        + S→C 20（u8 n × {u32 score, u16 uidOrRank}）
+        + S→C 21（歡迎公告）
+  → 【嚴禁在此回 S→C 78/82/85/86！】stage 10 無這些 handler，會直接丟棄。
+
+; ── 時間點 B：stage 10 收到 C→S 6，核銷票券後同批依序下發 ──
 S→C 16 (CStage::sub_4BB82A，Lobby_EnterInfo):
   u8 w1, u8 w2                                     ; sub_5ED2DC / sub_5ED196
   u32 a, u32 b                                     ; sub_5ED2F2 / sub_5ED522（b 會被 0..max 夾取，填 0 恆安全）
@@ -630,7 +663,17 @@ S→C 16 (CStage::sub_4BB82A，Lobby_EnterInfo):
   ; 台版 Feat(23)=False：無 sub_5B988A 區塊
   u32 slotCount (<=12)                             ; sub_5935DC
   slotCount * { u8 slot, u32 uid, str nick }
-  ; 結尾切換至 stage 14（CLobbyStage）→ OnEnter 自動清空地圖表並送出 C→S 40 (u8=0)
+  ; 僅設定大廳策略 j[1998]=14，【不切換 Stage】
+
+S→C 13 (CStage::sub_4BDBF5 op 13 → vtbl+192):
+  u8 tabFlags                                      ; 台版 Feat(22)=True 讀 u8（0=一般大廳分頁）
+  ; CSelectServerStage::sub_56A9DA 檢查 *(this+5163)==2 → CStage::sub_4B96B1
+  ;   → sub_5A5A92(j, tabFlags)（0 會清空 j[2009..2011]）→ sub_5AAA5C(mgr, 11)
+
+; ── 時間點 C：批次結束，主迴圈切換至 stage 11 CLobbyStage，OnEnter(sub_4C99DC) 自動送出 ──
+C→S 64: u16 startRoomNo(0)   → 伺服器對每間可見房間回 S→C 82，並標記 lobby_ready=True
+C→S 80: u16 startUserIdx(0)  → 伺服器回 S→C 78（sub_5935DC 在線名單）
+C→S 301（依策略附加）        → 同樣可標記 lobby_ready=True
 
 S→C 193 / 200 / 210 (回應 C→S 276 / 278 / 281):
   ; sub_4B95B0 / sub_4B95F7 / sub_4B966A：直接呼叫 sub_697660 讀取 smartstream！
@@ -638,9 +681,6 @@ S→C 193 / 200 / 210 (回應 C→S 276 / 278 / 281):
   ;   193: fxstock.ini     (sub_593FF6: u16 n，n=0 為合法空表並標記就緒)
   ;   200: stringtable.ini (sub_594136: u16 n * {u32 id, str text})
   ;   210: packagemap.ini  (sub_59426D / sub_5886A9: u16 n * {4 * u32})
-
-C→S 40 (sub_4A29A1): u8(0)
-  → 伺服器可回 S→C 50（地圖解鎖表：讀至 EOF，每筆 u32 + 15×u8）、S→C 20（Top10）、S→C 21（歡迎訊息）
 ```
 
 ### 7.4 準備室 → 遊戲載入與開局（Prepare → Loading → RoundStart）[已驗證]
@@ -672,9 +712,11 @@ C→S 40 (sub_4A29A1): u8(0)
          u32 mapGroupCookie
            │
            ├─ 檢查失敗 ──► S→C 112 (u8 code != 0) → 彈出 csysstr 對話框（見下表），留在 stage 12
-           └─ 檢查通過 ──► 房內廣播 S→C 109 (u16 mapId, u32 mapGroup)
-                         房內廣播 S→C 113 (Game_LoadMap：8 槽 + 地圖 + 出生點 + esfn.ssd)
-                         房內廣播 S→C 182 (空負載；切 stage 13 CGameStage 並開始載圖)
+           └─ 檢查通過 ──► 對大廳旁觀者廣播 S→C 85 (mask=0x01, started=1)
+                         [第 1 批] 房內廣播 S→C 109 (u16 mapId, u32 mapGroup)
+                                   房內廣播 S→C 113 (Game_LoadMap：8 槽 + 地圖 + 出生點 + esfn.ssd；切 stage 13)
+                         ── 等待客戶端上行（C→S 14 心跳）或 ~250ms 後 ──
+                         [第 2 批] 房內廣播 S→C 182 (空負載；僅 CGameStage 處理！若與 113 同批會被 stage 12 丟棄而永遠收不到 145)
                                      │
          每位客戶端載圖完成 ──► C→S 145 (u8 ack=1)
                                      ├─► 房內廣播 S→C 136 (u8 slot；sub_4EA206 標記該槽載入完成)
@@ -685,6 +727,12 @@ C→S 40 (sub_4A29A1): u8(0)
 
 [對局中斷線] TCP 斷開 / 離房 ──► 房內其餘成員收 S→C 157 (u8 slot；sub_4ECEF0 設斷線態 17 並清 UDP peer 表)
          【切勿在 stage 13 發送準備室專用的 S→C 103/104（同號 op 在遊戲中語意不同）】
+[回合結束]   時間到 / 存活 <2 人（未開 --allow-solo）
+         [第 1 批] S→C 153 (u8 resultKind!=3 → 切回 stage 12) + 大廳 S→C 85 (mask=0x81)
+         [第 2 批] 等 C→S 14 後補發準備室同步 S→C 93 + 102×N + 104×N（不可與 153 同批）
+[準備室離房] C→S 78 (空負載，sub_5AA580；客戶端本地切 stage 11)
+         → 本人收 S→C 78 在線名單；其餘房員收 S→C 103(slot=-1) + 104×N（房長離開由首位成員接任）
+         → 若房間變空，對大廳廣播 S→C 86 (u16 roomNo, u32 roomId)
 ```
 
 #### (3) S→C 112 `Room_GameStartFail` 錯誤碼（`sub_4D9F26` → `sub_4D47D5`）

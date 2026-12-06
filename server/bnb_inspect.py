@@ -379,10 +379,12 @@ class PayloadDecoder:
                         add(p + ".f12", "u32", r.u32())
                         ip_v = r.u32(); add(p + ".ip", "u32", socket.inet_ntoa(struct.pack("<I", ip_v)), ip_v)
                         add(p + ".portOrSvc", "u32", r.u32())
-                        add(p + ".sessionKey1", "u32", f"0x{r.u32():08X}")
+                        uid_v18 = r.u32()
+                        add(p + ".uid_v18", "u32", uid_v18)
                         add(p + ".accountId", "str", r.string())
                         add(p + ".f21", "u8", r.u8())
-                        add(p + ".sessionKey2", "u32", f"0x{r.u32():08X}")
+                        v23 = r.u32()
+                        add(p + ".v23_nonZero", "u32", f"{v23} (0x{v23:08X}, MUST != 0)", v23)
                         add(p + ".nickOrToken", "str", r.string())
                         add(p + ".f26", "u32", r.u32())
                         add(p + ".f28", "u8", r.u8())
@@ -474,7 +476,23 @@ class PayloadDecoder:
                     add(f"slot[{i}].idx", "u8", r.u8())
                     add(f"slot[{i}].uid", "u32", r.u32())
                     add(f"slot[{i}].nick", "str", r.string())
-                return self._finish("Lobby_EnterInfo (sub_4BB82A)", out, r, payload)
+                return self._finish("Lobby_EnterInfo (sub_4BB82A; stays stage 10 until S->C 13)", out, r, payload)
+
+            if direction == "s2c" and op == 13:
+                # CStage::sub_4B96B1 via vtbl+192: TW Feat(22)=T reads u8 -> sub_5A5A92(j, v)
+                v = r.u8(); add("tabFlags", "u8", f"{v} (div10={v//10}, mod10={v%10})", v)
+                return self._finish("Lobby_StageSwitch11 (vtbl+192 -> sub_4B96B1/56A9DA)", out, r, payload)
+
+            if direction == "s2c" and op == 78:
+                # CLobbyStage user list (sub_5935DC): same tail as S->C 16
+                n = r.u32(); add("userCount", "u32", n)
+                if n > 12:
+                    return None
+                for i in range(n):
+                    add(f"user[{i}].slot", "u8", r.u8())
+                    add(f"user[{i}].uid", "u32", r.u32())
+                    add(f"user[{i}].nick", "str", r.string())
+                return self._finish("Lobby_UserList (sub_5935DC)", out, r, payload)
 
             if direction == "s2c" and op in (193, 200, 210):
                 raw = r.smartstream()
@@ -502,12 +520,59 @@ class PayloadDecoder:
             if direction == "s2c" and op == 79:
                 code = r.u8(); add("code", "u8", code)
                 if code == 0:
-                    add("slot", "u16", r.u16())
+                    add("roomNo", "u16", r.u16())  # NOT chief_slot! Indexes 180B room table.
                     add("roomId", "u32", r.u32())
                     add("mode", "u8", r.u8())
                     add("f2002", "u8", r.u8())
                     add("f2014", "u8", r.u8())
-                return self._finish("Room_CreateResult (sub_4C3F09/4CCE53)", out, r, payload)
+                return self._finish("Room_CreateResult (sub_4C3F09/4CCE53 -> stage 12)", out, r, payload)
+
+            if direction == "s2c" and op == 82:
+                add("roomNo", "u16", r.u16())
+                add("roomId", "u32", r.u32())
+                add("title", "str", r.string())
+                add("hasPassword", "u8", r.u8())
+                add("f20", "u8", r.u8())
+                add("started", "u8", r.u8())
+                mid = r.u16(); add("mapId", "u16", f"{mid} ({self._map_name(mid) or '?'})", mid)
+                add("mode", "u8", r.u8())
+                add("f2002", "u8", r.u8())
+                add("curPlayers", "u8", r.u8())
+                add("mapGroup", "u32", r.u32())
+                add("fTail", "u8", r.u8())
+                return self._finish("Lobby_RoomUpsert (sub_4C1E57 -> sub_4C1B1B)", out, r, payload)
+
+            if direction == "s2c" and op == 85:
+                add("roomNo", "u16", r.u16())
+                add("roomId", "u32", r.u32())
+                mask = r.u8(); add("mask", "u8", f"0x{mask:02X}", mask)
+                # Exact read order in sub_4C32E4: 01, 02, 04, 08, 20, 10, 40, 80
+                if mask & 0x01:
+                    add("m01.started", "u8", r.u8())
+                if mask & 0x02:
+                    mid = r.u16(); add("m02.mapId", "u16", f"{mid} ({self._map_name(mid) or '?'})", mid)
+                    add("m02.mapGroup", "u32", r.u32())
+                if mask & 0x04:
+                    add("m04.mode", "u8", r.u8())
+                if mask & 0x08:
+                    add("m08.f2002", "u8", r.u8())
+                if mask & 0x20:
+                    add("m20.hasPassword", "u8", r.u8())
+                if mask & 0x10:
+                    add("m10.title", "str", r.string())
+                if mask & 0x40:
+                    add("m40.f39", "u8", r.u8())
+                if mask & 0x80:
+                    add("m80.title", "str", r.string())
+                    add("m80.hasPassword", "u8", r.u8())
+                    add("m80.curPlayers", "u8", r.u8())
+                    add("m80.zero", "u8", r.u8())
+                return self._finish("Lobby_RoomMaskedUpdate (sub_4C3ED0 -> sub_4C32E4)", out, r, payload)
+
+            if direction == "s2c" and op == 86:
+                add("roomNo", "u16", r.u16())
+                add("roomId", "u32", r.u32())
+                return self._finish("Lobby_RoomRemove (sub_4C2722 -> sub_4C20E9: clears inUse iff roomId matches)", out, r, payload)
 
             if direction == "s2c" and op in (80, 81):
                 add("code", "u8", r.u8())
@@ -553,12 +618,12 @@ class PayloadDecoder:
                     return None
                 for i in range(n):
                     add(f"acct[{i}].id", "str", r.string())
-                    add(f"acct[{i}].key1", "u32", f"0x{r.u32():08X}")
-                    add(f"acct[{i}].key2", "u32", f"0x{r.u32():08X}")
+                    add(f"acct[{i}].uid_v18", "u32", r.u32())
+                    add(f"acct[{i}].v23", "u32", r.u32())
                 add("flag", "u8", r.u8())
-                add("sessionKey1", "u32", f"0x{r.u32():08X}")
-                add("sessionKey2", "u32", f"0x{r.u32():08X}")
-                return self._finish("Channel_TransferAuth (sub_5D893D)", out, r, payload)
+                add("clientLocalSk1", "u32", f"0x{r.u32():08X}")  # dword_92AAEC+888 (NOT from S->C 4)
+                add("clientLocalSk2", "u32", f"0x{r.u32():08X}")  # dword_92AAEC+892
+                return self._finish("Channel_TransferAuth (sub_5D893D; ticket=(acct0, uid0))", out, r, payload)
 
             if direction == "c2s" and op == 9:
                 v = r.u32(); add("localChannelAdler32", "u32", f"0x{v:08X}", v)
@@ -575,7 +640,39 @@ class PayloadDecoder:
 
             if direction == "c2s" and op == 40:
                 add("zero", "u8", r.u8())
-                return self._finish("Lobby_EnterRequest (sub_4A29A1)", out, r, payload)
+                return self._finish("MapUnlock_Request (CSelectServerStage::sub_56DBA5 -> sub_4A29A1)", out, r, payload)
+
+            if direction == "c2s" and op == 64:
+                add("startRoomNo", "u16", r.u16())
+                return self._finish("Lobby_RoomPageReq (CLobbyStage::sub_4C99DC / sub_4A48F2)", out, r, payload)
+
+            if direction == "c2s" and op == 80:
+                add("startUserIdx", "u16", r.u16())
+                return self._finish("Lobby_UserPageReq (CLobbyStage::sub_4C99DC -> sub_4A496F)", out, r, payload)
+
+            if direction == "c2s" and op == 75:
+                add("title", "str", r.string())
+                pwd = r.string(); add("password", "str", "*" * len(pwd) if pwd else "")
+                add("mode", "u8", r.u8())
+                n = r.u8(); add("nLocal", "u8", n)
+                if n > 2:
+                    return None
+                for i in range(n):
+                    add(f"local[{i}].charOr12", "u8", r.u8())
+                add("f2002", "u8", r.u8())
+                add("mapGroup", "u32", r.u32())
+                return self._finish("Room_CreateDialog (CCreateDlg -> sub_4CD379)", out, r, payload)
+
+            if direction == "c2s" and op == 76:
+                add("roomNo", "u16", r.u16())
+                add("roomId", "u32", r.u32())
+                pwd = r.string(); add("password", "str", "*" * len(pwd) if pwd else "")
+                n = r.u8(); add("nAcc", "u8", n)
+                if n > 2 or r.remaining < n:
+                    return None
+                for i in range(n):
+                    add(f"acc[{i}].charOr12", "u8", r.u8())
+                return self._finish("Lobby_JoinRoom (sub_4C4D93; CSessionPasswdDlg)", out, r, payload)
 
             if direction == "c2s" and op == 81:
                 n = r.u8(); add("nPlayers", "u8", n)
@@ -620,9 +717,43 @@ class PayloadDecoder:
                     v = r.u32(); add("mapGroupCookie", "u32", f"0x{v:08X}", v)
                 return self._finish("Room_GameStart (sub_4D5DB1/4DF2EC)", out, r, payload)
 
+            if direction == "c2s" and op == 87:
+                mid = r.u16(); add("mapId", "u16", f"{mid} ({self._map_name(mid) or '?'})", mid)
+                add("mapGroup", "u32", r.u32())
+                return self._finish("Room_SelectMap (sub_4D1E59 chief-only -> S->C 109)", out, r, payload)
+
+            if direction == "c2s" and op == 95:
+                add("slot", "u8", r.u8())
+                add("a3", "u8", r.u8())
+                add("a4", "u8", r.u8())
+                add("a5", "u16", r.u16())
+                return self._finish("Prepare_SlotGridAction (sub_4D2716)", out, r, payload)
+
             if direction == "c2s" and op == 145:
                 add("ack", "u8", r.u8())
                 return self._finish("Game_LoadReadyAck (sub_4EA141 reply)", out, r, payload)
+
+            if direction == "c2s" and op == 149:
+                add("peerSlot", "u8", r.u8())
+                return self._finish("Game_UdpFallbackNotify (sub_57BEF6: u8 peerSlot)", out, r, payload)
+
+            if direction == "c2s" and op == 147:
+                add("peerSlot", "u8", r.u8())
+                add("elapsedMs", "u32", r.u32())
+                add("mode", "u8", r.u8())
+                return self._finish("Game_UdpTimeoutReport (sub_57BEF6: u8 peerSlot, u32 ms, u8 mode)", out, r, payload)
+
+            if direction == "s2c" and op == 153:
+                kind = r.u8()
+                add("resultKind", "u8", f"{kind} (-> stage {19 if kind == 3 else 12})", kind)
+                add("v93", "u8", r.u8())
+                for i in range(3):
+                    emp = r.u8(); add(f"slot[{i}].empty", "u8", emp)
+                    if emp == 0:
+                        return None  # full CUser branch only needed on custom/settlement variants
+                    bits = r.raw(3)
+                    add(f"slot[{i}].slotBits", "raw[3]", bits.hex())
+                return self._finish("Game_RoundSettle (sub_4F2D1A -> stage 12)", out, r, payload)
 
             if direction == "s2c" and op == 109:
                 mid = r.u16()
@@ -866,7 +997,7 @@ class SessionInspector:
             return None
         # 1. Preferred (mode, framing): if header declares a plausible frame that has not fully
         #    arrived yet, WAIT for more bytes instead of misparsing a prefix as another mode.
-        pref_total = bc.peek_frame_length(bytes(st.buf[:16]), st.mode, st.is_connect)
+        pref_total = bc.peek_frame_length(bytes(st.buf), st.mode, st.is_connect)
         if pref_total is not None and pref_total <= 0x1FFFE and pref_total > len(st.buf):
             if not st.auto_mode or st.frame_count > 0 or st.direction == "s2c":
                 return None
@@ -884,7 +1015,7 @@ class SessionInspector:
 
         for conn in conns:
             for m in modes:
-                total = bc.peek_frame_length(bytes(st.buf[:16]), m, conn)
+                total = bc.peek_frame_length(bytes(st.buf), m, conn)
                 if total is None or total > len(st.buf) or total > 0x1FFFE:
                     continue
                 frame = bytes(st.buf[:total])
@@ -958,20 +1089,24 @@ def decode_udp_datagram(decoder: PayloadDecoder, data: bytes, ts: Optional[float
     for fr in frames:
         rec: Dict[str, Any] = {"ts": ts, "label": label, "transport": "UDP", "direction": direction,
                                "wire_len": len(fr) + 2}
-        # Native server-relay prefix (CUDPPeer::sub_5EC374): [u32 BE sender_uid][u32 BE target_token]
+        # Optional server-relay prefix (CUDPPeer::sub_5EC374 dead branch when peer+76==0; real TW
+        # clients ALWAYS send RAW inner frames): [u32 BE sender_uid][u32 BE target_token]
+        # Raw inner layouts:
+        #   type 0: [0, 0|1, targetSlot]  (3B hole punch — byte1 is a FLAG, not senderSlot!)
+        #   type 1: [1, senderSlot, u16 BE op, payload...]
+        #   type 4: [4]                   (1B keepalive, sub_5EC943 -> sub_5ECA51; NO pong)
         suid = tuid = None
-        decoded: Optional[Dict[str, Any]] = None
         if len(fr) >= 10 and fr[8] in (0, 1, 4):
             inner = fr[8:]
             if fr[0] in (0, 4):
-                # A direct NAT punch is only 2 bytes; 10+ bytes with type at offset 8 is a relay prefix.
                 suid, tuid = struct.unpack_from(">II", fr, 0)
                 fr = inner
             elif fr[0] == 1:
-                # Ambiguous with direct Game packet: prefer prefixed form if its inner packet is
-                # punch/keepalive or decodes byte-exact while direct does not.
+                # Real TW traffic is raw: prefer direct when it decodes byte-exact.
                 exact_pref = False
-                if inner[0] in (0, 4):
+                if inner[0] == 0 and len(inner) == 3:
+                    exact_pref = True
+                elif inner[0] == 4 and len(inner) == 1:
                     exact_pref = True
                 elif inner[0] == 1 and len(inner) >= 4:
                     pop = struct.unpack_from(">H", inner, 2)[0]
@@ -982,7 +1117,7 @@ def decode_udp_datagram(decoder: PayloadDecoder, data: bytes, ts: Optional[float
                     dop = struct.unpack_from(">H", fr, 2)[0]
                     dd = decoder.decode(dop, fr[4:], 0, direction, False)
                     exact_direct = dd["consumed"] == dd["total"] and "error" not in dd
-                if exact_pref or not exact_direct:
+                if exact_pref and not exact_direct:
                     suid, tuid = struct.unpack_from(">II", fr, 0)
                     fr = inner
             else:
@@ -991,18 +1126,22 @@ def decode_udp_datagram(decoder: PayloadDecoder, data: bytes, ts: Optional[float
         if suid is not None:
             rec["relay_sender_uid"] = suid
             rec["relay_target_token"] = tuid
-        if len(fr) >= 2 and fr[0] in (0, 1, 4):
-            ptype, slot = fr[0], fr[1]
-            rec["peer_type"] = {0: "NAT", 1: "Game", 4: "PeerDC"}.get(ptype, str(ptype))
-            rec["peer_slot"] = slot
-            if ptype == 1 and len(fr) >= 4:
-                op = struct.unpack_from(">H", fr, 2)[0]
-                rec["opcode"] = op
-                rec["opcode_hex"] = f"0x{op:02X}"
-                rec["decoded"] = decoder.decode(op, fr[4:], 0, direction, False)
-            else:
-                rec["payload_hex"] = fr[2:].hex()
+        ptype = fr[0] if fr else None
+        if ptype == 0 and len(fr) >= 3:
+            rec["peer_type"] = "HolePunch"
+            rec["punch_flag"] = fr[1] & 1
+            rec["target_slot"] = fr[2]
+        elif ptype == 1 and len(fr) >= 4:
+            rec["peer_type"] = "Game"
+            rec["sender_slot"] = rec["peer_slot"] = fr[1]
+            op = struct.unpack_from(">H", fr, 2)[0]
+            rec["opcode"] = op
+            rec["opcode_hex"] = f"0x{op:02X}"
+            rec["decoded"] = decoder.decode(op, fr[4:], 0, direction, False)
+        elif ptype == 4 and len(fr) == 1:
+            rec["peer_type"] = "KeepAlive"
         else:
+            rec["peer_type"] = f"Unknown({ptype})"
             rec["payload_hex"] = fr.hex()
         out.append(rec)
     return out

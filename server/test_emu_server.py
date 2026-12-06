@@ -111,7 +111,8 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "alice", expect_ip=HOST)
             _, a2 = await emu.client_login_and_redirect(HOST, srv.login_port, "bob", expect_ip=HOST)
             self.assertEqual(a1["game_port"], srv.redirect_port)
-            self.assertNotEqual((a1["k1"], a1["k2"]), (a2["k1"], a2["k2"]))
+            self.assertNotEqual(a1["uid"], a2["uid"])
+            self.assertNotEqual(a1["local_sk"], a2["local_sk"])
             fx, st, pm = (br.resource_version(srv.lobby_resources[k][1]) for k in (276, 278, 281))
 
             g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
@@ -143,11 +144,13 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r79.u8(), 0)
             r79.u16()
             room_id = r79.u32()
+            g1.send(bc.PacketWriter(14, 2).u32(1).u32(1))
             await g1.expect(93); await g1.expect(102); await g1.expect(104)
 
-            g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+            g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).string("").u8(0))
             _, r80 = await g2.expect(80)
             self.assertEqual(r80.u8(), 0)
+            g2.send(bc.PacketWriter(14, 2).u32(2).u32(1))
             await g2.expect(93); await g2.expect(102); await g2.expect(102)
             await g2.expect(104); await g2.expect(104)
             await g1.expect(102); await g1.expect(104)
@@ -171,7 +174,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             for g in (g1, g2):
                 _, r105 = await g.expect(105)
                 self.assertEqual(r105.u8(), 0x13)
-                self.assertEqual(r105.u8(), 0)     # chief slot = 0
+                self.assertEqual(r105.u8(), 0)     # sub_4B7272 flag (NOT chief_slot)
                 self.assertEqual(r105.u8(), 0xF0)  # no second slot
                 self.assertEqual(r105.remaining, 0)
 
@@ -209,10 +212,12 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r79.u8(), 0)
         r79.u16()
         room_id = r79.u32()
+        g1.send(bc.PacketWriter(14, 2).u32(1).u32(1))
         await g1.expect(93); await g1.expect(102); await g1.expect(104)
-        g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+        g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).string("").u8(0))
         _, r80 = await g2.expect(80)
         self.assertEqual(r80.u8(), 0)
+        g2.send(bc.PacketWriter(14, 2).u32(2).u32(1))
         await g2.expect(93)
         for _ in range(2):
             await g2.expect(102)
@@ -259,13 +264,18 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([sp[2] for sp in lm["spawns"]],
                                      [0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
                     self.assertEqual(lm["esfn"], br.load_local_payload("esfn.ssd"))
+                # Post-switch C->S 14 timer ticks release S->C 182 in a fresh stage-13 batch.
+                for g in (g1, g2):
+                    g.send(bc.PacketWriter(14, 2).u32(10).u32(1))
+                for g in (g1, g2):
                     _, r182 = await g.expect(182)
                     self.assertEqual(r182.remaining, 0)
+                    self.assertEqual(g.stage, 13)
 
                 # Late joiner cannot enter an in-progress room (S->C 80 code 2)
                 _, a3 = await emu.client_login_and_redirect(HOST, srv.login_port, "latep", expect_ip=HOST)
                 g3 = await emu.client_enter_lobby(HOST, srv.redirect_port, a3)
-                g3.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+                g3.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).string("").u8(0))
                 _, r80late = await g3.expect(80)
                 self.assertEqual((r80late.u8(), r80late.remaining), (2, 0))
                 await g3.close()
@@ -301,22 +311,25 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 try:
                     await u1.bind(HOST); await u2.bind(HOST)
                     relay = (HOST, srv.udp_port)
-                    # Direct (no 8B prefix) hole punches are also accepted via candidate addrs.
-                    u1.send_inner(b"\x00\x00", relay)
-                    u2.send_inner(b"\x00\x01", relay)
-                    self.assertEqual((await u1.recv_inner())[0], b"\x00\x01")
-                    self.assertEqual((await u2.recv_inner())[0], b"\x00\x00")
+                    # Real client raw 3B hole punches [0, flag, targetSlot]: byte1=1 even from
+                    # slot 0 proves byte1 is a flag, NEVER senderSlot.
+                    u1.send_inner(b"\x00\x01\x01", relay)
+                    u2.send_inner(b"\x00\x01\x00", relay)
+                    self.assertEqual((await u1.recv_inner())[0], b"\x00\x01\x00")
+                    self.assertEqual((await u2.recv_inner())[0], b"\x00\x01\x01")
+                    self.assertIsNotNone(room.members[0].udp_addr)
+                    self.assertIsNotNone(room.members[1].udp_addr)
 
-                    # Native relay prefix + UDP op 1 (13B) forwarded verbatim, unicast to uid2.
+                    # Raw type-1 UDP op 1 (13B) forwarded verbatim (broadcast to room peers).
                     op1 = bc.PacketWriter(1, 0).u8(0).u8(1).u8(0).u8(10).u16(12).u16(34) \
                         .u8(0).u8(0).u8(0).body()
                     self.assertEqual(len(op1), 13)
-                    u1.send_inner(struct.pack(">II", uid1, uid2) + b"\x01\x00" + op1, relay)
+                    u1.send_inner(b"\x01\x00" + op1, relay)
                     fwd, _ = await u2.recv_inner()
                     self.assertEqual(fwd, b"\x01\x00" + op1)
                     self.assertTrue(u1.queue.empty())
 
-                    # Reverse direction: slot 1 -> slot 0, UDP op 0 (8B total).
+                    # Reverse direction via optional 8B prefix unicast: slot 1 -> slot 0, op 0 (8B).
                     op0 = bc.PacketWriter(0, 0).u8(0x11).raw(b"\x34\x12\x00\x00").u8(5).body()
                     self.assertEqual(len(op0), 8)
                     u2.send_inner(struct.pack(">II", uid2, 0) + b"\x01\x01" + op0, relay)
@@ -325,25 +338,38 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
 
                     # Unknown unicast target token must be DROPPED, never fall back to broadcast.
                     u1.send_inner(struct.pack(">II", uid1, 0xDEADBEEF) + b"\x01\x00" + op0, relay)
-                    u1.send_inner(b"\x04\x00", relay)
-                    self.assertEqual((await u1.recv_inner())[0], b"\x04")
+                    await asyncio.sleep(0.02)
+                    self.assertTrue(u1.queue.empty() and u2.queue.empty())
+
+                    # Spoofed type-1 senderSlot on an already-bound endpoint must be DROPPED.
+                    u1.send_inner(b"\x01\x01" + op0, relay)
+                    await asyncio.sleep(0.02)
                     self.assertTrue(u2.queue.empty())
 
-                    # Keepalive type 4 -> immediate pong; bad CRC frame before valid ping dropped.
+                    # Bad CRC datagram rejected (sub_693D70); 1B keepalive [0x04] -> NO pong.
                     bad = bytearray(bc.udp_encode_frame(b"\x01\x00" + op0))
                     bad[-1] ^= 0x80
-                    u1.transport.sendto(bytes(bad) + bc.udp_encode_frame(b"\x04\x00"), relay)
-                    # Whole datagram rejected on bad CRC residue (matches sub_693D70 break).
+                    u1.transport.sendto(bytes(bad) + bc.udp_encode_frame(b"\x04"), relay)
+                    u1.send_inner(b"\x04", relay)
+                    await asyncio.sleep(0.03)
                     self.assertTrue(u1.queue.empty() and u2.queue.empty())
-                    u1.send_inner(b"\x04\x00", relay)
-                    self.assertEqual((await u1.recv_inner())[0], b"\x04")
                 finally:
                     u1.close(); u2.close()
 
-                # Mid-game disconnect: remaining player gets S->C 157 (u8 slot), NEVER 103/104.
+                # Mid-game disconnect: survivor gets 157 then 153 (<2 left -> prepare) + deferred
+                # 93/102/104 — NEVER 103/104 in stage 13.
                 await g2.close()
                 _, r157 = await g1.expect(157)
                 self.assertEqual((r157.u8(), r157.remaining), (1, 0))
+                _, r153 = await g1.expect(153)
+                self.assertEqual((r153.u8(), r153.u8()), (0, 0))
+                for _ in range(3):
+                    self.assertEqual(r153.u8(), 1)
+                    r153.raw(3)
+                self.assertEqual(r153.remaining, 0)
+                g1.send(bc.PacketWriter(14, 2).u32(20).u32(1))
+                await g1.expect(93); await g1.expect(102); await g1.expect(104)
+                self.assertEqual(g1.stage, 12)
                 self.assertNotIn(uid2, srv.udp_transport.get_protocol().last_punch)
             finally:
                 await g1.close(); await g2.close()
@@ -353,7 +379,9 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "solo", expect_ip=HOST)
             g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
             g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
-            await g1.expect(79); await g1.expect(93); await g1.expect(102); await g1.expect(104)
+            await g1.expect(79)
+            g1.send(bc.PacketWriter(14, 2).u32(1).u32(1))
+            await g1.expect(93); await g1.expect(102); await g1.expect(104)
             g1.send(bc.PacketWriter(93, 2).u32(0))
             _, r112 = await g1.expect(112)
             self.assertEqual((r112.u8(), r112.remaining), (3, 0))  # SmallPlayerNo
@@ -368,6 +396,9 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     _, r113 = await g.expect(113)
                     lm = emu.read_game_load_map(r113)
                     self.assertEqual((r113.remaining, lm["map_name"]), (0, "Camp01"))
+                for g in (g1, g2):
+                    g.send(bc.PacketWriter(14, 2).u32(5).u32(1))
+                for g in (g1, g2):
                     await g.expect(182)
                 for g in (g1, g2):
                     g.send(bc.PacketWriter(145, 2).u8(1))
@@ -382,6 +413,227 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([p[0] for p in rs["peers"]], [0] * 10)
             finally:
                 await g1.close(); await g2.close()
+
+    async def test_stage_guard_catches_old_coalescing_bug(self):
+        """Prove the harness would fail on the OLD server behaviour (113+182 / 79+93 coalesced)."""
+        g = emu.ProtocolTestClient()
+        g.s2c_mode = 1
+        g.stage = g.batch_stage = 11
+        tx = bc.SocketCipherState(is_server=True)
+        batch = bc.build_frame(bc.PacketWriter(79, 1).u8(0).u16(0).u32(1)
+                               .u8(0).u8(0).u8(0).body(), 1, tx)
+        batch += bc.build_frame(bc.PacketWriter(93, 1).string("t").string("").u8(0).u8(0)
+                                .body(), 1, tx)
+        g.buf.extend(batch)
+        await g._read_one(g.s2c_mode, is_connect=False)
+        with self.assertRaisesRegex(AssertionError, "REAL-CLIENT STAGE DROP"):
+            await g._read_one(g.s2c_mode, is_connect=False)
+
+        g2 = emu.ProtocolTestClient()
+        g2.s2c_mode = 1
+        g2.stage = g2.batch_stage = 12
+        tx2 = bc.SocketCipherState(is_server=True)
+        g2.buf.extend(bc.build_frame(bc.PacketWriter(113, 1).u16(298).u8(0)
+                                     .u32(0).string("Village00").body(), 1, tx2))
+        g2.buf.extend(bc.build_frame(bc.PacketWriter(182, 1).body(), 1, tx2))
+        await g2._read_one(g2.s2c_mode, is_connect=False)
+        with self.assertRaisesRegex(AssertionError, "REAL-CLIENT STAGE DROP"):
+            await g2._read_one(g2.s2c_mode, is_connect=False)
+
+        # Stage 10 (CSelectServerStage, before S->C 13 switches to stage 11) has NO op-82 handler.
+        g3 = emu.ProtocolTestClient()
+        g3.s2c_mode = 1
+        g3.stage = g3.batch_stage = 10
+        tx3 = bc.SocketCipherState(is_server=True)
+        g3.buf.extend(bc.build_frame(bc.PacketWriter(82, 1).body(), 1, tx3))
+        with self.assertRaisesRegex(AssertionError, "REAL-CLIENT STAGE DROP"):
+            await g3._read_one(g3.s2c_mode, is_connect=False)
+
+    async def test_lobby_directory_password_chief_transfer(self):
+        """C->S 75 create, password join, 80/64 lobby re-sync, 85 updates, chief leave transfer, 86."""
+        async with RunningServer() as srv:
+            clients = []
+            try:
+                for nick in ("chief", "guest", "watcher"):
+                    _, a = await emu.client_login_and_redirect(HOST, srv.login_port, nick, expect_ip=HOST)
+                    g = await emu.client_enter_lobby(HOST, srv.redirect_port, a)
+                    g.send(bc.PacketWriter(40, 2).u8(0))
+                    await g.expect(50); await g.expect(20); await g.expect(21)
+                    clients.append(g)
+                g1, g2, g3 = clients
+                # CLobbyStage::sub_4C99DC OnEnter sends C->S 64 + C->S 80 (even after room leave).
+                g3.send(bc.PacketWriter(64, 2).u16(0))
+                g3.send(bc.PacketWriter(80, 2).u16(0))
+                r78 = await g3.expect_push(78)
+                self.assertEqual(r78.u32(), 3)
+                nicks = {(r78.u8(), r78.u32(), r78.string())[2] for _ in range(3)}
+                self.assertEqual(r78.remaining, 0)
+                self.assertEqual(nicks, {"chief", "guest", "watcher"})
+                g1.send(bc.PacketWriter(75, 2).string("pw room").string("1234")
+                        .u8(0).u8(1).u8(0).u8(0).u32(0))
+                _, r79 = await g1.expect(79)
+                self.assertEqual(r79.u8(), 0)
+                room_no, room_id = r79.u16(), r79.u32()
+                g1.send(bc.PacketWriter(14, 2).u32(1).u32(1))
+                await g1.expect(93); await g1.expect(102); await g1.expect(104)
+
+                r82 = await g3.expect_push(82)
+                self.assertEqual((r82.u16(), r82.u32(), r82.string()), (room_no, room_id, "pw room"))
+                self.assertEqual(r82.u8(), 1)  # has_password from C->S 75 password string!
+                r82.u8(); self.assertEqual(r82.u8(), 0)  # started
+                self.assertEqual(r82.u16(), 298)
+
+                # Wrong password -> S->C 80 code 1 (WrongPassword, sub_4C77C2 case 1).
+                g2.send(bc.PacketWriter(76, 2).u16(room_no).u32(room_id).string("bad").u8(0))
+                _, r80bad = await g2.expect(80)
+                self.assertEqual((r80bad.u8(), r80bad.remaining), (1, 0))
+
+                g2.send(bc.PacketWriter(76, 2).u16(room_no).u32(room_id).string("1234").u8(0))
+                _, r80ok = await g2.expect(80)
+                self.assertEqual(r80ok.u8(), 0)
+                g2.send(bc.PacketWriter(14, 2).u32(2).u32(1))
+                await g2.expect(93)
+                for _ in range(2):
+                    await g2.expect(102)
+                for _ in range(2):
+                    await g2.expect(104)
+                await g1.expect(102); await g1.expect(104)
+                r85 = await g3.expect_push(85)
+                self.assertEqual((r85.u16(), r85.u32(), r85.u8()), (room_no, room_id, 0x80))
+                self.assertEqual(r85.string(), "pw room")
+                self.assertEqual((r85.u8(), r85.u8()), (1, 2))  # hasPwd=1, curPlayers=2
+
+                # Spoofed team request on slot 0 (0x02) is ignored; legit slot 1 team (0x13)
+                # broadcasts S->C 105; legit slot 1 char change op89 (u8 slot, u8 charId) -> 106.
+                g2.send(bc.PacketWriter(88, 2).u8(0x02))
+                g2.send(bc.PacketWriter(88, 2).u8(0x13))
+                for g in (g1, g2):
+                    _, r105 = await g.expect(105)
+                    self.assertEqual((r105.u8(), r105.u8(), r105.u8(), r105.remaining),
+                                     (0x13, 0, 0xF0, 0))
+                g2.send(bc.PacketWriter(89, 2).u8(1).u8(5))
+                for g in (g1, g2):
+                    _, r106 = await g.expect(106)
+                    self.assertEqual((r106.u8(), r106.u8(), r106.u8(), r106.remaining), (1, 5, 0, 0))
+
+                # Chief leaves prepare room via C->S 78 -> guest gets 103 (leave slot 0) + 104
+                # (slot 1 flags with chief bit, chiefSlot=1); watcher gets 85 (0x80: count=1).
+                leaving_uid = srv.rooms[room_id].chief_uid  # before g1 leaves
+                g1.send(bc.PacketWriter(78, 2))
+                _, r103 = await g2.expect(103)
+                self.assertEqual((r103.u8(), r103.u32(), r103.u8(), r103.u16(), r103.u8()),
+                                 (0xFF, leaving_uid, 0, 0, 0x80))
+                self.assertEqual(r103.remaining, 0)
+                _, r104 = await g2.expect(104)
+                self.assertEqual(r104.u8(), 1)  # remaining member slot 1
+                bits = r104.raw(3)
+                self.assertTrue(bits[0] & 0x04)  # new chief bit on slot 1
+                self.assertEqual(r104.u8(), 1)   # chiefSlot == 1
+                self.assertEqual(r104.remaining, 0)
+                self.assertEqual(srv.rooms[room_id].chief_slot(), 1)
+                self.assertFalse(srv.rooms[room_id].members[1].ready)
+                r85t = await g3.expect_push(85)
+                self.assertEqual((r85t.u16(), r85t.u32(), r85t.u8()), (room_no, room_id, 0x80))
+                r85t.string(); r85t.u8()
+                self.assertEqual(r85t.u8(), 1)
+
+                # Last member leaves -> room removed, watcher receives S->C 86.
+                g2.send(bc.PacketWriter(78, 2))
+                r86 = await g3.expect_push(86)
+                self.assertEqual((r86.u16(), r86.u32(), r86.remaining), (room_no, room_id, 0))
+                self.assertNotIn(room_id, srv.rooms)
+            finally:
+                for g in clients:
+                    await g.close()
+
+    async def test_fallback_timers_and_three_player_same_ip_udp(self):
+        """Without C->S 14 ticks, fallback timers still deliver 93/102/104 & 182; 3 same-IP UDP
+        endpoints demuxed via two-step pending_punch (pre-bound endpoint -> targetSlot)."""
+        async with RunningServer() as srv:
+            srv.load_request_delay = 0.05
+            clients = []
+            try:
+                for nick in ("p0", "p1", "p2"):
+                    _, a = await emu.client_login_and_redirect(HOST, srv.login_port, nick, expect_ip=HOST)
+                    g = await emu.client_enter_lobby(HOST, srv.redirect_port, a)
+                    clients.append(g)
+                g0, g1, g2 = clients
+                g0.send(bc.PacketWriter(75, 2).string("trio").string("")
+                        .u8(0).u8(1).u8(0).u8(0).u32(0))
+                _, r79 = await g0.expect(79)
+                self.assertEqual(r79.u8(), 0)
+                r79.u16()
+                room_id = r79.u32()
+                # No op-14 tick: fallback timer must deliver prepare state cleanly after 79.
+                await g0.expect(93); await g0.expect(102); await g0.expect(104)
+                self.assertEqual(g0.stage, 12)
+                for idx, g in ((1, g1), (2, g2)):
+                    g.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).string("").u8(0))
+                    _, r80 = await g.expect(80)
+                    self.assertEqual(r80.u8(), 0)
+                    await g.expect(93)
+                    for _ in range(idx + 1):
+                        await g.expect(102)
+                    for _ in range(idx + 1):
+                        await g.expect(104)
+                    for prev in clients[:idx]:
+                        await prev.expect(102); await prev.expect(104)
+                for slot_i, g in ((1, g1), (2, g2)):
+                    g.send(bc.PacketWriter(90, 2).u8((slot_i << 4) | 1))
+                for g in clients:
+                    for _ in range(2):
+                        await g.expect(107)
+                g0.send(bc.PacketWriter(93, 2).u32(0))
+                for g in clients:
+                    await g.expect(109); await g.expect(113)
+                # Fallback timer releases 182 even if the client never sends C->S 14.
+                for g in clients:
+                    await g.expect(182)
+                    self.assertEqual(g.stage, 13)
+                for g in clients:
+                    g.send(bc.PacketWriter(145, 2).u8(1))
+                for g in clients:
+                    for _ in range(3):
+                        await g.expect(136)
+                    await g.expect(135)
+
+                # All 3 clients share 127.0.0.1 with distinct ports (NAT case).
+                us = [emu.UdpTestClient() for _ in range(3)]
+                try:
+                    for u in us:
+                        await u.bind(HOST)
+                    relay = (HOST, srv.udp_port)
+                    # Real client behaviour: each player punches every other occupied slot.
+                    # Send ALL 6 punches back-to-back BEFORE reading: complement elimination +
+                    # cascade must bind all 3 same-IP endpoints with zero ambiguity.
+                    for i in range(3):
+                        for j in range(3):
+                            if i != j:
+                                us[i].send_inner(bytes((0, 1, j)), relay)
+                    # Each client receives exactly the 2 punches addressed to its own slot.
+                    got = [set() for _ in range(3)]
+                    for i in range(3):
+                        for _ in range(2):
+                            frame, _ = await us[i].recv_inner()
+                            got[i].add(frame)
+                    for i in range(3):
+                        # Both peers' punches to slot i have identical bytes [0, 1, i].
+                        self.assertEqual(got[i], {bytes((0, 1, i))})
+                        self.assertTrue(us[i].queue.empty())
+                    room = srv.rooms[room_id]
+                    self.assertTrue(all(room.members[i].udp_addr is not None for i in range(3)))
+                    # Broadcast from slot 2 reaches slots 0 and 1, not self.
+                    op2 = bc.PacketWriter(2, 0).u8(2).u8(0x20).u8(1).u16(1).u16(2).body()
+                    us[2].send_inner(b"\x01\x02" + op2, relay)
+                    self.assertEqual((await us[0].recv_inner())[0], b"\x01\x02" + op2)
+                    self.assertEqual((await us[1].recv_inner())[0], b"\x01\x02" + op2)
+                    self.assertTrue(us[2].queue.empty())
+                finally:
+                    for u in us:
+                        u.close()
+            finally:
+                for g in clients:
+                    await g.close()
 
 
 if __name__ == "__main__":

@@ -13,25 +13,36 @@ Implements the wire state machine verified against CA.exe (TW build):
 
   [Channel/Game listener :8520 TCP]
     6. Reconnect: Stage A again (fresh keyA), NO Stage B              [sub_5AC031->5D8ED4]
-    7. Auth:      C->S 6 (accounts + session keys) -> S->C 16         [sub_5D893D/4BB82A]
+    7. Auth:      C->S 6 (accounts + per-acct uid/v23 + client sk)    [sub_5D893D/4BB82A]
+                  -> S->C 16 (updates user list; lobby itself is stage 11,
+                     stage 14 is CShopStageNew!)
     8. Res sync:  C->S 276/278/281 -> S->C 193/200/210 (smartstream)  [sub_594353/59449A/5943FB]
-    9. Lobby:     C->S 40 -> S->C 50 (map unlocks), 20 (top10), 21    [sub_4A29A1]
+    9. Lobby:     C->S 40 -> S->C 50 (map unlocks), 20 (top10), 21,   [sub_4A29A1]
+                  + S->C 82 (room list); C->S 64 (u16 startRoomNo) -> 82
                   C->S 16 chat -> 21; C->S 20 whisper -> 21/24; C->S 71 -> 71
-   10. Room:      C->S 81 create -> S->C 79 + 93 + 102 + 104          [sub_4CCCE2/4C3F09]
+   10. Room:      C->S 75 (CCreateDlg) / 81 (quick) -> S->C 79 +      [sub_4CD379/4CCCE2/4C3F09]
+                  93 + 102 + 104; lobby receives 82/85/86 updates
                   C->S 76/67 join -> S->C 80 + 93 + 102 + 104         [sub_4C77C2]
-                  C->S 88/89/90 -> S->C 105/106/107; C->S 94 -> 93
+                  C->S 87 chief map -> S->C 109 (unlocks map button)  [sub_4D1E59/4D27E4]
+                  C->S 88/89/90/86 -> S->C 105/106/107 (server-repacked)
+                  C->S 94 -> 93; C->S 78 leave -> S->C 78 user list   [sub_5AA580/4B990D]
    11. Game:      C->S 93 (chief Start) -> S->C 112 (fail code) or    [sub_4D5DB1/4D9F26]
                   S->C 109 (map info) + S->C 113 (Game_LoadMap,       [sub_4D27E4/4D9F8A]
                   8 slots + mapId/mapName + spawn table + esfn.ssd)
-                  -> stage 13; S->C 182 -> C->S 145 (load ack) ->
-                  S->C 135 (Game_RoundStart + UDP relay/peer table)   [sub_4F2065]
+                  -> nextStage 13; S->C 182 is deferred until client has
+                  entered CGameStage (else CPrepareStage drops it!) ->
+                  C->S 145 (load ack) -> S->C 136 + 135 (RoundStart)    [sub_4F2065]
+                  S->C 153 ends round -> stage 12                     [sub_4F2D1A]
+                  C->S 149 (u8 slot) / 147 (u8 slot,u32 ms,u8 mode)   [sub_57BEF6]
 
   [MTUDP relay listener :8521 UDP (or --udp-port)]
    12. Datagrams: [u8 len][inner][u8 crc8(poly 0x07, residue 0)]      [sub_693100/693D70]
-                  inner = [u32 BE sender_uid, u32 BE target_token] +  [sub_5EC374]
-                          [u8 type(0=punch,1=game,4=ping), u8 slot, ...]
-                  or direct [u8 type, u8 slot, ...]. Relays canonical
-                  [type, slot, u16 BE op, ...] verbatim to room peers.
+                  Real TW clients have CUDPPeer+76 == 0 (sub_5EC081 never sets it),
+                  so they send RAW inner frames to the candidate addrs:
+                    type 0: [0, 0|1, targetSlot] (3B hole punch; byte1 is NOT senderSlot!)
+                    type 1: [1, senderSlot, u16 BE op, payload...]
+                    type 4: [4] (1B keepalive; sub_5ECA51 only timestamps, NO pong)
+                  Optional 8B [sender_uid:u32BE][target:u32BE] prefix is still accepted.
 
 Run:
     python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --udp-port 8521 --login-ip 127.0.0.1
@@ -50,6 +61,7 @@ import random
 import socket
 import struct
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -113,11 +125,13 @@ class Session:
     rx_buf: bytearray = field(default_factory=bytearray)
     phase: str = "stage_a_connect"
     accounts: list = field(default_factory=list)
-    account_keys: list = field(default_factory=list)  # [(k1, k2)] from S->C 4
-    session_key1: int = 0
-    session_key2: int = 0
+    # C->S 6 (sub_5D893D) carries (uid, v23) from S->C 4 per account, then a client-local
+    # (sk1, sk2) pair read from dword_92AAEC+888/+892 (sub_56C0C8) — NOT server-issued keys.
+    account_pairs: list = field(default_factory=list)  # [(uid, v23)] echoed by client in C->S 6
+    client_sk: Tuple[int, int] = (0, 0)
     logged_in: bool = False
     channel_pushed: bool = False
+    lobby_ready: bool = False  # set once C->S 40 (or 64) confirms CLobbyStage (stage 11) is active
     uid: int = 0
     nick: str = ""
     char_id: int = 0
@@ -127,8 +141,12 @@ class Session:
     slot: int = -1
     team: int = 0
     ready: bool = False
+    need_prepare_sync: bool = False  # 93/102/104 full state deferred until client is in stage 12
+    load_req_sent: bool = False  # S->C 182 sent (must happen after client enters stage 13)
     load_ack: bool = False
     udp_addr: Optional[Tuple[str, int]] = None
+    udp_fallback: bool = False
+    udp_timeouts: int = 0
     closed: bool = False
     s2c_mode: int = 3  # sub_5D86DD calls CPacketSocket::sub_6999F0(3) after Stage A
 
@@ -153,17 +171,20 @@ class Session:
 @dataclass
 class Room:
     room_id: int
+    room_no: int  # u16 lobby-list slot index (CLobbyStage::sub_4C1AC6, 180B stride)
     title: str
     chief_uid: int
     password: str = ""
     mode: int = 0
     f2002: int = 0
+    group: int = 0
     max_slots: int = 8
     members: Dict[int, Session] = field(default_factory=dict)  # slot -> Session
     started: bool = False
     round_started: bool = False
     map_id: int = 298
     map_name: str = "Village00"
+    round_deadline_handle: Optional[asyncio.TimerHandle] = None
 
     def free_slot(self) -> int:
         for s in range(self.max_slots):
@@ -179,22 +200,31 @@ class Room:
 
 
 class MtudpRelayProtocol(asyncio.DatagramProtocol):
-    """Server-side MTUDP relay (CUDPPeer::sub_5EC374 native relay + direct candidate mode).
+    """Server-side MTUDP relay for real CA.exe raw candidate traffic (+ optional 8B prefix).
 
-    S->C 135 advertises (redirect_ip, udp_port) both as `relayIp/relayPort` AND as all three
-    NAT candidate addresses of each occupied peer slot. The client therefore:
-      - sends [u32 BE sender_uid, u32 BE target_token] + inner to the relay (peer+80/84), and
-      - accepts incoming datagrams from redirect_ip (sub_5EC595 matches candidate IP, then locks
-        onto the actual source port).
-    We strip the 8-byte routing prefix, learn each member's UDP endpoint from their hole-punch
-    (type 0) or game packet (type 1), and forward the canonical [type, slot, opBE, ...] inner
-    bytes verbatim so per-sender checks (srcSlot == sender localSlot) still hold on receivers.
+    S->C 135 advertises (redirect_ip, udp_port) as all three NAT candidate addresses of each
+    occupied peer slot. Real TW clients never set CUDPPeer+76 (sub_5EC081 leaves it 0), so
+    sub_5EC374 sends RAW frames to those candidates:
+      - type 0: [0, 0|1, targetSlot]  (3B hole punch — byte1 is a flag, NOT senderSlot!)
+      - type 1: [1, senderSlot, u16 BE op, payload...]
+      - type 4: [4]                   (1B keepalive — receiver sub_5ECA51 only timestamps)
+    Endpoint attribution order:
+      1. already-bound (ip, port) == member.udp_addr (with type-1 slot consistency check);
+      2. explicit 8B sender_uid (must match TCP peer_ip);
+      3. type-1 senderSlot matching an unbound member on the same peer_ip;
+      4. raw type-0 complement elimination: a client never hole-punches its own slot, so for an
+         unbound endpoint the set of target_slots it punches excludes its own slot. Each real
+         client punches every other occupied slot at round start, so even N players behind one
+         NAT IP converge uniquely: occupied_slots - seen_targets[addr] leaves exactly one slot,
+         and each bind shrinks the unbound pool for the remaining endpoints (cascade).
+         Until unique, punches are cached per-addr and replayed on bind / type-1 arrival.
     """
 
     def __init__(self, server: "BnBServer"):
         self.server = server
         self.transport: Optional[asyncio.DatagramTransport] = None
-        self.last_punch: Dict[int, bytes] = {}  # uid -> framed hole-punch datagram
+        self.last_punch: Dict[int, Dict[int, bytes]] = {}  # sender uid -> {targetSlot: frame}
+        self.pending_punch: Dict[Tuple[str, int], Dict[int, bytes]] = {}  # addr -> {targetSlot: frame}
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.transport = transport  # type: ignore[assignment]
@@ -202,28 +232,124 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
     def error_received(self, exc: Exception) -> None:
         LOG.debug("[udp] ICMP/socket error: %s", exc)
 
-    def _find_sender(self, addr: Tuple[str, int], slot: int,
-                     sender_uid: Optional[int]) -> Tuple[Optional[Room], Optional[Session]]:
+    def _find_bound(self, addr: Tuple[str, int],
+                    sender_slot: Optional[int] = None) -> Tuple[Optional[Room], Optional[Session]]:
+        """Exact bound-endpoint match ONLY (never infers an unbound candidate)."""
         for room in self.server.rooms.values():
             if not room.started:
                 continue
             for member in room.members.values():
-                if sender_uid is not None and member.uid == sender_uid:
-                    return room, member
-            for member in room.members.values():
-                if member.slot != slot:
-                    continue
                 if member.udp_addr == addr:
+                    if sender_slot is not None and member.slot != sender_slot:
+                        LOG.warning("[udp] spoofed type-1 slot=%d from bound slot=%d at %s (drop)",
+                                    sender_slot, member.slot, addr)
+                        return None, None
                     return room, member
-                if member.udp_addr is None and member.peer_ip == addr[0]:
-                    return room, member
-        # Fallback: sender_uid lookup across any room (e.g. reconnect before slot match).
-        if sender_uid is not None:
-            for room in self.server.rooms.values():
-                for member in room.members.values():
-                    if member.uid == sender_uid:
-                        return room, member
         return None, None
+
+    def _find_sender(self, addr: Tuple[str, int], sender_slot: Optional[int],
+                     sender_uid: Optional[int] = None,
+                     exclude_slot: Optional[int] = None) -> Tuple[Optional[Room], Optional[Session]]:
+        # 1) Exact endpoint match always wins (type-0/type-4 have no trustworthy senderSlot).
+        for room in self.server.rooms.values():
+            if not room.started:
+                continue
+            for member in room.members.values():
+                if member.udp_addr == addr:
+                    if sender_slot is not None and member.slot != sender_slot:
+                        return None, None  # already logged by _find_bound when applicable
+                    return room, member
+        # 2) Initial bind: explicit uid (8B prefix) or authoritative type-1 senderSlot.
+        for room in self.server.rooms.values():
+            if not room.started:
+                continue
+            if sender_uid is not None:
+                for member in room.members.values():
+                    if member.uid == sender_uid and member.peer_ip == addr[0]:
+                        if sender_slot is not None and member.slot != sender_slot:
+                            return None, None
+                        return room, member
+            if sender_slot is not None:
+                for member in room.members.values():
+                    if (member.slot == sender_slot and member.udp_addr is None
+                            and member.peer_ip == addr[0]):
+                        return room, member
+        # 3) Prefix-less type-0/4: unambiguous single candidate only (never trust byte1!).
+        seen = set(self.pending_punch.get(addr, {}).keys())
+        if exclude_slot is not None:
+            seen.add(exclude_slot)
+        for room in self.server.rooms.values():
+            if not room.started:
+                continue
+            candidates = [
+                m for m in room.members.values()
+                if m.udp_addr is None and m.peer_ip == addr[0] and m.slot not in seen
+            ]
+            if len(candidates) == 1:
+                return room, candidates[0]
+            if candidates:
+                return room, None  # room known, sender ambiguous until more punches/type-1 arrive
+        return None, None
+
+    def _deliver_punch(self, room: Room, sender: Session, framed: bytes,
+                       target_slot: Optional[int]) -> None:
+        """Deliver one hole punch to its addressed slot now (or on that peer's bind via last_punch)."""
+        assert self.transport is not None
+        if target_slot is not None:
+            self.last_punch.setdefault(sender.uid, {})[target_slot] = framed
+        target = room.members.get(target_slot) if target_slot is not None else None
+        if target is not None and target is not sender:
+            if target.udp_addr is not None:
+                self.transport.sendto(framed, target.udp_addr)
+        else:
+            self._forward(room, sender, framed, None)
+
+    def _commit_punches(self, room: Room, sender: Session, addr: Tuple[str, int],
+                        punches: Dict[int, bytes]) -> None:
+        """Deliver all hole punches sent by `sender` once its endpoint is known."""
+        self.pending_punch.pop(addr, None)
+        for target_slot, framed in punches.items():
+            self._deliver_punch(room, sender, framed, target_slot)
+
+    def _resolve_pending(self, room: Room, peer_ip: str) -> None:
+        """Cascade complement elimination after any bind shrinks the unbound same-IP pool."""
+        progressed = True
+        while progressed:
+            progressed = False
+            unbound = [m for m in room.members.values()
+                       if m.udp_addr is None and m.peer_ip == peer_ip]
+            if not unbound:
+                return
+            for addr, punches in list(self.pending_punch.items()):
+                if addr[0] != peer_ip:
+                    continue
+                possible = [m for m in unbound if m.slot not in punches]
+                if len(possible) == 1:
+                    sender = possible[0]
+                    self._bind(room, sender, addr)
+                    self._commit_punches(room, sender, addr, dict(punches))
+                    self._replay_punches_to(room, sender, addr)
+                    progressed = True
+                    unbound = [m for m in room.members.values()
+                               if m.udp_addr is None and m.peer_ip == peer_ip]
+
+    def prune_endpoint_state(self, member: Session) -> None:
+        """Drop cached hole punches for a departing member and same-NAT unbound endpoints."""
+        self.last_punch.pop(member.uid, None)
+        if member.udp_addr is not None:
+            self.pending_punch.pop(member.udp_addr, None)
+        for addr in [a for a in self.pending_punch if a[0] == member.peer_ip]:
+            self.pending_punch.pop(addr, None)
+
+    def _replay_punches_to(self, room: Room, sender: Session, addr: Tuple[str, int]) -> None:
+        assert self.transport is not None
+        for other in room.members.values():
+            if other is sender:
+                continue
+            # Replay ONLY punches that `other` addressed to THIS sender's slot.
+            cached = self.last_punch.get(other.uid, {}).get(sender.slot)
+            if cached is not None:
+                self.transport.sendto(cached, addr)
 
     def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
         if self.transport is None:
@@ -239,60 +365,109 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
             sender_uid: Optional[int] = None
             target_token: Optional[int] = None
             inner = raw_inner
-            # Native relay prefix [sender_uid: u32 BE][target_token: u32 BE] (sub_5EC374 via
-            # sub_669030 BE writer). Check known UIDs first because small UIDs start with 0x00,
-            # which would otherwise look like a direct type-0 hole-punch packet.
+            # Optional 8B relay prefix [sender_uid: u32 BE][target_token: u32 BE] (dead branch in
+            # TW client because peer+76==0, kept for tooling). Require a known same-IP UID so a
+            # raw type-1 payload can never be misread as a prefix.
             if len(raw_inner) >= 10 and raw_inner[8] in (0, 1, 4):
                 cand_uid, cand_target = struct.unpack_from(">II", raw_inner, 0)
-                known_uid = any(m.uid == cand_uid for rm in self.server.rooms.values()
-                                for m in rm.members.values())
-                if known_uid or raw_inner[0] not in (0, 1, 4):
+                known_uid = any(
+                    m.uid == cand_uid and m.peer_ip == addr[0]
+                    for rm in self.server.rooms.values() if rm.started
+                    for m in rm.members.values()
+                )
+                if known_uid:
                     sender_uid, target_token = cand_uid, cand_target
                     inner = raw_inner[8:]
+            if not inner:
+                continue
             ptype = inner[0]
-            if ptype not in (0, 1, 4) or len(inner) < 2:
-                continue
-            slot = inner[1]
-            room, sender = self._find_sender(addr, slot, sender_uid)
-            newly_bound = False
-            if sender is not None and sender.udp_addr != addr:
-                newly_bound = sender.udp_addr is None
-                sender.udp_addr = addr
-                LOG.info("[udp] bound %s (uid=%d slot=%d) -> %s:%d",
-                         sender.nick, sender.uid, sender.slot, addr[0], addr[1])
             if ptype == 4:
-                # Keepalive ping: CUDPPeerManBase::sub_5EC943 type 4 -> vtbl+36 (sub_5ECA51).
-                self.transport.sendto(bc.udp_encode_frame(b"\x04"), addr)
+                # 1-byte keepalive [0x04] (sub_5EC943 -> sub_5ECA51). Client never pongs; do not
+                # synthesize a pong here either. Bind only if unambiguous / already bound.
+                room4, sender4 = self._find_sender(addr, None, sender_uid)
+                if sender4 is not None and sender4.udp_addr is None:
+                    self._bind(room4, sender4, addr)
                 continue
-            if room is None or sender is None:
-                LOG.debug("[udp] unattributed type=%d slot=%d from %s (dropped)", ptype, slot, addr)
+            if ptype == 0 and len(inner) >= 3:
+                target_slot = inner[2]
+                out = bc.udp_encode_frame(inner)
+                # Already-bound endpoint fast path (type-0 carries NO sender slot).
+                bound_room, bound_sender = self._find_bound(addr)
+                if bound_sender is not None:
+                    if target_token is not None:
+                        self.last_punch.setdefault(bound_sender.uid, {})[target_slot] = out
+                        self._forward(bound_room, bound_sender, out, target_token)
+                    else:
+                        self._deliver_punch(bound_room, bound_sender, out, target_slot)
+                    continue
+                if sender_uid is None and target_slot < 10:
+                    self.pending_punch.setdefault(addr, {})[target_slot] = out
+                room, sender = self._find_sender(
+                    addr, None, sender_uid, exclude_slot=target_slot if target_slot < 10 else None)
+                if sender is None:
+                    if room is not None and sender_uid is None:
+                        self._resolve_pending(room, addr[0])
+                    LOG.debug("[udp] unbound/ambiguous punch from %s target=%d (deferred)",
+                              addr, target_slot)
+                    continue
+                newly_bound = sender.udp_addr is None
+                if sender.udp_addr != addr:
+                    self._bind(room, sender, addr)
+                punches = self.pending_punch.get(addr) if sender_uid is None else None
+                if punches:
+                    self._commit_punches(room, sender, addr, dict(punches))
+                else:
+                    self.pending_punch.pop(addr, None)
+                    if target_token is not None:
+                        self.last_punch.setdefault(sender.uid, {})[target_slot] = out
+                        self._forward(room, sender, out, target_token)
+                    else:
+                        self._deliver_punch(room, sender, out, target_slot)
+                if newly_bound:
+                    self._replay_punches_to(room, sender, addr)
+                    self._resolve_pending(room, addr[0])
                 continue
             if ptype == 1 and len(inner) >= 4:
-                op = struct.unpack_from(">H", inner, 2)[0]
-                LOG.debug("[udp] room=%d slot=%d op=%d len=%d", room.room_id, slot, op, len(inner) - 2)
-            out = bc.udp_encode_frame(inner)
-            if ptype == 0:
-                self.last_punch[sender.uid] = out
-            if newly_bound and ptype == 0:
-                # Replay already-received peer hole-punches immediately instead of waiting up to
-                # 500 ms for the client's next idle punch tick (sub_5EC4xx).
-                for other in room.members.values():
-                    cached = self.last_punch.get(other.uid)
-                    if other is not sender and cached is not None:
-                        self.transport.sendto(cached, addr)
-            targets: List[Session] = []
-            if target_token:
-                targets = [m for s, m in room.members.items()
-                           if m is not sender and target_token in (m.uid, s)]
-                if not targets:
-                    LOG.debug("[udp] unknown unicast target %d from uid=%d (dropped)",
-                              target_token, sender.uid)
+                sender_slot = inner[1]
+                room, sender = self._find_sender(addr, sender_slot, sender_uid)
+                if room is None or sender is None:
+                    LOG.debug("[udp] unattributed type-1 slot=%d from %s (dropped)", sender_slot, addr)
                     continue
-            else:
-                targets = [m for m in room.members.values() if m is not sender]
-            for member in targets:
-                if member.udp_addr is not None:
-                    self.transport.sendto(out, member.udp_addr)
+                newly_bound = sender.udp_addr is None
+                if sender.udp_addr != addr:
+                    self._bind(room, sender, addr)
+                op = struct.unpack_from(">H", inner, 2)[0]
+                LOG.debug("[udp] room=%d slot=%d op=%d len=%d", room.room_id, sender_slot, op, len(inner) - 2)
+                out = bc.udp_encode_frame(inner)
+                cached_punches = self.pending_punch.get(addr)
+                if cached_punches:
+                    self._commit_punches(room, sender, addr, dict(cached_punches))
+                if newly_bound:
+                    self._replay_punches_to(room, sender, addr)
+                    self._resolve_pending(room, addr[0])
+                self._forward(room, sender, out, target_token)
+                continue
+            LOG.debug("[udp] drop malformed inner type=%d len=%d from %s", ptype, len(inner), addr)
+
+    def _bind(self, room: Room, sender: Session, addr: Tuple[str, int]) -> None:
+        sender.udp_addr = addr
+        LOG.info("[udp] bound %s (uid=%d slot=%d room=%d) -> %s:%d",
+                 sender.nick, sender.uid, sender.slot, room.room_id, addr[0], addr[1])
+
+    def _forward(self, room: Room, sender: Session, out: bytes, target_token: Optional[int]) -> None:
+        assert self.transport is not None
+        if target_token:
+            targets = [m for s, m in room.members.items()
+                       if m is not sender and target_token in (m.uid, s)]
+            if not targets:
+                LOG.debug("[udp] unknown unicast target %d from uid=%d (dropped)",
+                          target_token, sender.uid)
+                return
+        else:
+            targets = [m for m in room.members.values() if m is not sender]
+        for member in targets:
+            if member.udp_addr is not None:
+                self.transport.sendto(out, member.udp_addr)
 
 
 class BnBServer:
@@ -314,13 +489,19 @@ class BnBServer:
         self.auto_start = auto_start
         self.next_uid = 1001
         self.next_room_id = 1
-        self.tickets: Dict[Tuple[int, int], dict] = {}
+        # One-shot transfer tickets keyed by (primary_account, uid) — both values are known to
+        # the real client from S->C 4 (v19 acct, v18 uid) and echoed in C->S 6 (sub_5D893D).
+        self.tickets: Dict[Tuple[str, int], dict] = {}
+        self.ticket_ttl = 60.0  # seconds a login->channel transfer ticket stays redeemable
         self.channel_sessions: Set[Session] = set()
-        self.rooms: Dict[int, Room] = {}
+        self.rooms: Dict[int, Room] = {}  # room_id -> Room
+        self.load_request_delay = 0.25   # fallback delay for S->C 182 if client sends no op 14/150
+        self.round_seconds = 180         # matches S->C 135 timer1/timer2
 
         # MapId -> filename table reproduced from Fx.idx (CGameMapInfoList::sub_4E8597).
         self.map_table = br.load_map_table()
         valid_ids = {int(m["map_id"]): str(m["name"]) for m in self.map_table}
+        self.valid_map_ids = valid_ids
         if map_id in valid_ids:
             self.default_map_id = map_id
         else:
@@ -381,6 +562,12 @@ class BnBServer:
         self.next_uid += 1
         return uid
 
+    def _prune_tickets(self) -> None:
+        now = time.monotonic()
+        expired = [k for k, v in self.tickets.items() if now - v.get("ts", now) > self.ticket_ttl]
+        for k in expired:
+            self.tickets.pop(k, None)
+
     async def start_listeners(self, host: str = "127.0.0.1", login_port: Optional[int] = None,
                               game_port: Optional[int] = None, game_host: Optional[str] = None,
                               udp_port: Optional[int] = None
@@ -408,6 +595,10 @@ class BnBServer:
         return login_srv, game_srv
 
     def close_udp(self) -> None:
+        for room in self.rooms.values():
+            if room.round_deadline_handle is not None:
+                room.round_deadline_handle.cancel()
+                room.round_deadline_handle = None
         if self.udp_transport is not None:
             self.udp_transport.close()
             self.udp_transport = None
@@ -434,11 +625,14 @@ class BnBServer:
             LOG.exception("[%s/%s] unhandled server error; closing connection", peer, role)
         finally:
             sess.closed = True
+            was_channel_member = sess in self.channel_sessions
             try:
                 self.leave_room(sess, broadcast=True)
             except (ConnectionError, RuntimeError) as exc:
                 LOG.debug("[%s/%s] cleanup write skipped: %s", peer, role, exc)
             self.channel_sessions.discard(sess)
+            if was_channel_member:
+                self.broadcast_lobby_user_list(exclude=sess)
             LOG.info("[%s/%s] disconnected", peer, role)
             writer.close()
             try:
@@ -458,7 +652,7 @@ class BnBServer:
 
     async def drain_frames(self, sess: Session) -> None:
         while True:
-            total = bc.peek_frame_length(bytes(sess.rx_buf[:16]), 2, is_connect=False)
+            total = bc.peek_frame_length(bytes(sess.rx_buf), 2, is_connect=False)
             if total is None or len(sess.rx_buf) < total:
                 return
             frame = bytes(sess.rx_buf[:total])
@@ -499,12 +693,10 @@ class BnBServer:
         if op == 31:
             count = r.u8()
             sess.accounts = []
-            sess.account_keys = []
             for _ in range(min(count, 2)):
                 acct = r.encstring_bytes(0x11223344).decode("cp950", errors="replace")
                 secret = r.encstring_bytes(0x44332211).decode("cp950", errors="replace")
                 sess.accounts.append(acct)
-                sess.account_keys.append((0x11110000, 0x33330000))
                 LOG.info("[%s] op31 account=%r secret_len=%d", sess.peer, acct, len(secret))
             return
 
@@ -560,6 +752,10 @@ class BnBServer:
                 w.u16(self.redirect_port)
                 sess.world = world or 1
                 sess.channel = channel
+                ticket = self.tickets.get((sess.accounts[0], sess.uid))
+                if ticket is not None:
+                    ticket["world"] = sess.world
+                    ticket["channel"] = channel
             else:
                 LOG.info("[%s] op5 injected redirect error %d (%s)", sess.peer, code, REDIRECT_ERRORS[code])
             sess.send_packet(w)
@@ -610,22 +806,24 @@ class BnBServer:
             sess.send_packet(bc.PacketWriter(4, sess.s2c_mode).u8(2))
             return
 
-        sess.uid = self.alloc_uid()
+        # Reuse the existing UID when the same account logs in again (e.g. return from channel).
+        existing = self._find_channel_user(sess.accounts[0])
+        sess.uid = existing.uid if existing is not None else self.alloc_uid()
         sess.nick = sess.accounts[0]
         sess.logged_in = True
-        # Per-session non-zero transfer keys echoed in C->S 6 on the channel server.
-        sess.session_key1 = 0x11110000 | (sess.uid & 0xFFFF)
-        sess.session_key2 = 0x33330000 | (sess.uid & 0xFFFF)
-        sess.account_keys = [
-            (0x11110000 | (sess.uid & 0xFFFF), (0x33330000 | (sess.uid & 0xFFFF)) + idx)
-            for idx in range(n_acct)
-        ]
-        self.tickets[(sess.session_key1, sess.session_key2)] = {
+        # sub_566E08 per-account loop:
+        #   v18 -> sub_5D92B6 (local UID, read back by sub_5D92A8 in C->S 6!)
+        #   v23 -> sub_5D9300 (if 0 for ANY account, sub_5D941A(n0xB_0, 0) clears v60!)
+        #   v24 -> sub_5D9332 (nickname)
+        sess.account_pairs = [(sess.uid, idx + 1) for idx in range(n_acct)]
+        self._prune_tickets()
+        self.tickets[(sess.accounts[0], sess.uid)] = {
             "uid": sess.uid,
             "nick": sess.nick,
             "accounts": list(sess.accounts),
             "world": sess.world,
             "channel": sess.channel,
+            "ts": time.monotonic(),
         }
 
         w = bc.PacketWriter(4, sess.s2c_mode)
@@ -634,15 +832,15 @@ class BnBServer:
         w.u8(n_acct)               # MUST equal count sent in C->S 31
         ip_u32 = ip_to_wire_u32(self.redirect_ip)
         for idx, acct in enumerate(sess.accounts):
-            k1, k2 = sess.account_keys[idx]
+            acct_uid, acct_v23 = sess.account_pairs[idx]
             w.u32(1)               # v12
             w.u32(ip_u32)          # v14
             w.u32(self.redirect_port)  # v16
-            w.u32(k1)              # v18: per-account key1
-            w.string(acct)         # v19: account id
+            w.u32(acct_uid)        # v18: sub_5D92B6 = local UID (NOT a session key!)
+            w.string(acct)         # v19: account id (sub_5D92DB)
             w.u8(0)                # v21
-            w.u32(k2)              # v23: per-account key2
-            w.string(acct)         # v24: nickname
+            w.u32(acct_v23)        # v23: sub_5D9300 (must be non-zero)
+            w.string(sess.nick)    # v24: nickname (sub_5D9332)
             w.u32(0)               # v26
             w.u8(0)                # v28
             w.u16(0)               # v30
@@ -673,20 +871,25 @@ class BnBServer:
         r = bc.PacketReader(pkt.payload, pkt.mode)
 
         if op == 6 and sess.phase == "channel_auth":
-            # C->S 6 (sub_5D893D): u8 n * {str acct, u32 k1, u32 k2}, u8 flag, u32 sk1, u32 sk2
+            # C->S 6 (sub_5D893D): u8 n * {str acct, u32 uid(sub_5D92A8), u32 v23(sub_5D92F2)},
+            #   u8 flag, u32 sk1, u32 sk2 (client-local dword_92AAEC+888/+892 via sub_56C0C8).
             n = r.u8()
             accts = []
             for _ in range(min(n, 2)):
                 acct = r.string()
-                k1 = r.u32()
-                k2 = r.u32()
-                accts.append((acct, k1, k2))
+                acct_uid = r.u32()
+                acct_v23 = r.u32()
+                accts.append((acct, acct_uid, acct_v23))
             flag = r.u8()
             sk1 = r.u32()
             sk2 = r.u32()
-            ticket = self.tickets.get((sk1, sk2))
-            LOG.info("[%s] op6 Channel_TransferAuth accts=%s flag=%d sk=(%08X,%08X) ticket=%s",
-                     sess.peer, [a[0] for a in accts], flag, sk1, sk2, "MATCH" if ticket else "open-accept")
+            primary = accts[0] if accts else ("guest", 0, 1)
+            # One-shot pop prevents ticket-table leaks across reconnects.
+            self._prune_tickets()
+            ticket = self.tickets.pop((primary[0], primary[1]), None)
+            LOG.info("[%s] op6 Channel_TransferAuth accts=%s flag=%d client_sk=(%08X,%08X) ticket=%s",
+                     sess.peer, [(a[0], a[1]) for a in accts], flag, sk1, sk2,
+                     "MATCH" if ticket else "open-accept")
             if ticket:
                 sess.uid = ticket["uid"]
                 sess.nick = ticket["nick"]
@@ -694,15 +897,27 @@ class BnBServer:
                 sess.world = ticket.get("world", 1)
                 sess.channel = ticket.get("channel", 0)
             else:
-                sess.uid = self.alloc_uid()
+                # Even without a ticket (e.g. direct channel reconnect), preserve the UID the
+                # client holds from S->C 4 so sub_451298 self-checks stay consistent.
+                taken = {s.uid for s in self.channel_sessions if s.accounts[:1] != [primary[0]]}
+                sess.uid = primary[1] if primary[1] and primary[1] not in taken else self.alloc_uid()
                 sess.accounts = [a[0] for a in accts] or ["guest"]
                 sess.nick = sess.accounts[0]
-            sess.account_keys = [(a[1], a[2]) for a in accts]
-            sess.session_key1, sess.session_key2 = sk1, sk2
+            # Replace any stale channel session for the same account/uid.
+            for old in list(self.channel_sessions):
+                if old is not sess and (old.uid == sess.uid or old.accounts[:1] == sess.accounts[:1]):
+                    self.leave_room(old, broadcast=True)
+                    self.channel_sessions.discard(old)
+                    old.closed = True
+                    old.writer.close()
+            sess.account_pairs = [(a[1], a[2]) for a in accts]
+            sess.client_sk = (sk1, sk2)
             sess.logged_in = True
             sess.phase = "lobby"
+            sess.lobby_ready = False
             self.channel_sessions.add(sess)
             self.send_lobby_enter_info(sess)
+            self.broadcast_lobby_user_list(exclude=sess)
             return
 
         if not sess.logged_in:
@@ -717,17 +932,88 @@ class BnBServer:
             sess.send_packet(bc.PacketWriter(s2c_op, sess.s2c_mode).smartstream(payload))
             return
 
+        if op == 14:
+            # C->S 14 heartbeat (sub_5AA9CC: u32 timeGetTime, u32 ctr) runs from the main-loop
+            # timer AFTER nextStage has been applied — a safe point to flush stage-deferred
+            # S->C 93/102/104 (stage 12) and S->C 182 (stage 13).
+            t_ms = r.u32() if r.remaining >= 4 else 0
+            LOG.debug("[%s] channel ping t=%d phase=%s", sess.peer, t_ms, sess.phase)
+            if sess.need_prepare_sync:
+                self._flush_prepare_sync(sess)
+            if sess.phase == "game_loading" and not sess.load_req_sent and sess.room_id is not None:
+                self._flush_load_requests(sess.room_id)
+            return
+
         if op == 40:
-            # C->S 40 (sub_4A29A1, auto-sent on stage 14 enter): u8(0)
+            # C->S 40 (CSelectServerStage::sub_56DBA5 OnEnter -> sub_4A29A1): u8(0).
+            # Sent while in stage 10 (CSelectServerStage)! CStage::sub_4BDBF5 has NO op-82 handler,
+            # so op 40 must NOT set lobby_ready or emit S->C 82 — only CLobbyStage::sub_4C99DC
+            # OnEnter's C->S 64/80/301 prove the client has entered stage 11.
             sub = r.u8() if r.remaining else 0
-            LOG.info("[%s] op40 Lobby_EnterRequest sub=%d", sess.peer, sub)
-            # S->C 50 (sub_4A27CB): until EOF { u32 mapId, u8 flags[15] }
-            sess.send_packet(bc.PacketWriter(50, sess.s2c_mode).u32(1).raw(bytes([1] * 15)))
+            LOG.info("[%s] op40 MapUnlockRequest sub=%d", sess.peer, sub)
+            # S->C 50 (sub_4A27CB): until EOF { u32 mapId, u8 flags[15] } — publish all Fx.idx maps
+            # so the chief's map-select dialog is populated instead of an empty/1-entry table.
+            w50 = bc.PacketWriter(50, sess.s2c_mode)
+            for entry in self.map_table:
+                w50.u32(int(entry["map_id"])).raw(bytes([1] + [0] * 14))
+            sess.send_packet(w50)
             # S->C 20 Ranking_Top10 (sub_4B9D2B): u8 n * { u32 score, u16 id }
             w_rank = bc.PacketWriter(20, sess.s2c_mode).u8(1)
             w_rank.u32(1000).u16(sess.uid & 0xFFFF)
             sess.send_packet(w_rank)
-            self.send_chat(sess, "//System", f"歡迎來到 {self.channel_name}，{sess.nick}！", gold=True)
+            if sess.logged_in:
+                self.send_chat(sess, "//System", f"歡迎來到 {self.channel_name}，{sess.nick}！", gold=True)
+            return
+
+        if op == 64:
+            # C->S 64 (CLobbyStage::sub_4C99DC OnEnter / sub_4A48F2 paging): u16 startRoomNo -> 82.
+            start_no = r.u16() if r.remaining >= 2 else 0
+            if sess.logged_in and sess.room_id is None:
+                sess.lobby_ready = True
+                sess.phase = "lobby"
+            self.send_lobby_room_page(sess, start_room_no=start_no)
+            return
+
+        if op == 80:
+            # C->S 80 (CLobbyStage::sub_4C99DC OnEnter -> sub_4A496F): u16 startUserIdx — lobby
+            # user-list page request (distinct from S->C 80 Room_JoinResult). Replies S->C 78.
+            start_idx = r.u16() if r.remaining >= 2 else 0
+            if sess.logged_in and sess.room_id is None:
+                sess.lobby_ready = True
+                sess.phase = "lobby"
+            LOG.debug("[%s] op80 Lobby_UserListPage start=%d", sess.peer, start_idx)
+            sess.send_packet(self._build_lobby_user_list(sess))
+            return
+
+        if op in (296, 301):
+            # C->S 296 (sub_4A49D8) / 301 (CLobbyStage::sub_4C99DC OnEnter): lobby init pulls.
+            LOG.debug("[%s] op%d lobby init pull (%dB)", sess.peer, op, len(pkt.payload))
+            if sess.logged_in and sess.room_id is None:
+                sess.lobby_ready = True
+                sess.phase = "lobby"
+            return
+
+        if op == 13:
+            # C->S 13 (CLobbyStage::sub_4C1944): leave channel back to channel-select; client calls
+            # sub_5AA64C (disconnect) + nextStage 10 itself. Release room/lobby presence now.
+            LOG.info("[%s] op13 LeaveChannel", sess.peer)
+            self.leave_room(sess, broadcast=True)
+            self.channel_sessions.discard(sess)
+            self.broadcast_lobby_user_list(exclude=sess)
+            sess.closed = True
+            sess.writer.close()
+            return
+
+        if op == 78:
+            # C->S 78 (sub_5AA580, empty): leave prepare room (sub_4D608D) OR abort game
+            # (sub_4EAFC2 / BadNetwork). Client sets nextStage=11 (CLobbyStage) BEFORE sending,
+            # then CLobbyStage::OnEnter sends C->S 40/64 for fresh room lists.
+            LOG.info("[%s] op78 LeaveRoom (from phase=%s room=%s)", sess.peer, sess.phase, sess.room_id)
+            self.leave_room(sess, broadcast=True)
+            sess.phase = "lobby"
+            sess.lobby_ready = False
+            sess.send_packet(self._build_lobby_user_list(sess))
+            self.broadcast_lobby_user_list(exclude=sess)
             return
 
         if op == 16:
@@ -762,8 +1048,29 @@ class BnBServer:
             LOG.debug("[%s] op71 whereis qtype=%d -> state=%d", sess.peer, qtype, state)
             return
 
+        # Any prepare-stage action proves the client has already switched into stage 12:
+        # deliver the deferred 93/102/104 baseline BEFORE applying that action.
+        if sess.need_prepare_sync and op in (75, 81, 86, 87, 88, 89, 90, 93, 94, 96):
+            self._flush_prepare_sync(sess)
+
+        if op == 75:
+            # C->S 75 (CCreateDlg confirm -> sub_4CD379): normal "Create Room" dialog!
+            #   str title, str password, u8 mode, u8 nLocal, nLocal * u8 charOr12, u8 f2002, u32 group
+            title = r.string() if r.remaining else f"{sess.nick} 的房間"
+            password = r.string() if r.remaining else ""
+            mode = r.u8() if r.remaining else 0
+            n_local = r.u8() if r.remaining else 1
+            chars = [r.u8() for _ in range(min(n_local, 2)) if r.remaining]
+            f2002 = r.u8() if r.remaining else 0
+            group = r.u32() if r.remaining >= 4 else 0
+            LOG.info("[%s] op75 Room_CreateDialog title=%r mode=%d f2002=%d group=%d pwd=%s",
+                     sess.peer, title, mode, f2002, group, bool(password))
+            self.create_room(sess, chars[0] if chars else 0, flags=mode, title=title,
+                             password=password, f2002=f2002, group=group)
+            return
+
         if op == 81:
-            # C->S 81 Room_CreateNormal (CNormalLobbyStrategy::sub_4CCCE2):
+            # C->S 81 Room_CreateNormal / QuickCreate (CNormalLobbyStrategy::sub_4CCCE2):
             #   u8 nPlayers * u8 charOr12 + u32 createFlags
             n_players = r.u8() if r.remaining else 1
             chars = [r.u8() for _ in range(min(n_players, 2)) if r.remaining]
@@ -775,12 +1082,46 @@ class BnBServer:
             return
 
         if op in (76, 67):
-            # C->S 76 Lobby_JoinRoom / 67 Lobby_QuickJoin: u16 roomNo, u32 roomId, ...
+            # C->S 76 (sub_4C4D93): u16 roomNo, u32 roomId, [u8 1 if mode==128],
+            #   str password (CSessionPasswdDlg input; "" for open rooms), u8 nAcc, nAcc x u8 charId
+            # C->S 67 (sub_4C50C4 quick join / roomNo): u16 roomNo, u32 roomId
             room_no = r.u16()
             room_id = r.u32() if r.remaining >= 4 else 0
-            if op == 67 and room_id == 0 and self.rooms:
-                room_id = next((rid for rid, rm in self.rooms.items() if not rm.started), 0)
-            self.join_room(sess, room_id, room_no)
+            password = ""
+            if op == 76:
+                if r.remaining >= 2:
+                    password = r.string()
+                if r.remaining >= 1:
+                    n_acc = r.u8()
+                    if r.remaining >= n_acc:
+                        r.raw(n_acc)
+            if room_id and room_id in self.rooms:
+                target_id = room_id
+            else:
+                by_no = self._room_by_no(room_no)
+                target_id = by_no.room_id if by_no is not None else room_id
+            if op == 67 and not target_id and self.rooms:
+                target_id = next((rid for rid, rm in self.rooms.items()
+                                  if not rm.started and not rm.password and rm.free_slot() >= 0), 0)
+            self.join_room(sess, target_id, room_no, password=password)
+            return
+
+        if op == 87:
+            # C->S 87 (sub_4D1E59): chief map select u16 mapId, u32 group. Locks map button
+            # (this+1988=1) until S->C 109 (sub_4D27E4) arrives — MUST always reply 109!
+            map_id = r.u16() if r.remaining >= 2 else 0
+            group = r.u32() if r.remaining >= 4 else 0
+            room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            if room is not None and not room.started:
+                if room.chief_uid == sess.uid and map_id in self.valid_map_ids:
+                    room.map_id = map_id
+                    room.map_name = self.valid_map_ids[map_id]
+                    room.group = group
+                    self.broadcast_lobby_room_update(room, mask=0x02)
+                for member in room.members.values():
+                    member.send_packet(bc.PacketWriter(109, member.s2c_mode).u16(room.map_id).u32(room.group))
+                LOG.info("[%s] op87 SelectMap -> map=%d (%s) group=%d",
+                         sess.peer, room.map_id, room.map_name, room.group)
             return
 
         if op == 86:
@@ -789,44 +1130,55 @@ class BnBServer:
             flag = r.u8() if r.remaining else 1
             cookie = r.u32() if r.remaining >= 4 else 0
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
-            if room is not None and not room.started:
+            if room is not None and not room.started and sess.uid != room.chief_uid:
                 sess.ready = bool(flag & 1) if flag in (0, 1) else not sess.ready
                 LOG.info("[%s] op86 non-chief button flag=%d cookie=%#x -> ready=%s",
                          sess.peer, flag, cookie, sess.ready)
-                self._room_broadcast(
-                    sess, bc.PacketWriter(107, sess.s2c_mode).u8(((sess.slot & 0xF) << 4) | int(sess.ready)))
+                self._broadcast_ready(room, sess)
                 self._maybe_auto_start(room)
             else:
-                LOG.info("[%s] op86 outside prepare room (flag=%d cookie=%#x)", sess.peer, flag, cookie)
+                LOG.info("[%s] op86 ignored (chief or outside prepare room)", sess.peer)
             return
 
         if op == 88:
-            # C->S 88 Room_SetTeamColor: u8 (slot<<4)|color -> S->C 105
-            b = r.u8()
+            # C->S 88 Room_SetTeamColor: u8 (slot<<4)|color -> S->C 105 (sub_4D4434):
+            #   u8 (slot<<4)|color, u8 v7(sub_4B7272 flag), u8 (slot2<<4)|color2 (0xF0 = none).
+            b = r.u8() if r.remaining else 0
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
-            chief_slot = room.chief_slot() if room else 0
-            if room is not None and (b >> 4) in room.members:
-                room.members[b >> 4].team = b & 0x0F
-            self._room_broadcast(sess, bc.PacketWriter(105, sess.s2c_mode).u8(b).u8(chief_slot).u8(0xF0))
+            if room is None or room.started or (b >> 4) != sess.slot:
+                LOG.warning("[%s] op88 rejected slot=%d (self=%d)", sess.peer, b >> 4, sess.slot)
+                return
+            sess.team = b & 0x0F
+            self._room_broadcast(
+                sess, bc.PacketWriter(105, sess.s2c_mode)
+                .u8(((sess.slot & 0xF) << 4) | sess.team).u8(0).u8(0xF0))
             return
 
         if op == 89:
             # C->S 89 Room_SetSlotOrChar: u8 slot, u8 value -> S->C 106 (u8 slot, u8 value, u8 extra)
             slot = r.u8()
             val = r.u8() if r.remaining else 0
+            room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            if room is None or room.started or slot != sess.slot:
+                LOG.warning("[%s] op89 rejected slot=%d (self=%d)", sess.peer, slot, sess.slot)
+                return
             sess.char_id = val & 0x3F
-            self._room_broadcast(sess, bc.PacketWriter(106, sess.s2c_mode).u8(slot).u8(val).u8(0))
+            self._room_broadcast(
+                sess, bc.PacketWriter(106, sess.s2c_mode).u8(sess.slot).u8(sess.char_id).u8(0))
             return
 
         if op == 90:
-            # C->S 90 Room_ReadyToggle: u8 (slot<<4)|ready -> S->C 107 (sub_4D2888)
-            b = r.u8()
-            sess.ready = bool(b & 1)
-            LOG.info("[%s] op90 ready=%s (slot=%d)", sess.peer, sess.ready, b >> 4)
-            self._room_broadcast(sess, bc.PacketWriter(107, sess.s2c_mode).u8(b))
+            # C->S 90 Room_ReadyToggle: u8 (slot<<4)|ready -> S->C 107 (sub_4D2888), repacked from
+            # authoritative server state so clients cannot spoof another slot's ready bit.
+            b = r.u8() if r.remaining else 0
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
-            if room is not None:
-                self._maybe_auto_start(room)
+            if room is None or room.started or (b >> 4) != sess.slot or sess.uid == room.chief_uid:
+                LOG.warning("[%s] op90 rejected slot=%d (self=%d)", sess.peer, b >> 4, sess.slot)
+                return
+            sess.ready = bool(b & 1)
+            LOG.info("[%s] op90 ready=%s (slot=%d)", sess.peer, sess.ready, sess.slot)
+            self._broadcast_ready(room, sess)
+            self._maybe_auto_start(room)
             return
 
         if op == 93:
@@ -849,6 +1201,9 @@ class BnBServer:
 
         if op == 145:
             # C->S 145 Game_LoadReadyAck (reply to S->C 182): u8 ack (1 = map loaded).
+            if not sess.load_req_sent:
+                LOG.warning("[%s] op145 before S->C 182 was sent; ignoring", sess.peer)
+                return
             ack = r.u8() if r.remaining else 1
             LOG.info("[%s] op145 Game_LoadReadyAck ack=%d phase=%s", sess.peer, ack, sess.phase)
             first_ack = bool(ack) and not sess.load_ack
@@ -869,13 +1224,34 @@ class BnBServer:
             return
 
         if op == 94:
-            # C->S 94 Room_SetTitle: str title -> S->C 93 (str title, str pwd, u8 mode, u8 f2002)
+            # C->S 94 Room_SetTitle (chief only): str title -> S->C 93 + lobby S->C 85 (mask 0x10)
             title = r.string()
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
-            if room is not None:
+            if room is not None and not room.started and room.chief_uid == sess.uid:
                 room.title = title
                 for member in room.members.values():
                     self.send_room_info(member, room)
+                self.broadcast_lobby_room_update(room, mask=0x10)
+            return
+
+        if op == 149:
+            # C->S 149 (sub_57BEF6 HIWORD==0): u8 peerSlot — state 2 had no UDP for >6000 ms.
+            peer_slot = r.u8() if r.remaining else 0xFF
+            sess.udp_fallback = True
+            LOG.info("[%s] op149 UDP punch timeout to peerSlot=%d (>6s); marking udp_fallback",
+                     sess.peer, peer_slot)
+            return
+
+        if op == 147:
+            # C->S 147 (sub_57BEF6 HIWORD==1): u8 peerSlot, u32BE elapsedMs, u8 udpMode —
+            # state 3 exceeded peer+132 (1000 * udpMode) without UDP traffic.
+            peer_slot = r.u8() if r.remaining else 0xFF
+            elapsed = r.u32() if r.remaining >= 4 else 0
+            udp_mode = r.u8() if r.remaining else 0
+            sess.udp_timeouts += 1
+            sess.udp_fallback = True
+            LOG.info("[%s] op147 UDP peer timeout peerSlot=%d elapsed=%dms mode=%d (count=%d)",
+                     sess.peer, peer_slot, elapsed, udp_mode, sess.udp_timeouts)
             return
 
         if op == 8:
@@ -887,16 +1263,37 @@ class BnBServer:
             LOG.debug("[%s] op8 challenge reply hasBlob=%d len=%d", sess.peer, has_blob, n)
             return
 
-        if op == 14:
-            t_ms = r.u32() if r.remaining >= 4 else 0
-            ctr = r.u32() if r.remaining >= 4 else None
-            LOG.debug("[%s] channel ping t=%d ctr=%s", sess.peer, t_ms, ctr)
-            return
-
         self._log_unhandled(sess, op, r, pkt)
 
+    def _write_lobby_user_list(self, w: bc.PacketWriter) -> None:
+        """sub_5935DC lobby user list — shared by S->C 16 tail and S->C 78 (sub_4B990D):
+        u32 count + count * { u8 slot, u32 uid, str nick } (up to 12 entries)."""
+        occupants = [s for s in self.channel_sessions if s.logged_in and not s.closed][:12]
+        w.u32(len(occupants))
+        for idx, occ in enumerate(occupants):
+            w.u8(idx).u32(occ.uid).string(occ.nick)
+
+    def _build_lobby_user_list(self, sess: Session) -> bc.PacketWriter:
+        w = bc.PacketWriter(78, sess.s2c_mode)
+        self._write_lobby_user_list(w)
+        return w
+
+    def broadcast_lobby_user_list(self, exclude: Optional[Session] = None) -> None:
+        for s in list(self.channel_sessions):
+            if s is not exclude and s.logged_in and not s.closed and s.room_id is None:
+                s.send_packet(self._build_lobby_user_list(s))
+
     def send_lobby_enter_info(self, sess: Session) -> None:
-        """S->C 16 (sub_4BB82A) TW layout (Feat(23)=F). Switches client to stage 14 -> C->S 40."""
+        """S->C 16 (sub_4BB82A, TW Feat(23)=F) + S->C 13 (vtbl+192 -> sub_56A9DA).
+
+        CRITICAL: S->C 16 alone does NOT leave CSelectServerStage (stage 10)! Its
+        `sub_437FB8(j + 1998, 14)` only tags the lobby-strategy mode (14 = normal lobby), and
+        `sub_5AAA5C(mgr, 14)` (CShopStageNew) runs only if j[1998] was ALREADY 14.
+        S->C 13 calls vtbl+192 -> CSelectServerStage::sub_56A9DA (when *(this+5163)==2, i.e.
+        channel-redirect mode) -> CStage::sub_4B96B1 -> reads u8 (TW Feat(22)=T, 0 = default tab
+        via sub_5A5A92) and switches to stage 11 (CLobbyStage). Batching 16 then 13 in one flush
+        is stage-safe: both are dispatched in stage 10, then OnEnter (sub_4C99DC) fires and the
+        client sends C->S 64 + 80 + 301 to pull the room/user directory."""
         fx_ver = br.resource_version(self.lobby_resources[276][1])
         st_ver = br.resource_version(self.lobby_resources[278][1])
         pm_ver = br.resource_version(self.lobby_resources[281][1])
@@ -907,11 +1304,93 @@ class BnBServer:
         w.u32(st_ver)                   # sub_59449A (stringtable.ini)
         w.u32(pm_ver)                   # sub_5943FB (packagemap.ini)
         w.string(self.channel_name)     # sub_4411A7 channel title
-        occupants = [s for s in self.channel_sessions if s.logged_in][:12]
-        w.u32(len(occupants))           # sub_5935DC: u32 count (<=12)
-        for idx, occ in enumerate(occupants):
-            w.u8(idx).u32(occ.uid).string(occ.nick)
+        self._write_lobby_user_list(w)  # sub_5935DC tail
         sess.send_packet(w)
+        sess.send_packet(bc.PacketWriter(13, sess.s2c_mode).u8(0))
+
+    # ------------------------------------------------------------------
+    # Lobby room directory: S->C 82 (upsert), 85 (masked update), 86 (remove)
+    # ------------------------------------------------------------------
+
+    def _room_by_no(self, room_no: int) -> Optional[Room]:
+        for rm in self.rooms.values():
+            if rm.room_no == room_no:
+                return rm
+        return None
+
+    def _alloc_room_no(self) -> int:
+        used = {rm.room_no for rm in self.rooms.values()}
+        n = 0
+        while n in used:
+            n += 1
+        return n
+
+    def _lobby_viewers(self) -> List[Session]:
+        """Only sessions confirmed inside CLobbyStage (stage 11) have handlers for 82/85/86.
+        lobby_ready is set by C->S 40/64/80/296/301 (CLobbyStage::sub_4C99DC OnEnter) and cleared
+        on op 6 / op 78 so a just-departed player still in stage 12/13 is never targeted."""
+        return [s for s in self.channel_sessions
+                if s.logged_in and not s.closed and s.lobby_ready
+                and s.room_id is None and s.phase == "lobby"]
+
+    @staticmethod
+    def _build_room_upsert(sess: Session, room: Room) -> bc.PacketWriter:
+        """S->C 82 (sub_4C1E57 -> sub_4C1B1B): populates one 180B CLobbyStage room slot."""
+        return (
+            bc.PacketWriter(82, sess.s2c_mode)
+            .u16(room.room_no)
+            .u32(room.room_id)               # +17 unique roomId
+            .string(room.title)              # +2  title
+            .u8(1 if room.password else 0)   # +18 password lock
+            .u8(0)                           # +21 f21
+            .u8(1 if room.started else 0)    # +27 in-game flag
+            .u16(room.map_id)                # +30 mapId
+            .u8(room.mode & 0xFF)            # +33 mode
+            .u8(room.f2002 & 0xFF)           # +36 f2002
+            .u8(len(room.members) & 0xFF)    # +24 current player count
+            .u32(room.group)                 # +42 map group
+            .u8(0)                           # +39 f39
+        )
+
+    def broadcast_lobby_room_upsert(self, room: Room) -> None:
+        for viewer in self._lobby_viewers():
+            viewer.send_packet(self._build_room_upsert(viewer, room))
+
+    def send_lobby_room_page(self, sess: Session, start_room_no: int = 0, page_size: int = 50) -> None:
+        rooms = sorted(self.rooms.values(), key=lambda rm: rm.room_no)
+        for room in rooms:
+            if start_room_no <= room.room_no < start_room_no + page_size:
+                sess.send_packet(self._build_room_upsert(sess, room))
+
+    def broadcast_lobby_room_update(self, room: Room, mask: int) -> None:
+        """S->C 85 (sub_4C3ED0 -> sub_4C32E4): u16 roomNo, u32 roomId, u8 mask + fields in bit order:
+        0x01 u8 inGame | 0x02 u16 mapId,u32 group | 0x04 u8 mode | 0x08 u8 f2002 |
+        0x20 u8 hasPwd | 0x10 str title | 0x40 u8 f39 | 0x80 str title,u8 hasPwd,u8 curPlayers,u8 f21
+        (Note: 0x20 is serialized BEFORE 0x10; player count only travels in the 0x80 block.)"""
+        for viewer in self._lobby_viewers():
+            w = bc.PacketWriter(85, viewer.s2c_mode).u16(room.room_no).u32(room.room_id).u8(mask & 0xFF)
+            if mask & 0x01:
+                w.u8(1 if room.started else 0)
+            if mask & 0x02:
+                w.u16(room.map_id).u32(room.group)
+            if mask & 0x04:
+                w.u8(room.mode & 0xFF)
+            if mask & 0x08:
+                w.u8(room.f2002 & 0xFF)
+            if mask & 0x20:
+                w.u8(1 if room.password else 0)
+            if mask & 0x10:
+                w.string(room.title)
+            if mask & 0x40:
+                w.u8(0)
+            if mask & 0x80:
+                w.string(room.title).u8(1 if room.password else 0).u8(len(room.members) & 0xFF).u8(0)
+            viewer.send_packet(w)
+
+    def broadcast_lobby_room_remove(self, room_no: int, room_id: int) -> None:
+        """S->C 86 (sub_4C2722 -> sub_4C20E9): u16 roomNo, u32 roomId -> clears inUse when matched."""
+        for viewer in self._lobby_viewers():
+            viewer.send_packet(bc.PacketWriter(86, viewer.s2c_mode).u16(room_no).u32(room_id))
 
     @staticmethod
     def send_chat(sess: Session, line_or_prefix: str, message: Optional[str] = None, gold: bool = False) -> None:
@@ -1039,21 +1518,47 @@ class BnBServer:
             self.start_game(room)
 
     def start_game(self, room: Room) -> None:
-        """S->C 109 (map info) -> S->C 113 (Game_LoadMap) -> S->C 182 (request C->S 145 ack)."""
+        """S->C 109 (map info) -> S->C 113 (Game_LoadMap, sets nextStage=13).
+
+        S->C 182 MUST NOT be coalesced into the same client packet pump as 113: sub_5AA68F
+        dispatches via currentStage (*(mgr+26)), which is still CPrepareStage until the frame
+        ends, and only CGameStage::sub_4F672F handles 182 (-> C->S 145). We defer 182 until
+        either a post-switch C->S 14 timer tick arrives or load_request_delay elapses."""
         if room.started:
             return
         room.started = True
         room.round_started = False
         LOG.info("[room %d] starting game on map %d (%s) with %d players",
                  room.room_id, room.map_id, room.map_name, len(room.members))
+        if self.udp_transport is not None:
+            proto = self.udp_transport.get_protocol()
+            if isinstance(proto, MtudpRelayProtocol):
+                for member in room.members.values():
+                    proto.prune_endpoint_state(member)
         for member in room.members.values():
+            member.load_req_sent = False
             member.load_ack = False
             member.udp_addr = None
-            member.send_packet(bc.PacketWriter(109, member.s2c_mode).u16(room.map_id).u32(0))
+            member.udp_fallback = False
+            member.udp_timeouts = 0
+            member.send_packet(bc.PacketWriter(109, member.s2c_mode).u16(room.map_id).u32(room.group))
             self.send_game_load_map(member, room)
             member.phase = "game_loading"
-            # S->C 182 (CGameStage::sub_4EA141): empty payload -> client replies C->S 145 u8=1.
-            member.send_packet(bc.PacketWriter(182, member.s2c_mode))
+        self.broadcast_lobby_room_update(room, mask=0x01)
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_later(self.load_request_delay, self._flush_load_requests, room.room_id)
+        except RuntimeError:
+            self._flush_load_requests(room.room_id)
+
+    def _flush_load_requests(self, room_id: int) -> None:
+        room = self.rooms.get(room_id)
+        if room is None or not room.started or room.round_started:
+            return
+        for member in room.members.values():
+            if not member.load_req_sent and not member.closed:
+                member.load_req_sent = True
+                member.send_packet(bc.PacketWriter(182, member.s2c_mode))
 
     def send_game_load_map(self, sess: Session, room: Room) -> None:
         """S->C 113 (CPrepareStage::sub_4D9F8A), TW Feat(15)=T, standard channel mode 43..71."""
@@ -1079,7 +1584,7 @@ class BnBServer:
         w.string(room.map_name)            # e.g. "Village00" for mapId 298 in Fx.idx
         # 3) Map group + per-slot spawn/team indices.
         #    sub_4D2A35(k) requires f489 (sub_4D1F55) != -1 for occupied slots and == -1 for empty!
-        w.u32(0)                           # sub_4DD5CF()==1 -> sub_4DDA8C / ::j[2040]
+        w.u32(room.group)                  # sub_4DD5CF()==1 -> sub_4DDA8C / ::j[2040]
         w.u8(room.f2002)                   # ::j[2002]
         w.u8(0)                            # j_1[2041]
         w.u8(8)                            # spawnCount: emit all 8 slots to satisfy sub_4D2A35
@@ -1112,8 +1617,8 @@ class BnBServer:
             w = bc.PacketWriter(135, member.s2c_mode)
             w.u32(seed)                    # mapSeed -> sub_4E07A2(+209188)
             w.u32(member.slot)             # this[16008] -> this+64032 (localSlot)
-            w.u32(180)                     # this[16009] (*1000 ms)
-            w.u32(180)                     # this[16010] (*1000 ms)
+            w.u32(self.round_seconds)      # this[16009] (*1000 ms)
+            w.u32(self.round_seconds)      # this[16010] (*1000 ms)
             w.u32(0)                       # this[16188]
             w.u8(0)                        # flag (!=0 -> 30 ticks)
             w.u32(relay_ip_le)             # htonl() in sub_4F2065 -> sub_5EC921 relay addr
@@ -1128,43 +1633,126 @@ class BnBServer:
                     w.u8(0)
             member.send_packet(w)
             member.phase = "game"
+        try:
+            loop = asyncio.get_running_loop()
+            if room.round_deadline_handle is not None:
+                room.round_deadline_handle.cancel()
+            # Grace period after the in-game timer expires so clients can finish their own
+            # result animation before the server forces the return to prepare (S->C 153).
+            room.round_deadline_handle = loop.call_later(
+                self.round_seconds + 5.0, self._on_round_deadline, room.room_id)
+        except RuntimeError:
+            pass
 
-    def create_room(self, sess: Session, char_id: int = 0, flags: int = 0) -> Room:
+    def _on_round_deadline(self, room_id: int) -> None:
+        room = self.rooms.get(room_id)
+        if room is not None and room.started and room.round_started:
+            self.end_round(room, reason="round_timer_expired")
+
+    def end_round(self, room: Room, reason: str = "server_end") -> None:
+        """Return all remaining players to CPrepareStage via S->C 153 (sub_4F2D1A -> stage 12).
+
+        153 clears ready bits (&= 0xE3) on all 8 slots, then rewrites slots 0..2 from 3 entries;
+        those entries MUST carry slot_bits with the chief bit (0x04) preserved and ready=0.
+        Prepare packets (93/102/104) are deferred so they are not dropped while still in stage 13."""
+        if not room.started:
+            return
+        LOG.info("[room %d] end_round reason=%s members=%d", room.room_id, reason, len(room.members))
+        if room.round_deadline_handle is not None:
+            room.round_deadline_handle.cancel()
+            room.round_deadline_handle = None
+        room.started = False
+        room.round_started = False
+        if self.udp_transport is not None:
+            proto = self.udp_transport.get_protocol()
+            if isinstance(proto, MtudpRelayProtocol):
+                for member in room.members.values():
+                    proto.prune_endpoint_state(member)
+        for member in room.members.values():
+            member.ready = False
+            member.load_req_sent = False
+            member.load_ack = False
+            member.udp_addr = None
+            member.udp_fallback = False
+            member.phase = "prepare_room"
+            w = bc.PacketWriter(153, member.s2c_mode)
+            w.u8(0)                        # n3 != 3 -> sub_5AAA5C(..., 12) CPrepareStage
+            w.u8(0)                        # sub_437FB8(j_1 + 93, v3)
+            for k in range(3):             # standard channel mode: fixed 3 post-round entries
+                mk = room.members.get(k)
+                w.u8(1)                    # non-zero -> read raw[3] only (keeps existing CUser)
+                w.raw(self.slot_bits(mk, room) if mk is not None else b"\x00\x00\x00")
+            member.send_packet(w)
+        self.broadcast_lobby_room_update(room, mask=0x01 | 0x80)
+        for member in room.members.values():
+            self._schedule_prepare_sync(member)
+
+    def _schedule_prepare_sync(self, sess: Session) -> None:
+        sess.need_prepare_sync = True
+        try:
+            loop = asyncio.get_running_loop()
+            loop.call_later(self.load_request_delay, self._flush_prepare_sync, sess)
+        except RuntimeError:
+            pass
+
+    def _flush_prepare_sync(self, sess: Session) -> None:
+        if not sess.need_prepare_sync or sess.closed or sess.room_id is None:
+            return
+        room = self.rooms.get(sess.room_id)
+        if room is None or room.started:
+            sess.need_prepare_sync = False
+            return
+        sess.need_prepare_sync = False
+        sess.phase = "prepare_room"
+        self.send_prepare_state(sess, room)
+
+    def create_room(self, sess: Session, char_id: int = 0, flags: int = 0,
+                    title: Optional[str] = None, password: str = "",
+                    f2002: int = 0, group: int = 0) -> Room:
         self.leave_room(sess, broadcast=True)
         room_id = self.next_room_id
         self.next_room_id += 1
-        sess.char_id = char_id if char_id != 12 else 0
-        room = Room(room_id=room_id, title=f"{sess.nick} 的房間", chief_uid=sess.uid, mode=flags & 0xFF,
-                    map_id=self.default_map_id, map_name=self.default_map_name)
+        room_no = self._alloc_room_no()
+        sess.char_id = char_id & 0x3F if char_id != 12 else 0
+        room = Room(
+            room_id=room_id, room_no=room_no,
+            title=title if title else f"{sess.nick} 的房間",
+            chief_uid=sess.uid, password=password, mode=flags & 0xFF, f2002=f2002 & 0xFF,
+            group=group, map_id=self.default_map_id, map_name=self.default_map_name,
+        )
         room.members[0] = sess
         sess.room_id = room_id
         sess.slot = 0
         sess.team = 0
         sess.ready = False
+        sess.lobby_ready = False
+        sess.load_req_sent = False
         sess.load_ack = False
         sess.udp_addr = None
         sess.phase = "prepare_room"
         self.rooms[room_id] = room
-        LOG.info("[%s] created room %d (%s)", sess.peer, room_id, room.title)
-        # S->C 79 (sub_4C3F09 case 0 -> CNormalLobbyStrategy::sub_4CCE53 -> stage 12)
+        LOG.info("[%s] created room id=%d roomNo=%d (%r)", sess.peer, room_id, room_no, room.title)
+        # S->C 79 (sub_4C3F09 case 0 -> CNormalLobbyStrategy::sub_4CCE53 -> stage 12):
+        #   u8 code, u16 roomNo, u32 roomId, u8 j93, u8 f2002, u8 j2014
         sess.send_packet(
             bc.PacketWriter(79, sess.s2c_mode)
-            .u8(0).u16(0).u32(room_id).u8(room.mode).u8(room.f2002).u8(0)
+            .u8(0).u16(room_no).u32(room_id).u8(room.mode).u8(room.f2002).u8(0)
         )
-        self.send_prepare_state(sess, room)
+        self._schedule_prepare_sync(sess)
+        self.broadcast_lobby_room_upsert(room)
         return room
 
-    def join_room(self, sess: Session, room_id: int, room_no: int = 0) -> bool:
+    def join_room(self, sess: Session, room_id: int, room_no: int = 0, password: str = "") -> bool:
         room = self.rooms.get(room_id)
         if room is None or room.started:
-            # S->C 80 (sub_4C77C2): nonzero error codes have no extra payload
+            # S->C 80 (sub_4C77C2): 1=WrongPassword, 2=CantJoinRoom; nonzero codes carry no payload
             sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))  # CantJoinRoom / in-game
             return False
         slot = room.free_slot()
         if slot < 0:
             sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))
             return False
-        if room.password:
+        if room.password and password != room.password:
             sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(1))  # WrongPassword
             return False
         self.leave_room(sess, broadcast=True)
@@ -1173,21 +1761,36 @@ class BnBServer:
         sess.slot = slot
         sess.team = slot
         sess.ready = False
+        sess.lobby_ready = False
+        sess.load_req_sent = False
         sess.load_ack = False
         sess.udp_addr = None
         sess.phase = "prepare_room"
-        LOG.info("[%s] joined room %d at slot %d (roomNo=%d)", sess.peer, room_id, slot, room_no)
+        LOG.info("[%s] joined room %d at slot %d (roomNo=%d)", sess.peer, room_id, slot, room.room_no)
         # S->C 80 code=0 -> CNormalLobbyStrategy::sub_4CCBDD switches to stage 12.
         sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(0))
-        self.send_prepare_state(sess, room)
+        self._schedule_prepare_sync(sess)
         # Notify existing members about the newcomer (S->C 102 + 104).
         for other in room.members.values():
             if other is not sess:
                 self.send_prepare_member(other, sess, room)
                 self.send_member_flags(other, sess, room)
+        self.broadcast_lobby_room_update(room, mask=0x80)
         return True
 
     def leave_room(self, sess: Session, broadcast: bool = True) -> None:
+        old_udp_addr = sess.udp_addr
+        sess.need_prepare_sync = False
+        # Clear FIRST: leave_room may synchronously call end_round -> lobby broadcasts, and this
+        # session is no longer inside CLobbyStage until it sends C->S 40/64/80 again.
+        sess.lobby_ready = False
+        if self.udp_transport is not None:
+            proto = self.udp_transport.get_protocol()
+            if isinstance(proto, MtudpRelayProtocol):
+                proto.prune_endpoint_state(sess)
+        sess.udp_addr = None
+        sess.udp_fallback = False
+        sess.load_req_sent = False
         if sess.room_id is None:
             return
         room = self.rooms.get(sess.room_id)
@@ -1198,22 +1801,23 @@ class BnBServer:
         sess.team = 0
         sess.ready = False
         sess.load_ack = False
-        sess.udp_addr = None
         if sess.phase in ("prepare_room", "game_loading", "game"):
             sess.phase = "lobby"
         if room is None:
             return
         room.members = {s: m for s, m in room.members.items() if m is not sess}
-        if self.udp_transport is not None:
-            proto = self.udp_transport.get_protocol()
-            if isinstance(proto, MtudpRelayProtocol):
-                proto.last_punch.pop(sess.uid, None)
         if not room.members:
+            if room.round_deadline_handle is not None:
+                room.round_deadline_handle.cancel()
+                room.round_deadline_handle = None
             self.rooms.pop(old_room_id, None)
             LOG.info("room %d closed (empty)", old_room_id)
+            self.broadcast_lobby_room_remove(room.room_no, old_room_id)
             return
-        if room.chief_uid == sess.uid:
+        chief_changed = room.chief_uid == sess.uid
+        if chief_changed:
             room.chief_uid = next(iter(room.members.values())).uid
+            room.members[room.chief_slot()].ready = False
         if room.started:
             # In CGameStage (stage 13) ops 103/104 have different meanings — never send the
             # prepare-stage leave packets mid-game. S->C 157 (sub_4ECEF0, u8 slot) marks the
@@ -1221,7 +1825,12 @@ class BnBServer:
             if broadcast:
                 for member in room.members.values():
                     member.send_packet(bc.PacketWriter(157, member.s2c_mode).u8(old_slot & 0xFF))
-            if not room.round_started and all(m.load_ack for m in room.members.values()):
+            if room.round_started and len(room.members) < 2 and not self.allow_solo:
+                # Not enough players left to continue the match: return survivor(s) to prepare.
+                self.end_round(room, reason="players_left")
+                return
+            if (not room.round_started
+                    and all(m.load_req_sent and m.load_ack for m in room.members.values())):
                 self.send_round_start(room)
             return
         if broadcast:
@@ -1233,6 +1842,13 @@ class BnBServer:
                 )
                 for m in room.members.values():
                     self.send_member_flags(member, m, room)
+        self.broadcast_lobby_room_update(room, mask=0x80)
+
+    def _broadcast_ready(self, room: Room, member: Session) -> None:
+        body = bc.PacketWriter(107, member.s2c_mode).u8(
+            ((member.slot & 0xF) << 4) | int(member.ready)).body()
+        for m in room.members.values():
+            m.send_body(body, member.s2c_mode)
 
     def _room_broadcast(self, sess: Session, w: bc.PacketWriter) -> None:
         room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
@@ -1264,7 +1880,24 @@ class BnBServer:
 
 
 class ProtocolTestClient:
-    """Minimal in-process CA.exe wire driver used by --self-test and unit tests."""
+    """In-process CA.exe wire driver that reproduces REAL client pitfalls:
+
+    - Freezes `batch_stage` for the whole TCP read chunk, mirroring sub_5AA68F dispatching via
+      currentStage until the frame's packet pump finishes. Receiving a next-stage packet (e.g.
+      182 while still in stage 12, or 93/102/104 right after 153 in stage 13) raises immediately.
+    - Does NOT know any server-side ticket keys: C->S 6 sends the S->C 4 (uid, v23) pair plus a
+      client-local random (sk1, sk2), exactly like sub_5D893D / sub_56C0C8.
+    - Parks unsolicited lobby directory pushes (78/82/85/86) so synchronous expect() calls stay
+      deterministic while tests can still assert them explicitly via expect_push().
+    """
+
+    PUSH_OPS = frozenset({78, 82, 85, 86})
+    STAGE_FORBIDDEN = {
+        10: frozenset({78, 82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 135, 136, 153, 157, 182}),
+        11: frozenset({93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 135, 136, 153, 157, 182}),
+        12: frozenset({82, 85, 86, 135, 136, 153, 157, 182, 190}),
+        13: frozenset({82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 113}),
+    }
 
     def __init__(self):
         self.reader: Optional[asyncio.StreamReader] = None
@@ -1272,11 +1905,16 @@ class ProtocolTestClient:
         self.crypto = bc.SocketCipherState(is_server=False)
         self.buf = bytearray()
         self.s2c_mode = 3
+        self.stage: int = 0        # 0 = login/pre-lobby, 11 = Lobby, 12 = Prepare, 13 = Game
+        self.next_stage: int = 0
+        self.batch_stage: int = 0
+        self.pushes: Dict[int, List[bc.DecodedPacket]] = {}
 
     async def connect(self, host: str, port: int) -> int:
         self.reader, self.writer = await asyncio.open_connection(host, port)
         self.crypto = bc.SocketCipherState(is_server=False)
         self.buf.clear()
+        self.stage = self.next_stage = self.batch_stage = 0
         stage_a = await self._read_one(0, is_connect=True)
         ra = bc.PacketReader(stage_a.payload, 0)
         assert ra.u8() == 0
@@ -1289,27 +1927,94 @@ class ProtocolTestClient:
 
     def send(self, w: bc.PacketWriter) -> None:
         assert self.writer is not None
+        op = struct.unpack_from(">H", w.body(), 0)[0] if not w.is_connect else w.body()[0]
+        enter_lobby = op == 78 and self.stage in (12, 13)
         self.writer.write(w.build(self.crypto))
+        if enter_lobby:
+            # sub_4EAFC2 / sub_5AA580: switches to stage 11 immediately, whose OnEnter
+            # (CLobbyStage::sub_4C99DC) re-pulls room page (64) + user page (80) + 301.
+            self.next_stage = 11
+            if not self.buf:
+                self.stage = 11
+            self.send(bc.PacketWriter(64, w.mode).u16(0))
+            self.send(bc.PacketWriter(80, w.mode).u16(0))
+            self.send(bc.PacketWriter(301, w.mode))
+
+    def _check_stage(self, pkt: bc.DecodedPacket) -> None:
+        st = self.batch_stage
+        forbidden = self.STAGE_FORBIDDEN.get(st, frozenset())
+        if pkt.opcode in forbidden:
+            raise AssertionError(
+                f"REAL-CLIENT STAGE DROP: S->C {pkt.opcode} arrived in a TCP batch dispatched as "
+                f"stage {st} (client next_stage={self.next_stage}); CA.exe would discard it!")
+        p = pkt.payload
+        if pkt.opcode == 13:
+            # vtbl+192 -> CSelectServerStage::sub_56A9DA -> CStage::sub_4B96B1 -> stage 11
+            self.next_stage = 11
+        elif pkt.opcode in (79, 80) and p and p[0] == 0:
+            self.next_stage = 12
+        elif pkt.opcode == 113:
+            self.next_stage = 13
+        elif pkt.opcode == 153 and p and p[0] != 3:
+            self.next_stage = 12
+        elif pkt.opcode == 135:
+            self.next_stage = 13
 
     async def _read_one(self, mode: int, is_connect: bool = False) -> bc.DecodedPacket:
-        assert self.reader is not None
         while True:
-            total = bc.peek_frame_length(bytes(self.buf[:16]), mode, is_connect=is_connect)
+            if not self.buf and not is_connect:
+                # Packet pump of previous batch finished -> CMainWnd applies nextStage now.
+                self.stage = self.next_stage
+            total = bc.peek_frame_length(bytes(self.buf), mode, is_connect=is_connect)
             if total and len(self.buf) >= total:
                 frame = bytes(self.buf[:total]); del self.buf[:total]
-                return bc.parse_frame(frame, mode, self.crypto, is_connect=is_connect)
+                pkt = bc.parse_frame(frame, mode, self.crypto, is_connect=is_connect)
+                if not is_connect and mode != 0:
+                    self._check_stage(pkt)
+                    if not self.buf:
+                        # Last frame of this read batch consumed -> main loop applies nextStage.
+                        self.stage = self.next_stage
+                return pkt
+            assert self.reader is not None
             chunk = await asyncio.wait_for(self.reader.read(65536), timeout=5)
             if not chunk:
                 raise RuntimeError("server closed connection unexpectedly")
+            if not self.buf:
+                self.batch_stage = self.stage
             self.buf.extend(chunk)
 
     async def read_s(self) -> bc.DecodedPacket:
         return await self._read_one(self.s2c_mode, is_connect=False)
 
     async def expect(self, opcode: int) -> Tuple[bc.DecodedPacket, bc.PacketReader]:
-        p = await self.read_s()
-        assert p.opcode == opcode, f"expected S->C {opcode}, got {p.opcode} (payload={p.payload.hex()})"
-        return p, bc.PacketReader(p.payload, self.s2c_mode)
+        while True:
+            p = await self.read_s()
+            if p.opcode in self.PUSH_OPS and p.opcode != opcode:
+                self.pushes.setdefault(p.opcode, []).append(p)
+                continue
+            assert p.opcode == opcode, (
+                f"expected S->C {opcode}, got {p.opcode} (payload={p.payload.hex()})")
+            return p, bc.PacketReader(p.payload, self.s2c_mode)
+
+    async def expect_push(self, opcode: int, timeout: float = 1.0) -> bc.PacketReader:
+        assert opcode in self.PUSH_OPS
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            queued = self.pushes.get(opcode)
+            if queued:
+                p = queued.pop(0)
+                return bc.PacketReader(p.payload, self.s2c_mode)
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise AssertionError(f"timed out waiting for async S->C push {opcode}")
+            p = await asyncio.wait_for(self.read_s(), timeout=remaining)
+            self.pushes.setdefault(p.opcode, []).append(p)
+
+    def take_queued_push(self, opcode: int) -> Optional[bc.PacketReader]:
+        queued = self.pushes.get(opcode)
+        if queued:
+            return bc.PacketReader(queued.pop(0).payload, self.s2c_mode)
+        return None
 
     async def close(self) -> None:
         if self.writer is not None:
@@ -1464,13 +2169,16 @@ async def client_login_and_redirect(host: str, login_port: int, account: str,
     assert rl.u8() == 0
     rl.u16()
     assert rl.u8() == 1
-    rl.u32(); ip_v14 = rl.u32(); port_v16 = rl.u32(); k1 = rl.u32()
+    rl.u32(); ip_v14 = rl.u32(); port_v16 = rl.u32(); uid_v18 = rl.u32()
     acct = rl.string()
-    rl.u8(); k2 = rl.u32(); nick = rl.string()
+    rl.u8(); v23 = rl.u32(); nick = rl.string()
     rl.u32(); rl.u8(); rl.u16(); rl.u8(); rl.u8(); rl.u8(); rl.u32(); rl.u16()
     rl.u8(); rl.u8(); rl.u8(); rl.u8(); rl.u16(); rl.u8()
     assert rl.u32() == 0 and rl.remaining == 0
     assert acct == account and nick == account
+    # sub_566E08: v18 -> sub_5D92B6 (local UID), v23 -> sub_5D9300 (0 would clear v60!).
+    assert 1001 <= uid_v18 < 0x10000, f"S->C 4 v18 must be the real local UID, got {uid_v18:#x}"
+    assert v23 != 0, "S->C 4 v23 == 0 clears v60 via sub_5D941A"
 
     _, r10 = await c.expect(10)
     assert r10.u8() == 1
@@ -1511,19 +2219,24 @@ async def client_login_and_redirect(host: str, login_port: int, account: str,
 
     await c.close()
     return c, {
-        "account": account, "nick": nick, "k1": k1, "k2": k2, "acct_k1": k1, "acct_k2": k2,
+        "account": account, "nick": nick, "uid": uid_v18, "v23": v23,
+        # Client-local dword_92AAEC+888/+892 values (sub_56C0C8) — unknown to the server.
+        "local_sk": (random.getrandbits(32), random.getrandbits(32)),
         "game_port": game_port, "world": world, "channel": ch,
         "op4_port": port_v16, "op4_ip": socket.inet_ntoa(struct.pack("<I", ip_v14)),
     }
 
 
 async def client_enter_lobby(host: str, game_port: int, auth: dict) -> ProtocolTestClient:
-    """Reconnect to channel server: Stage A (fresh keyA) -> C->S 6 -> S->C 16."""
+    """Reconnect to channel server in stage 10 (CSelectServerStage):
+    Stage A (fresh keyA) -> C->S 6 -> S->C 16 (stays stage 10!) + S->C 13 (switches stage 11)
+    -> CLobbyStage::sub_4C99DC OnEnter auto-sends C->S 64 + 80 + 301."""
     g = ProtocolTestClient()
     await g.connect(host, game_port)
+    g.stage = g.batch_stage = g.next_stage = 10
     w6 = bc.PacketWriter(6, 2).u8(1)
-    w6.string(auth["account"]).u32(auth["acct_k1"]).u32(auth["acct_k2"])
-    w6.u8(0).u32(auth["k1"]).u32(auth["k2"])
+    w6.string(auth["account"]).u32(auth["uid"]).u32(auth["v23"])
+    w6.u8(0).u32(auth["local_sk"][0]).u32(auth["local_sk"][1])
     g.send(w6)
 
     _, r16 = await g.expect(16)
@@ -1533,7 +2246,18 @@ async def client_enter_lobby(host: str, game_port: int, auth: dict) -> ProtocolT
     n_slots = r16.u32()
     slots = [(r16.u8(), r16.u32(), r16.string()) for _ in range(n_slots)]
     assert r16.remaining == 0
-    assert 1 <= n_slots <= 12 and any(s[2] == auth["nick"] for s in slots)
+    me = [s for s in slots if s[2] == auth["nick"]]
+    assert 1 <= n_slots <= 12 and me, f"self nick {auth['nick']} missing from S->C 16: {slots}"
+    assert me[0][1] == auth["uid"], (
+        f"UID changed across redirect! login S->C 4 uid={auth['uid']} but channel has {me[0][1]}")
+    # S->C 13 (vtbl+192, TW Feat(22)=T -> u8 tabFlags) is what actually enters stage 11!
+    _, r13 = await g.expect(13)
+    assert (r13.u8(), r13.remaining) == (0, 0)
+    assert g.stage == 11, f"S->C 13 must switch client to stage 11, got {g.stage}"
+    # CLobbyStage::sub_4C99DC OnEnter: room page (64), user page (80), lobby init pull (301).
+    g.send(bc.PacketWriter(64, 2).u16(0))
+    g.send(bc.PacketWriter(80, 2).u16(0))
+    g.send(bc.PacketWriter(301, 2))
     auth["versions"] = (fx_ver, st_ver, pm_ver)
     auth["channel_name"] = ch_name
     return g
@@ -1582,21 +2306,26 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             _, r210 = await g1.expect(210)
             assert br.decode_packagemap(r210.smartstream()) == [] and r210.remaining == 0
 
-            # 5. C->S 40 lobby enter -> S->C 50 + 20 + 21
-            g1.send(bc.PacketWriter(40, 2).u8(0))
-            _, r50 = await g1.expect(50)
-            while r50.remaining:
-                r50.u32()
-                r50.raw(15)
-            _, r20 = await g1.expect(20)
-            for _ in range(r20.u8()):
-                r20.u32(); r20.u16()
-            assert r20.remaining == 0
-            _, r21 = await g1.expect(21)
-            prefix = r21.string()
-            assert prefix.startswith("//")
-            r21.string()
-            assert r21.u8() == 1 and r21.remaining == 0
+            # 5. C->S 40 lobby enter -> S->C 50 (ALL Fx.idx maps) + 20 + 21; g3 observes from lobby
+            _, auth3 = await client_login_and_redirect(host, login_port, "watcher", expect_ip=host)
+            g3 = await client_enter_lobby(host, game_port, auth3)
+            for g in (g1, g2, g3):
+                g.send(bc.PacketWriter(40, 2).u8(0))
+                _, r50 = await g.expect(50)
+                n_maps = 0
+                while r50.remaining:
+                    r50.u32(); r50.raw(15)
+                    n_maps += 1
+                assert n_maps == len(server.map_table) and n_maps >= 300
+                _, r20 = await g.expect(20)
+                for _ in range(r20.u8()):
+                    r20.u32(); r20.u16()
+                assert r20.remaining == 0
+                _, r21 = await g.expect(21)
+                prefix = r21.string()
+                assert prefix.startswith("//")
+                r21.string()
+                assert r21.u8() == 1 and r21.remaining == 0
 
             # 6. Public chat broadcast C->S 16 -> S->C 21 on both lobby clients; whisper miss -> S->C 24
             g1.send(bc.PacketWriter(16, 2).string("哈囉爆爆王"))
@@ -1613,15 +2342,26 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             r71.u8(); r71.u32(); r71.string(); r71.u16(); r71.string()
             assert r71.remaining == 0
 
-            # 7. Create room C->S 81 -> S->C 79 + 93 + 102 + 104
-            g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
+            # 7. Real CCreateDlg create (C->S 75) -> S->C 79(u16 roomNo!) + 93 + 102 + 104;
+            #    lobby observers g2/g3 receive S->C 82 room upsert.
+            g1.send(bc.PacketWriter(75, 2).string("tester 的房間").string("")
+                    .u8(0).u8(1).u8(0).u8(0).u32(0))
             _, r79 = await g1.expect(79)
             assert r79.u8() == 0
-            chief_slot = r79.u16()
+            room_no = r79.u16()
             room_id = r79.u32()
             r79.u8(); r79.u8(); r79.u8()
-            assert r79.remaining == 0 and chief_slot == 0
+            assert r79.remaining == 0 and room_no == 0
+            for obs in (g2, g3):
+                r82 = await obs.expect_push(82)
+                assert (r82.u16(), r82.u32(), r82.string()) == (room_no, room_id, "tester 的房間")
+                assert (r82.u8(), r82.u8(), r82.u8(), r82.u16()) == (0, 0, 0, 298)
+                r82.u8(); r82.u8()
+                assert r82.u8() == 1 and r82.u32() == 0 and r82.u8() == 0 and r82.remaining == 0
 
+            # 79 only sets nextStage=12; full 93/102/104 arrive after the client's timer tick.
+            assert g1.stage == 12
+            g1.send(bc.PacketWriter(14, 2).u32(100).u32(1))
             _, r93 = await g1.expect(93)
             assert r93.string() == "tester 的房間"
             r93.string(); r93.u8(); r93.u8()
@@ -1660,10 +2400,11 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert r104.u8() == 0 and r104.remaining == 0
 
             # 8. Second player joins room C->S 76 -> S->C 80(0) + 93 + 2x102 + 2x104;
-            #    owner g1 receives newcomer's 102 + 104.
-            g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+            #    owner g1 receives newcomer's 102 + 104; watcher g3 receives S->C 85 (0x80 count).
+            g2.send(bc.PacketWriter(76, 2).u16(room_no).u32(room_id).string("").u8(0))
             _, r80 = await g2.expect(80)
-            assert r80.u8() == 0 and r80.remaining == 0
+            assert r80.u8() == 0 and r80.remaining == 0 and g2.stage == 12
+            g2.send(bc.PacketWriter(14, 2).u32(110).u32(1))
             await g2.expect(93)
             for _ in range(2):
                 await g2.expect(102)
@@ -1671,19 +2412,42 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 await g2.expect(104)
             await g1.expect(102)
             await g1.expect(104)
+            r85 = await g3.expect_push(85)
+            assert (r85.u16(), r85.u32(), r85.u8()) == (room_no, room_id, 0x80)
+            assert r85.string() == "tester 的房間"
+            assert (r85.u8(), r85.u8(), r85.u8(), r85.remaining) == (0, 2, 0, 0)
+
+            # 8b. Chief map select C->S 87 -> S->C 109 unlocks map button on BOTH clients;
+            #     watcher g3 receives S->C 85 mask=0x02 (mapId + group).
+            g1.send(bc.PacketWriter(87, 2).u16(18).u32(2))
+            for g in (g1, g2):
+                _, r109m = await g.expect(109)
+                assert (r109m.u16(), r109m.u32(), r109m.remaining) == (18, 2, 0)
+            r85m = await g3.expect_push(85)
+            assert (r85m.u16(), r85m.u32(), r85m.u8()) == (room_no, room_id, 0x02)
+            assert (r85m.u16(), r85m.u32(), r85m.remaining) == (18, 2, 0)
+            g1.send(bc.PacketWriter(87, 2).u16(298).u32(0))
+            for g in (g1, g2):
+                _, r109m = await g.expect(109)
+                assert (r109m.u16(), r109m.u32(), r109m.remaining) == (298, 0, 0)
+            await g3.expect_push(85)
 
             # 9. Start before friend is ready -> S->C 112 code 2 (AllMustReady)
             g1.send(bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0))
             _, r112 = await g1.expect(112)
             assert r112.u8() == 2 and r112.remaining == 0
 
-            # 10. Ready toggle C->S 90 -> S->C 107 broadcast to both room members
+            # 10. Ready toggle C->S 90 -> S->C 107 repacked by server; spoofing slot 0 is rejected
+            g2.send(bc.PacketWriter(90, 2).u8((0 << 4) | 1))
             g2.send(bc.PacketWriter(90, 2).u8((1 << 4) | 1))
             for g in (g1, g2):
                 _, r107 = await g.expect(107)
                 assert r107.u8() == 0x11 and r107.remaining == 0
 
-            # 11. Chief C->S 93 -> S->C 109 + 113 (Game_LoadMap) + 182 on both clients
+            # 11. Chief C->S 93 -> S->C 109 + 113 (Game_LoadMap). S->C 182 must NOT be coalesced
+            #     into the same stage-12 batch (ProtocolTestClient._check_stage enforces this) and
+            #     is released once the client's post-switch C->S 14 timer tick arrives.
+            server.load_request_delay = 5.0  # prove op-14 trigger works without fallback timer
             g1.send(bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0))
             for g, my_slot in ((g1, 0), (g2, 1)):
                 _, r109 = await g.expect(109)
@@ -1698,8 +2462,14 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 assert len(lm["spawns"]) == 8
                 assert lm["spawns"][0][2] == 0 and lm["spawns"][2][2] == 0xFF
                 assert lm["has_esfn"] == 1 and lm["esfn"] == br.load_local_payload("esfn.ssd")
+            await asyncio.sleep(0.05)
+            assert not any(m.load_req_sent for m in server.rooms[room_id].members.values())
+            r85s = await g3.expect_push(85)
+            assert (r85s.u16(), r85s.u32(), r85s.u8(), r85s.u8(), r85s.remaining) == (room_no, room_id, 1, 1, 0)
+            g1.send(bc.PacketWriter(14, 2).u32(1000).u32(1))
+            for g in (g1, g2):
                 _, r182 = await g.expect(182)
-                assert r182.remaining == 0
+                assert r182.remaining == 0 and g.stage == 13
 
             # 12. Each C->S 145 broadcasts S->C 136 (slot load-done); only after BOTH ack
             # does the server emit S->C 135 Game_RoundStart on both clients.
@@ -1719,45 +2489,101 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 assert [p[0] for p in rs["peers"]] == [1, 1] + [0] * 8
                 assert rs["peers"][0][1][0] == (struct.unpack(">I", socket.inet_aton(host))[0], server.udp_port)
 
-            # 13. Live MTUDP relay: native 8B-prefixed hole punch + game op 2 broadcast + bad CRC drop
+            # 13. Live MTUDP relay with REAL raw client frames:
+            #     type 0 = [0, 0|1, targetSlot] (3B), type 1 = [1, senderSlot, opBE...],
+            #     type 4 = [4] (1B keepalive, NO pong), plus bad CRC drop.
             u1, u2 = UdpTestClient(), UdpTestClient()
             try:
                 await u1.bind(host); await u2.bind(host)
                 relay = (host, server.udp_port)
-                room_obj = server.rooms[room_id]
-                uid1 = room_obj.members[0].uid
-                uid2 = room_obj.members[1].uid
-                # Hole punch with native relay prefix [sender_uid, target_uid] + [0x00, slot]
-                u1.send_inner(struct.pack(">II", uid1, uid2) + b"\x00\x00", relay)
-                u2.send_inner(struct.pack(">II", uid2, uid1) + b"\x00\x01", relay)
+                u1.send_inner(b"\x00\x01\x01", relay)  # from slot 0 -> targetSlot 1 (byte1=1 != slot 0!)
+                u2.send_inner(b"\x00\x00\x00", relay)  # from slot 1 -> targetSlot 0
                 punch_at_2, _ = await u2.recv_inner()
                 punch_at_1, _ = await u1.recv_inner()
-                assert punch_at_2 == b"\x00\x00" and punch_at_1 == b"\x00\x01"
+                assert punch_at_2 == b"\x00\x01\x01" and punch_at_1 == b"\x00\x00\x00"
+                room_obj = server.rooms[room_id]
+                assert room_obj.members[0].udp_addr is not None
+                assert room_obj.members[1].udp_addr is not None
                 # Game UDP op 2 (TileSync2, 9B total incl op) from slot 0 -> delivered verbatim to slot 1
                 op2_body = bc.PacketWriter(2, 0).u8(0).u8(0x10).u8(7).u16(3).u16(4).body()
-                u1.send_inner(struct.pack(">II", uid1, uid2) + b"\x01\x00" + op2_body, relay)
+                u1.send_inner(b"\x01\x00" + op2_body, relay)
                 fwd, src = await u2.recv_inner()
                 assert fwd == b"\x01\x00" + op2_body and src[0] == host
                 # Corrupted CRC-8 datagram must be rejected (no relay delivery)
                 bad = bytearray(bc.udp_encode_frame(b"\x01\x00" + op2_body))
                 bad[-1] ^= 0xFF
                 u1.transport.sendto(bytes(bad), relay)
-                ping = bc.udp_encode_frame(b"\x04\x00")
-                u1.transport.sendto(ping, relay)
-                pong, _ = await u1.recv_inner()
-                assert pong == b"\x04"
+                # 1-byte keepalive [0x04]: accepted without error, NO synthetic pong (sub_5ECA51)
+                u1.send_inner(b"\x04", relay)
+                try:
+                    unexpected = await u1.recv_inner(timeout=0.15)
+                    raise AssertionError(f"unexpected UDP reply/pong to 1B keepalive: {unexpected!r}")
+                except asyncio.TimeoutError:
+                    pass
                 assert u2.queue.empty()
             finally:
                 u1.close(); u2.close()
 
+            # 13b. UDP fallback reports C->S 149 (u8 slot) and 147 (u8 slot, u32 ms, u8 mode)
+            g2.send(bc.PacketWriter(149, 2).u8(0))
+            g2.send(bc.PacketWriter(147, 2).u8(0).u32(1500).u8(1))
+            await asyncio.sleep(0.02)
+            m2 = server.rooms[room_id].members[1]
+            assert m2.udp_fallback and m2.udp_timeouts == 1
+
+            # 14. Mid-game C->S 78 leave from g2 -> g1 gets 157 then 153 (auto end: <2 players),
+            #     g2 gets S->C 78 lobby user list; watcher g3 gets S->C 85 (inGame=0, count=1).
+            server.load_request_delay = 0.05
+            assert g2.pushes.get(78), "g2 should have received watcher join S->C 78 earlier"
+            g2.pushes.pop(78, None)
+            g2.send(bc.PacketWriter(78, 2))
+            _, r157 = await g1.expect(157)
+            assert (r157.u8(), r157.remaining) == (1, 0)
+            _, r153 = await g1.expect(153)
+            assert (r153.u8(), r153.u8()) == (0, 0)
+            post_bits = [(r153.u8(), r153.raw(3)) for _ in range(3)]
+            assert r153.remaining == 0 and all(f == 1 for f, _ in post_bits)
+            assert post_bits[0][1][0] & 0x04, "S->C 153 must preserve chief bit on slot 0"
+            assert not (post_bits[0][1][0] & 0x01), "S->C 153 must clear ready bits"
+            r78_leave = await g2.expect_push(78)
+            n_occ = r78_leave.u32()
+            occ = [(r78_leave.u8(), r78_leave.u32(), r78_leave.string()) for _ in range(n_occ)]
+            assert r78_leave.remaining == 0 and {o[2] for o in occ} == {"tester", "friend", "watcher"}
+            r85e = await g3.expect_push(85)
+            assert (r85e.u16(), r85e.u32(), r85e.u8()) == (room_no, room_id, 0x81)
+            assert (r85e.u8(), r85e.string(), r85e.u8(), r85e.u8(), r85e.u8()) == (0, "tester 的房間", 0, 1, 0)
+            # Deferred prepare sync arrives only AFTER g1 has switched to stage 12.
+            await g1.expect(93); await g1.expect(102); await g1.expect(104)
+            assert g1.stage == 12 and not server.rooms[room_id].started
+
+            # 15. Chief leaves prepare room via C->S 78 -> S->C 78; empty room emits S->C 86 remove.
+            g1.pushes.pop(78, None)
+            g1.send(bc.PacketWriter(78, 2))
+            r78_last = await g1.expect_push(78)
+            n_last = r78_last.u32()
+            last_occ = [(r78_last.u8(), r78_last.u32(), r78_last.string()) for _ in range(n_last)]
+            assert r78_last.remaining == 0 and {o[2] for o in last_occ} == {"tester", "friend", "watcher"}
+            r86 = await g3.expect_push(86)
+            assert (r86.u16(), r86.u32(), r86.remaining) == (room_no, room_id, 0)
+            assert room_id not in server.rooms
+            # All 3 redirected players consumed their one-shot tickets; only the failed-redirect
+            # erruser ticket remains until TTL pruning removes it.
+            assert all(t["accounts"][0] == "erruser" for t in server.tickets.values())
+            for t in server.tickets.values():
+                t["ts"] = time.monotonic() - server.ticket_ttl - 1.0
+            server._prune_tickets()
+            assert not server.tickets, "expired transfer tickets must be pruned"
+
+            await g3.close()
             await g2.close()
             await g1.close()
     finally:
         server.close_udp()
-    print("SELF-TEST PASSED: Login(StageA/B, op4/10/12/9/76/5/7) -> Channel(StageA, op6/16, "
-          "276/278/281->193/200/210, op40->50/20/21, chat/whisper/whereis, "
-          "create/join room 79/80/93/102/104, start 112/93->109/113/182->145->135, "
-          "MTUDP relay punch/game/CRC8) — all frames byte-exact consumed")
+    print("SELF-TEST PASSED: Login(StageA/B, op4 real-uid/v23, op5/7) -> Channel(op6 client-sk ticket pop, "
+          "op16/40/64, full map table 50, room dir 82/85/86, CCreateDlg 75, join 76, map 87->109, "
+          "ready/team/char server-repacked, 93->109/113 (deferred 182) ->145->136/135, "
+          "raw MTUDP 3B punch/type-1/1B ping(no pong)/CRC8, 147/149, mid-game 78->157/153->prepare, "
+          "prepare 78->78 + room remove 86) — stage-batch exact")
 
 
 def main() -> None:

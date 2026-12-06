@@ -143,14 +143,16 @@ def render(db: dict) -> str:
         entries = ops[str(op)]["c2s"]
         protos = "/".join(e["proto"] for e in entries)
         names = "; ".join(dict.fromkeys(f"[{e['proto']}] {e['name']}" + (f"：{e['desc']}" if e["desc"] else "") for e in entries))
-        nsites = sum(e["site_count"] for e in entries)
+        nsites = sum(e.get("site_count", 0) for e in entries)
         vlay = next((e["verified_layout"] for e in entries if e.get("verified_layout")), None)
-        if vlay:
-            first_f = ", ".join(f"`{x}`" for x in vlay["fields"][:4])
+        if vlay is not None:
+            first_f = ", ".join(f"`{x}`" for x in vlay["fields"][:4]) or "（空負載，僅 opcode）"
         else:
             first_f = fmt_c2s_fields(entries[0]["variants"][0]["fields"]) if entries[0]["variants"] else "?"
         if len(first_f) > 110:
             first_f = first_f[:107] + "…"
+        names = names.replace("|", r"\|")
+        first_f = first_f.replace("|", r"\|")
         lines.append(f"| {op} | `0x{op:02X}` | {protos} | {names} | {nsites} | {first_f} |")
     lines.append("")
 
@@ -237,12 +239,14 @@ def render(db: dict) -> str:
                     if short_stage(s) not in stg_set and "Dialog" in s or ("Template" in s and short_stage(s) not in stg_set):
                         stg_set.append(short_stage(s))
         stgs = ", ".join(short_stage(s) for s in stg_set[:6]) or "CStage(fallback)"
-        if e.get("verified_layout"):
-            first_f = ", ".join(f"`{x}`" for x in e["verified_layout"]["fields"][:3])
+        if e.get("verified_layout") is not None:
+            first_f = ", ".join(f"`{x}`" for x in e["verified_layout"]["fields"][:3]) or "（空負載，僅 u16 opcode）"
         else:
             first_f = fmt_s2c_fields(e["variants"][0]["fields"]) if e["variants"] else "?"
         if len(first_f) > 100:
             first_f = first_f[:97] + "…"
+        name = name.replace("|", r"\|")
+        first_f = first_f.replace("|", r"\|")
         lines.append(f"| {op} | `0x{op:02X}` | [{proto_tag}] {name} | {stgs} | {first_f} |")
     lines.append("")
 

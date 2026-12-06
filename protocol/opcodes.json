@@ -959,7 +959,7 @@
     {
      "proto": "TCP",
      "name": "Login_Result",
-     "desc": "登入結果（0=成功+頻道清單, 1=帳密錯誤, 2=重複登入, 3=未知失敗, 4=鎖定）",
+     "desc": "登入結果（sub_566E08：0=成功+帳號槽資料+台版 Feat(9) 尾段, 1=帳密錯誤, 2=重複登入, 3=未知失敗, 4=鎖定；成功迴圈內 v18=UID（sub_5D92B6，C→S 6 回傳）、v23≠0（sub_5D9300，任一為 0 會清空登入態）、v24=暱稱）",
      "stages": [
       "CLoginStage"
      ],
@@ -990,7 +990,18 @@
        ],
        "entry": "0x437FB8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x566E08",
+      "fields": [
+       "u8 code",
+       "if code==0: u16 loginKeyOrVer, u8 acctCount (== C2S 31 count)",
+       "acctCount * {u32 v12, u32 ipLE(v14), u32 port(v16), u32 uid_v18, str accountId(v19), u8 v21, u32 v23 (!=0), str nick(v24), u32 v26, u8 v28, u16 v30, u8 v31, u8 v33, u8 v35, u32 v37, u16 v39}",
+       "u8 g72, u8 g73, u8 g89, u8 g368, u16 g512, u8 g668",
+       "Feat(9)=T (TW): u32 n, n * {u32 id, u16 group, u8 f13, str name, u8 f15}"
+      ],
+      "note": "v18 is the real UID (sub_5D92B6 -> C2S 6 / MTUDP sender_uid); v23 must be non-zero for every account or sub_5D941A clears the login state."
+     }
     },
     {
      "proto": "UDP",
@@ -1233,7 +1244,7 @@
     {
      "proto": "TCP",
      "name": "Channel_TransferAuth",
-     "desc": "導向重連後驗證（收到 S→C 7 並完成新連線 Stage A 後立即送出，無 Stage B）：頻道版 sub_5D893D = u8 n × {str acct, u32 k1, u32 k2} + u8 flag + u32 sessionKey1 + u32 sessionKey2；房間版 CLobbyStage::sub_4C55BA = u8 n × {str acct, u32 k1}",
+     "desc": "導向重連後在 stage 10 驗證（收到 S→C 7 並完成新連線 Stage A 後立即送出，無 Stage B）：頻道版 sub_5D893D = u8 n × {str acct, u32 uid_v18, u32 v23}（來自 S→C 4 的 v18/v23）+ u8 flag + u32 localSk1 + u32 localSk2（尾兩個 u32 來自 dword_92AAEC+888/892，非 S→C 4 下發）；伺服器以 (acct[0], uid_v18[0]) 核銷導向票券後回 S→C 16 + S→C 13；房間版 CLobbyStage::sub_4C55BA = u8 n × {str acct, u32 k1}",
      "default_mode": 2,
      "site_count": 4,
      "variants": [
@@ -1491,12 +1502,12 @@
       "func": "0x5D893D",
       "fields": [
        "u8 acctCount",
-       "acctCount * {str accountId, u32 key1, u32 key2}",
+       "acctCount * {str accountId, u32 uid_v18 (from S2C 4 v18), u32 v23 (from S2C 4 v23)}",
        "u8 flag",
-       "u32 sessionKey1",
-       "u32 sessionKey2"
+       "u32 clientLocalSk1 ([dword_92AAEC+888])",
+       "u32 clientLocalSk2 ([dword_92AAEC+892])"
       ],
-      "note": "Sent right after Stage A on redirected channel server (no Stage B). Room-server variant 0x4C55BA omits per-acct key2 and trailing fields."
+      "note": "Sent in stage 10 right after Stage A on redirected channel server (no Stage B). Trailing two u32 are client-local state, NOT S2C 4 session keys. Server matches ticket by (acct[0], uid_v18[0]) and replies S2C 16 + S2C 13(u8). Room-server variant 0x4C55BA omits per-acct v23 and trailing fields."
      }
     }
    ],
@@ -2485,8 +2496,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Stage_Virt192",
-     "desc": "Stage 虛擬槽 +192",
+     "name": "Lobby_StageSwitch11",
+     "desc": "CStage::sub_4BDBF5 op 13 → vtbl+192：CSelectServerStage::sub_56A9DA 在 *(this+5163)==2 時呼叫 CStage::sub_4B96B1（台版 Feat(22)=T 讀 u8 tabFlags → sub_5A5A92(j, v) → 切換 stage=11 CLobbyStage）；v=0 會清空 j[2009..2011]",
      "stages": [
       "CStage"
      ],
@@ -2504,7 +2515,14 @@
        ],
        "entry": "0x4B96B1"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4B96B1/0x56A9DA",
+      "fields": [
+       "u8 tabFlags (TW Feat(22)=T)"
+      ],
+      "note": "vtbl+192 override in CSelectServerStage (sub_56A9DA) runs when *(this+5163)==2: reads u8 (TW), calls sub_5A5A92(j, v) [v=0 zeroes j[2009..2011]], then sub_5AAA5C(mgr, 11). Send AFTER S2C 16; S2C 16 alone does NOT switch stage."
+     }
     }
    ]
   },
@@ -2515,7 +2533,7 @@
     {
      "proto": "TCP",
      "name": "Ping_KeepAlive",
-     "desc": "心跳（u32 timeGetTime, u32 counter，sub_5AA9CC）",
+     "desc": "背景心跳（u32 timeGetTime, u32 counter=[*dword_974D8C+24]，sub_5AA9CC；亦標誌前一批切 Stage 封包已處理完畢）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -2546,7 +2564,15 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x5AA9CC",
+      "fields": [
+       "u32 timeGetTime",
+       "u32 counter ([*dword_974D8C+24])"
+      ],
+      "note": "4B short form (single u32) also occurs; 8B full heartbeat marks end of the client batch that processed a stage-switch packet."
+     }
     }
    ],
    "s2c": [
@@ -2719,7 +2745,7 @@
     {
      "proto": "TCP",
      "name": "Lobby_EnterInfo",
-     "desc": "頻道驗證(C→S 6)後進入大廳資訊（CStage::sub_4BB82A → 切換 stage=14 並自動送 C→S 40；注意與 C→S 16 聊天不同）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 slot, u32 uid, str nick}",
+     "desc": "頻道驗證(C→S 6)後大廳資訊（CStage::sub_4BB82A；只填資料並設 j[1998]=14 大廳策略，【不切 Stage】！須接 S→C 13 才切 stage 11）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 slot, u32 uid, str nick}（sub_5935DC）",
      "stages": [
       "CGameStage",
       "CStage"
@@ -2781,9 +2807,9 @@
        "u32 packagemapVer",
        "str channelName",
        "u32 slotCount (<=12)",
-       "slotCount * {u8 slot, u32 uid, str nick}"
+       "slotCount * {u8 slot, u32 uid, str nick} (sub_5935DC)"
       ],
-      "note": "TW Feat(23)=F: no 0x5B988A block. Switches client to stage 14 (CLobbyStage) which auto-sends C2S 40."
+      "note": "TW Feat(23)=F: no 0x5B988A block. Sets lobby strategy j[1998]=14 (NOT stage 14 — CLobbyStage is stage 11, CShopStageNew is 14). Must be followed by S2C 13(u8) to enter stage 11 CLobbyStage."
      }
     }
    ],
@@ -2947,8 +2973,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Ranking_Top10",
-     "desc": "排行榜前 10 名（u8 n × (u32, u16)，sub_4B9D2B；注意與 C→S 20 密語不同）",
+     "name": "Ranking_TopN",
+     "desc": "排行榜（u8 n × {u32 score, u16 uid/rank}，sub_4B9D2B；隨 C→S 40 下發；注意與 C→S 20 密語不同）",
      "stages": [
       "CStage"
      ],
@@ -2976,7 +3002,14 @@
        ],
        "entry": "0x4B9D2B"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4B9D2B",
+      "fields": [
+       "u8 n",
+       "n * {u32 score, u16 uidOrRank}"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -4862,8 +4895,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Lobby_EnterRequest",
-     "desc": "切入 stage 14 大廳後自動送出（u8(0)，CSelectServerStage::sub_56DBA5 → sub_4A29A1；先清空地圖解鎖表 sub_4A2776 → 伺服器回 S→C 50 等）",
+     "name": "MapUnlock_Request",
+     "desc": "stage 10 CSelectServerStage OnEnter（sub_56DBA5 → sub_4A29A1）即送出（u8(0)，早於 S→C 16/13！先清空地圖解鎖表 sub_4A2776 → 伺服器回 S→C 50 + 20 + 21；切勿回 S→C 82，stage 10 會直接丟棄房間目錄封包）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -4891,10 +4924,11 @@
       "CSelectServerStage"
      ],
      "verified_layout": {
-      "func": "0x4A29A1",
+      "func": "0x56DBA5/0x4A29A1",
       "fields": [
        "u8 zero"
-      ]
+      ],
+      "note": "Sent by CSelectServerStage OnEnter in stage 10 (before S2C 16/13). Reply with S2C 50 + 20 + 21 ONLY; NEVER send S2C 82/78/85/86 here (stage 10 drops them)."
      }
     }
    ],
@@ -5642,8 +5676,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_64",
-     "desc": "",
+     "name": "Lobby_RoomPageReq",
+     "desc": "CLobbyStage OnEnter（sub_4C99DC → sub_4A48F2）請求房間目錄分頁（u16 startRoomNo，0=從頭 → S→C 82 × N）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -5669,7 +5703,14 @@
      ],
      "owner_classes": [
       "CLobbyStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4C99DC/0x4A48F2",
+      "fields": [
+       "u16 startRoomNo"
+      ],
+      "note": "CLobbyStage OnEnter sends 64(0) + 80(0) + [296/301]; marks lobby_ready once S2C 13 switched to stage 11."
+     }
     }
    ],
    "s2c": [
@@ -7328,8 +7369,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_75",
-     "desc": "",
+     "name": "Room_CreateDialog",
+     "desc": "一般大廳建房對話框 CCreateDlg 送出（CNormalLobbyStrategy::sub_4CD379：str title, str password, u8 mode, u8 nLocal × u8 charOr12, u8 f2002, u32 mapGroup → S→C 79；非房長建房是 C→S 81）",
      "default_mode": 2,
      "site_count": 5,
      "variants": [
@@ -7674,7 +7715,20 @@
       "CLadderLobbyStrategy",
       "CMissionLobbyStrategy",
       "CNormalLobbyStrategy"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4CD379",
+      "fields": [
+       "str title",
+       "str password",
+       "u8 mode",
+       "u8 nLocal (1..2)",
+       "nLocal * u8 charOr12",
+       "u8 f2002",
+       "u32 mapGroup"
+      ],
+      "note": "CCreateDlg normal-lobby create path (CExchange/CLadder/CMission variants at 0x4CAC9F/0x4CB60D/0x4CC28E share the dialog layout). Reply S2C 79, defer 93+102+104 to next batch."
+     }
     }
    ],
    "s2c": [
@@ -7724,7 +7778,7 @@
     {
      "proto": "TCP",
      "name": "Lobby_JoinRoom",
-     "desc": "加入房間（u16 roomNo, u32 roomId, [u8 128旗標]，sub_4C4D93）",
+     "desc": "加入房間（sub_4C4D93 無密碼房：u16 roomNo, u32 roomId, [u8 if mode==128]；sub_4C7D37 密碼對話框 CSessionPasswdDlg：u16 roomNo, u32 roomId, [u8 if mode==128], str password, u8 nAcc × u8 charOr12 → S→C 80）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -7875,7 +7929,17 @@
        "key": "ReceiveInviteExchange",
        "text": " %s??? ????? ???????. ??? ????????"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4C4D93/0x4C7D37",
+      "fields": [
+       "u16 roomNo",
+       "u32 roomId",
+       "[u8 flag if channelMode==128]",
+       "password-dialog variant (0x4C7D37): str password, u8 nAcc (1..2), nAcc * u8 charOr12"
+      ],
+      "note": "0x4C4D93 joins passwordless rooms directly; 0x4C7D37 comes from CSessionPasswdDlg. Reply S2C 80 (1=WrongPassword, 2=CantJoinRoom, 0=stage 12 + deferred sync)."
+     }
     }
    ],
    "s2c": [
@@ -8065,8 +8129,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_78",
-     "desc": "",
+     "name": "Room_LeaveOrResultConfirm",
+     "desc": "準備室離房或結算畫面確認（空負載，sub_5AA580；客戶端本地切 stage 11 並觸發 CLobbyStage OnEnter 重送 64+80+301 → 伺服器回 S→C 78 在線名單，對同房成員廣播 103 離開+104 或房空時 86）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -8080,14 +8144,19 @@
        ],
        "fields": []
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x5AA580",
+      "fields": [],
+      "note": "Empty payload: prepare-room leave OR result-screen confirm. Client locally enters stage 11 (OnEnter re-sends 64+80); reply S2C 78 user list to self, 103+104 to remaining room members, or S2C 86 if room became empty."
+     }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_78",
-     "desc": "",
+     "name": "Lobby_UserList",
+     "desc": "頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 slot, u32 uid, str nick}；回應 C→S 80 分頁及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式）",
      "stages": [
       "CStage"
      ],
@@ -8121,7 +8190,15 @@
        ],
        "entry": "0x4017B1"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x5935DC",
+      "fields": [
+       "u32 count (<=12)",
+       "count * {u8 slot, u32 uid, str nick}"
+      ],
+      "note": "Channel user list page (reply to C2S 80 / C2S 78); identical to the tail of S2C 16."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -8213,7 +8290,7 @@
     {
      "proto": "TCP",
      "name": "Room_CreateResult",
-     "desc": "建立房間結果（CLobbyStage::sub_4C3F09：u8 code；0=成功→CNormalLobbyStrategy::sub_4CCE53 讀 u16 slot, u32 roomId, u8 f93, u8 f2002, u8 f2014 並切 stage=12；1..8 錯誤無額外負載：SameRoomExist/NoEmptySlot/CantCreateRoom/NoAuthority/InvalidGradeCreate/InvalidLucciCreate/DontHaveTMItemCreate）",
+     "desc": "建立房間結果（CLobbyStage::sub_4C3F09：u8 code；0=成功→CNormalLobbyStrategy::sub_4CCE53 讀 u16 roomNo（非 chief_slot！索引 180B 房間表）, u32 roomId, u8 mode, u8 f2002, u8 f2014 並切 stage=12；93+102+104 須延後至下一批發送；1..8 錯誤無額外負載：SameRoomExist/NoEmptySlot/CantCreateRoom/NoAuthority/InvalidGradeCreate/InvalidLucciCreate/DontHaveTMItemCreate）",
      "stages": [
       "CLobbyStage"
      ],
@@ -8236,8 +8313,9 @@
       "func": "0x4C3F09/0x4CCE53",
       "fields": [
        "u8 code",
-       "if code==0: u16 slot, u32 roomId, u8 mode, u8 f2002, u8 f2014"
-      ]
+       "if code==0: u16 roomNo (180B room-table index, NOT chief slot), u32 roomId, u8 mode, u8 f2002, u8 f2014"
+      ],
+      "note": "Switches client to stage 12 (CPrepareStage); 93+102+104 MUST be sent in a later TCP batch."
      }
     }
    ],
@@ -8294,8 +8372,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Lobby_RoomAction80",
-     "desc": "大廳房間操作（u16，sub_4A496F）",
+     "name": "Lobby_UserPageReq",
+     "desc": "CLobbyStage OnEnter（sub_4C99DC → sub_4A496F）請求頻道在線玩家分頁（u16 startUserIdx → S→C 78 sub_5935DC 名單）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -8321,14 +8399,21 @@
      ],
      "owner_classes": [
       "CLobbyStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4C99DC/0x4A496F",
+      "fields": [
+       "u16 startUserIdx"
+      ],
+      "note": "Reply S2C 78 (sub_5935DC channel user list) starting at startUserIdx."
+     }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
      "name": "Room_JoinResult",
-     "desc": "加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載；非 0=WrongPassword / CantJoinRoom / InvalidGrade / InvalidLucci 等）",
+     "desc": "加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載；1=WrongPassword, 2=CantJoinRoom(已滿/已開局), 其他=InvalidGrade / InvalidLucci 等）",
      "stages": [
       "CLobbyStage"
      ],
@@ -8350,8 +8435,9 @@
      "verified_layout": {
       "func": "0x4C77C2",
       "fields": [
-       "u8 code (0 = enter stage 12)"
-      ]
+       "u8 code (0 = enter stage 12; 1 = WrongPassword; 2 = CantJoinRoom)"
+      ],
+      "note": "On 0, existing room members need immediate 102/104(+85 mask 0x80); new member needs 93+102+104 deferred to next batch."
      }
     }
    ],
@@ -8409,7 +8495,7 @@
     {
      "proto": "TCP",
      "name": "Room_CreateNormal",
-     "desc": "一般大廳建立房間（u8 nPlayers × u8 charOr12 + u32 createFlags，CNormalLobbyStrategy::sub_4CCCE2 → S→C 79）",
+     "desc": "一般大廳快速/舊版建立房間（u8 nPlayers × u8 charOr12 + u32 createFlags，CNormalLobbyStrategy::sub_4CCCE2 → S→C 79）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -8584,8 +8670,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_82",
-     "desc": "",
+     "name": "Lobby_RoomUpsert",
+     "desc": "大廳房間目錄新增/完整更新（CLobbyStage::sub_4C1E57 → sub_4C1B1B：u16 roomNo, u32 roomId, str title, u8 hasPassword, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 curPlayers, u32 mapGroup, u8 fTail；僅 stage 11 處理，stage 10 會丟棄！）",
      "stages": [
       "CLobbyStage"
      ],
@@ -8654,7 +8740,25 @@
        ],
        "entry": "0x437FB8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4C1E57/0x4C1B1B",
+      "fields": [
+       "u16 roomNo",
+       "u32 roomId",
+       "str title",
+       "u8 hasPassword",
+       "u8 f20",
+       "u8 started",
+       "u16 mapId",
+       "u8 mode",
+       "u8 f2002",
+       "u8 curPlayers",
+       "u32 mapGroup",
+       "u8 fTail"
+      ],
+      "note": "CLobbyStage (stage 11) room directory upsert; dropped if received in stage 10."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -8991,8 +9095,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_85",
-     "desc": "",
+     "name": "Lobby_RoomMaskedUpdate",
+     "desc": "大廳房間遮罩更新（CLobbyStage::sub_4C3ED0 → sub_4C32E4：u16 roomNo, u32 roomId, u8 mask；嚴格依 01(started:u8)→02(mapId:u16,mapGroup:u32)→04(mode:u8)→08(f2002:u8)→20(hasPwd:u8)→10(title:str)→40(f39:u8)→80(title:str,hasPwd:u8,curPlayers:u8,zero:u8) 順序讀取）",
      "stages": [
       "CLobbyStage"
      ],
@@ -9015,7 +9119,24 @@
        ],
        "entry": "0x437FB8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4C3ED0/0x4C32E4",
+      "fields": [
+       "u16 roomNo",
+       "u32 roomId",
+       "u8 mask",
+       "if mask&0x01: u8 started",
+       "if mask&0x02: u16 mapId, u32 mapGroup",
+       "if mask&0x04: u8 mode",
+       "if mask&0x08: u8 f2002",
+       "if mask&0x20: u8 hasPassword",
+       "if mask&0x10: str title",
+       "if mask&0x40: u8 f39",
+       "if mask&0x80: str title, u8 hasPassword, u8 curPlayers, u8 zero"
+      ],
+      "note": "Wire order is FIXED as 01, 02, 04, 08, 20, 10, 40, 80 (note 0x20 BEFORE 0x10!)."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -9139,8 +9260,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_86",
-     "desc": "",
+     "name": "Lobby_RoomRemove",
+     "desc": "大廳房間移除（sub_4C2722 → sub_4C20E9：u16 roomNo, u32 roomId；roomId 相符才清空目錄 inUse 旗標；注意與 C→S 86 準備室按鈕不同）",
      "stages": [
       "CLobbyStage"
      ],
@@ -9163,7 +9284,14 @@
        ],
        "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4C2722/0x4C20E9",
+      "fields": [
+       "u16 roomNo",
+       "u32 roomId"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -9211,8 +9339,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_87",
-     "desc": "",
+     "name": "Room_SelectMap",
+     "desc": "準備室房長選圖（u16 mapId, u32 mapGroup，sub_4D1E59 → S→C 109 + Lobby 85 mask 0x02）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -9264,11 +9392,12 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4DC78C",
+      "func": "0x4D1E59",
       "fields": [
        "u16 mapId",
        "u32 mapGroup"
-      ]
+      ],
+      "note": "Chief-only map select in prepare room (0x4B247D is CChattingStage variant). Broadcast S2C 109 in room + S2C 85(mask=0x02) to lobby."
      }
     }
    ],
@@ -9892,7 +10021,7 @@
     {
      "proto": "TCP",
      "name": "Room_SetTitle",
-     "desc": "修改房間名稱（str 房名，InvalidRoomName / CurseWarnMsg → S→C 93）",
+     "desc": "修改房間名稱（str 房名，InvalidRoomName / CurseWarnMsg → S→C 93 + Lobby 85 mask 0x10）",
      "default_mode": 2,
      "site_count": 3,
      "variants": [
@@ -9986,8 +10115,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_95",
-     "desc": "",
+     "name": "Prepare_SlotGridAction",
+     "desc": "準備室槽位格點動作（u8 slot, u8 a3, u8 a4, u16 a5，CPrepareStageGuild::sub_4D2716；注意 CGameStage/CItemBoxOwner 另有同號 C→S 95 變體）",
      "default_mode": 2,
      "site_count": 6,
      "variants": [
@@ -10171,7 +10300,17 @@
      "owner_classes": [
       "CChattingStage",
       "CPrepareStageGuild"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D2716",
+      "fields": [
+       "u8 slot",
+       "u8 a3",
+       "u8 a4",
+       "u16 a5"
+      ],
+      "note": "Prepare-stage variant (CChattingStage 0x4B1A3A same 5B); CGameStage/CItemBoxOwner also use C2S 95 with other layouts."
+     }
     }
    ],
    "s2c": []
@@ -18237,8 +18376,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_UdpFallbackSync",
-     "desc": "UDP 對等節點逾時回退 TCP（u8 peerInfo, u32 elapsedMs, u8 flag，CUDPPeerMan::sub_57BEF6）",
+     "name": "Game_UdpTimeoutReport",
+     "desc": "UDP 對等節點逾時回報（u8 peerSlot, u32 elapsedMs, u8 mode，CUDPPeerMan::sub_57BEF6）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -18280,7 +18419,16 @@
      ],
      "owner_classes": [
       "CUDPPeerMan"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x57BEF6",
+      "fields": [
+       "u8 peerSlot",
+       "u32 elapsedMs",
+       "u8 mode"
+      ],
+      "note": "Peer UDP timeout report -> mark udp_fallback for that peer."
+     }
     }
    ],
    "s2c": [
@@ -18453,8 +18601,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_149",
-     "desc": "",
+     "name": "Game_UdpFallbackNotify",
+     "desc": "UDP 對等節點回退 TCP 通知（u8 peerSlot，CUDPPeerMan::sub_57BEF6）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -18480,7 +18628,14 @@
      ],
      "owner_classes": [
       "CUDPPeerMan"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x57BEF6",
+      "fields": [
+       "u8 peerSlot"
+      ],
+      "note": "Peer UDP fallback notification (1 byte) -> mark udp_fallback for that peer."
+     }
     }
    ],
    "s2c": [
@@ -18778,8 +18933,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_153",
-     "desc": "",
+     "name": "Game_RoundSettle",
+     "desc": "回合結算並回準備室（CGameStage::sub_4F2D1A：u8 resultKind(==3 切 stage 19 結算畫面；!=3 直接切 stage 12), u8 f93, 最多 3×{u8 empty [if empty!=0: raw[3] slotBits]}；不可與切 stage 12 後的 93/102/104 同批，須延後發送）",
      "stages": [
       "CGameStage"
      ],
@@ -18802,7 +18957,16 @@
        ],
        "entry": "0x4B1398"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F2D1A",
+      "fields": [
+       "u8 resultKind (3 -> stage 19 result screen; else -> stage 12)",
+       "u8 f93",
+       "up to 3 * {u8 empty, [if empty!=0: raw[3] slotBits]}"
+      ],
+      "note": "Defer 93+102+104 (and lobby 85) until after the client processes 153 and returns to stage 12."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19678,7 +19842,7 @@
     {
      "proto": "TCP",
      "name": "Game_LoadReadyReq",
-     "desc": "遊戲載入/開局確認請求（無負載 → 客戶端回 C→S 145 u8=1，CGameStage::sub_4F672F）",
+     "desc": "遊戲載入/開局確認請求（空負載，CGameStage::sub_4F672F → 客戶端回 C→S 145 u8=1；僅 stage 13 CGameStage 處理，不可與 S→C 113 同 TCP 讀取批次發送，須等 C→S 14 或短延遲後單獨發送）",
      "stages": [
       "CGameStage"
      ],
@@ -28432,11 +28596,11 @@
       "u32 f12",
       "u32 f14",
       "u32 f16",
-      "u32 session_key1(f18)",
+      "u32 uid_v18 (sub_5D92B6, echoed in C2S 6)",
       "str account_id(f19)",
       "u8 f21",
-      "u32 session_key2(f23)",
-      "str f24",
+      "u32 v23_nonZero (sub_5D9300; 0 for ANY acct clears login state via sub_5D941A)",
+      "str nickname(f24, sub_5D9332)",
       "u32 f26",
       "u8 f28",
       "u16 f30",
