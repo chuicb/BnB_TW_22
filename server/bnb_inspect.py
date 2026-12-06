@@ -1199,7 +1199,7 @@ class PayloadDecoder:
                         for _ in range(n3):
                             r.u32(); r.u32(); r.u32()
                         add(p + ".accessories", "CSlotAccessoryPacket", f"n1={n1}, n2={n2}, n3={n3}", 0)
-                add("f1746", "u32", r.u32())
+                add("itemSeed", "u32(CItemBoxOwner LCG)", f"0x{(v := r.u32()):08X}", v)
                 mid = r.u16()
                 local = self._map_name(mid)
                 add("mapId", "u16", f"{mid} ({local})" if local else mid, mid)
@@ -1227,7 +1227,7 @@ class PayloadDecoder:
                 return self._finish("Game_LoadMap (sub_4D9F8A)", out, r, payload)
 
             if direction == "s2c" and op == 135:
-                add("mapSeed", "u32", f"0x{r.u32():08X}")
+                add("clockSeed", "u32(CGameClock+20)", f"0x{(v := r.u32()):08X}", v)
                 add("localSlot", "u32", r.u32())
                 add("timer1Sec", "u32", r.u32())
                 add("timer2Sec", "u32", r.u32())

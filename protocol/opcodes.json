@@ -12594,7 +12594,7 @@
        "u8 col",
        "u16 delayTicks (0=detonate now)"
       ],
-      "note": "6B sent immediately (sub_57B757) when a moving/thrown bomb gets stuck or a dart hits a bomb (delay = 1200*dist/1000 - 2*lag). delay==0 -> broadcast S2C 137 kind=1 to detonate."
+      "note": "6B sent immediately (sub_57B757) when a moving/thrown bomb gets stuck or a dart hits a bomb (delay = 1200*dist/1000 - 2*lag). Server accepts only live resting bombs at matching (row,col); delay==0 -> snapshot chain blast -> batched S2C 137 kind=1. Reference server also runs a 3.5s fallback fuse (--fuse-fallback, 0=disable) cancelled on detonation/round end."
      }
     }
    ],
@@ -12754,7 +12754,7 @@
        "u8 toCol",
        "u8 slot"
       ],
-      "note": "6B. Sent only after >5 consecutive identical push frames (anti-jitter). Client did NOT move the object locally: server must broadcast S2C 140 (same 6B) to ALL members including sender. Server validates against .i16 MovableBox list (sub_4E7716/sub_4E3C56): matching objKey at (fromRow,fromCol), Manhattan dist 1, target in bounds & not static wall / occupied by box, bomb or player."
+      "note": "6B. Sent only after >5 consecutive identical push frames (anti-jitter). Client did NOT move the object locally: server must broadcast S2C 140 (same 6B) to ALL members including sender. Server validates against .i16 MovableBox list (sub_4E7716/sub_4E3C56): matching objKey at (fromRow,fromCol), Manhattan dist 1, target in bounds & not static wall / occupied by box, bomb or player. Pre-assigned (instId,typeId) moves with the box."
      }
     }
    ],
@@ -12964,7 +12964,7 @@
        "u8 col (px/40)",
        "u8 row (py/40)"
       ],
-      "note": "3B per-slot 10-entry dedup queue when colliding/kicking a bomb. NOTE col comes BEFORE row (sub_449C1D)."
+      "note": "3B per-slot 10-entry dedup queue when colliding/kicking a bomb. NOTE col comes BEFORE row (sub_449C1D). Server infers kick dir from live bomb at (row,col): 0=Left,1=Up,2=Right,3=Down; predicts rest cell internally (solid cells & other live bombs block) and broadcasts S2C 139 (with the START cell) to ALL."
      }
     }
    ],
@@ -13994,7 +13994,7 @@
        "if act==4: u8 targetSlot (255=self), u8 count, count * {u8 row, u8 col, u8 instId} (sub_4E1424)",
        "if act in {6,11}: (no tail)"
       ],
-      "note": "Trap/death/item-pickup action — normal balloon placement is C2S 107, NOT act=3! Relay to other members as S2C 144 (sub_4F267E). Total = 5B (act 6/11), 7B (act 3), 7+3n B (act 4), 13B (act 1/2)."
+      "note": "Trap/death/item-pickup action — normal balloon placement is C2S 107, NOT act=3! Relay to other members as S2C 144 (sub_4F267E). act==4: server keeps only instIds currently on ground at exact (row,col), consumes them first-come-first-served, and strips fabricated/duplicate/burned claims (re-packed count may be 0). Total = 5B (act 6/11), 7B (act 3), 7+3n B (act 4), 13B (act 1/2)."
      }
     }
    ],
@@ -14002,7 +14002,7 @@
     {
      "proto": "TCP",
      "name": "Game_LoadMap",
-     "desc": "準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 f1746, u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 \"Map/\"，如 mapId=298 → \"Village00\"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002, u8 f2041, u8 n, n×{u8 slot, u8 f561(sub_4D1F8F), u8 f489(sub_4D1F55), u8 f525(sub_4D1F72), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 f489!=-1、空槽 f489==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage）",
+     "desc": "準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 itemSeed(j[1746]，CItemBoxOwner LCG 種子 sub_58605B/585B7F 預分配破箱道具), u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 \"Map/\"，如 mapId=298 → \"Village00\"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002, u8 f2041, u8 n, n×{u8 slot, u8 f561(sub_4D1F8F), u8 f489(sub_4D1F55), u8 f525(sub_4D1F72), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 f489!=-1、空槽 f489==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage）",
      "stages": [
       "CPrepareStage"
      ],
@@ -14036,7 +14036,7 @@
       "func": "0x4D9F8A",
       "fields": [
        "if sub_59DC29() [channelMode 43..71]: 8 * {u8 empty; if empty!=0: raw[3] slotBits; else: u32 uid, CUser(sub_4A42E8: str nick,u8,u8,u32,u16,u32,u32,u32,u32,u8,u16,u16,u16,u16), raw[3] slotBits, u8 f40, [Feat15=T: str,u32], CSlotAccessoryPacket(0x437484)}",
-       "u32 f1746",
+       "u32 itemSeed (j[1746]; CItemBoxOwner LCG seed for deterministic pre-assigned box drops)",
        "u16 mapId",
        "str mapName (prefix of Fx.idx Map/<name> without \"Map/\", e.g. mapId=298 -> \"Village00\")",
        "u32 mapGroup (sub_4DD5CF()==1 -> j[2040])",
@@ -14048,7 +14048,7 @@
        "u8 hasEsfn",
        "if hasEsfn!=0: smartstream(esfn.ssd)"
       ],
-      "note": "Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8 (occupied: f561=f489=f525=slot, val=0; empty: all -1, val=-1) to satisfy sub_4D2A35 unconditionally."
+      "note": "Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8 (occupied: f561=f489=f525=slot, val=0; empty: all -1, val=-1) to satisfy sub_4D2A35 unconditionally. itemSeed seeds MSVC LCG ((214013*s+2531011)>>16)&0x7FFF: server builds 32,768-entry 0xFF type table from Attr/ItemAttr weights + .i16 overrides (poolCount<125) and row-major pre-assigns (instId,typeId) to boxes/spots (server/bnb_sim.py)."
      }
     }
    ],
@@ -17236,7 +17236,7 @@
     {
      "proto": "TCP",
      "name": "Game_RoundStart",
-     "desc": "回合開始與 UDP 中繼/Peer 表（CGameStage::sub_4F2065：u32 mapSeed, u32 localSlot, u32 timer1Sec, u32 timer2Sec, u32 f16188, u8 flag, u32 relayIpLE(經 htonl 後為 in_addr，同 S→C 7 位元組序), u16 relayPort, u8 udpMode, 固定 10×{u8 present [+ 3×{u32 ipNet(直接傳 sub_693B50，不再 htonl，即網路位元組序 u32), u16 port}]}；生成 CGOStartGlyph START 動畫、重設 UDP 序號表為 255）",
+     "desc": "回合開始與 UDP 中繼/Peer 表（CGameStage::sub_4F2065：u32 clockSeed(CGameClock+20 @ map+209188，非掉寶種子), u32 localSlot, u32 timer1Sec, u32 timer2Sec, u32 f16188, u8 flag, u32 relayIpLE(經 htonl 後為 in_addr，同 S→C 7 位元組序), u16 relayPort, u8 udpMode, 固定 10×{u8 present [+ 3×{u32 ipNet(直接傳 sub_693B50，不再 htonl，即網路位元組序 u32), u16 port}]}；生成 CGOStartGlyph START 動畫、重設 UDP 序號表為 255）",
      "stages": [
       "CGameStage"
      ],
@@ -17283,7 +17283,7 @@
      "verified_layout": {
       "func": "0x4F2065",
       "fields": [
-       "u32 mapSeed",
+       "u32 clockSeed (CGameClock+20 @ map+209188; NOT the drop seed)",
        "u32 localSlot",
        "u32 timer1Sec (*1000)",
        "u32 timer2Sec (*1000)",
@@ -17294,7 +17294,7 @@
        "u8 udpMode",
        "10 * {u8 present, [if present!=0: 3 * {u32 ipNet (network-order u32, NO htonl), u16 port}]}"
       ],
-      "note": "Spawns CGOStartGlyph, sets localSlot (this+64032), resets per-slot UDP seq to 255. Include server ip:udpPort in candidate addrs so sub_5EC595 accepts relayed datagrams."
+      "note": "Spawns CGOStartGlyph, sets localSlot (this+64032), resets per-slot UDP seq to 255. Include server ip:udpPort in candidate addrs so sub_5EC595 accepts relayed datagrams. arg0 clockSeed initializes CGameClock (map+209188+20), independent of itemSeed in S2C 113."
      }
     }
    ],
@@ -17478,7 +17478,7 @@
        "u8 count",
        "count * {u16 bombKey, u8 kind, [if kind==0: u32 val]}"
       ],
-      "note": "sub_4E0EC2 looks up bomb+112 == bombKey across all 10 owners x 114 slots. kind==1 detonates immediately (sub_442387(bomb,-1)); kind==0 runs sub_4E6AB4(map,bomb,val)."
+      "note": "sub_4E0EC2 looks up bomb+112 == bombKey across all 10 owners x 114 slots. kind==1 detonates immediately (sub_442387(bomb,-1)); kind==0 runs sub_4E6AB4(map,bomb,val). Client sub_4E6AB4 expands ALL chained bombs against ONE blocker snapshot (visited=1 flame chains bombs & burns items, visited=2 stops ray on wall/box), breaks boxes after the wave (sub_5868BD) and locally spawns their pre-assigned drops: do NOT also send 142/151/181 for normal blast box-breaks. Batch up to 255 entries per S2C 137."
      }
     }
    ],
@@ -17846,9 +17846,10 @@
       "fields": [
        "u8 slotAct (low4=kicker slot, hi4=act: 0..3 kick dir sub_4425CF, >=4 throw/punch sub_442542(act-4))",
        "u16 bombKey",
-       "u8 row",
-       "u8 col"
-      ]
+       "u8 row (kick START cell)",
+       "u8 col (kick START cell)"
+      ],
+      "note": "dir 0=Left,1=Up,2=Right,3=Down (sub_4425CF); act>=4 is punch/throw with dir=act-4. row/col is the kick START (contact) cell: sub_4425CF(bomb,row,col,dir) re-anchors the bomb there and slides it frame-by-frame (sub_4428F7) until blocked. Server also predicts the rest cell internally (solid cells & other live bombs block) for blast arbitration. Broadcast to ALL members including sender."
      }
     }
    ],
@@ -18169,7 +18170,7 @@
        "u8 row",
        "u8 col"
       ],
-      "note": "3B break tile at map+76676+4*(row+15*col); null tile -> C2S 148 code=4."
+      "note": "3B break tile at map+76676+4*(row+15*col); null tile -> sub_4EAB99(slot,4) desync. Reserved for non-blast forced breaks (e.g. boss/skill): normal blast already breaks boxes locally inside sub_4E6AB4/sub_5868BD, so echoing 142 for a blast-broken box triggers desync code=4."
      }
     }
    ],
@@ -18373,7 +18374,7 @@
        "if act==15: [if sub_446195: u8 hasVal, if hasVal!=0: u32 val]",
        "if act in {2,6,7,8,10,11,13}: (no tail)"
       ],
-      "note": "Mirror broadcast of C2S 113 to OTHER members. NOTE act==3 in S2C 144 reads 1B flag, whereas C2S 113 act==3 sends 2B (targetSlot, flag) — server must drop targetSlot when re-packing act=3."
+      "note": "Mirror broadcast of C2S 113 to OTHER members. NOTE act==3 in S2C 144 reads 1B flag, whereas C2S 113 act==3 sends 2B (targetSlot, flag) — server must drop targetSlot when re-packing act=3. For act==4 (pickup) server arbitrates against live ground items: strip unknown/burned/already-picked instIds or cell mismatches and re-pack count (0 = none claimed)."
      }
     }
    ],
@@ -19159,7 +19160,7 @@
        "u8 groups",
        "groups * {u8 cellCnt, u16 attrKey, [if cellCnt>0: cellCnt * {u8 instId, u8 col, u8 row}]}"
       ],
-      "note": "Batch item drop; NOTE per-cell order is instId, col, row (col BEFORE row)."
+      "note": "Batch item drop; NOTE per-cell order is instId, col, row (col BEFORE row). Aborts the whole packet if target cell already has an item. Do NOT send for normal box-break drops (pre-assigned via itemSeed and spawned locally by sub_458500 on break)."
      }
     }
    ],

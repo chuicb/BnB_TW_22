@@ -81,6 +81,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
 import bnb_map as bmap
 import bnb_resources as br
+import bnb_sim as bsim
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = logging.getLogger("bnb.emu")
@@ -200,6 +201,20 @@ class BombState:
     flags: int = 0
     placed_at: float = 0.0
     alive: bool = True
+    fuse_handle: Optional[asyncio.TimerHandle] = None  # fallback fuse (cancelled on op109 / wave)
+    sliding_dir: int = -1  # -1 at rest; 0=Left, 1=Up, 2=Right, 3=Down while kicked (S->C 139)
+
+
+@dataclass
+class BoxState:
+    """Live breakable box (FixedBox or MovableBox) + its pre-assigned drop (sub_45DF51/DFE9)."""
+    row: int
+    col: int
+    tile_id: int
+    movable: bool
+    obj_key: int = -1      # MovableBox key (row-major index); -1 for FixedBox
+    inst_id: int = -1      # pre-assigned CItemBoxOwner slot (0..124), or -1 if empty
+    type_id: int = -1      # CItemAttr index (dword_929D70 stride 244B), or -1 if empty
 
 
 @dataclass
@@ -244,16 +259,18 @@ class Room:
     # Authoritative stage-13 state (reset on every round start / end).
     map_data: Optional[bmap.MapData] = None
     static_cells: Set[Tuple[int, int]] = field(default_factory=set)  # indestructible kind==1 (w x h expanded)
+    item_seed: int = 0  # u32 sent in S->C 113 before mapId -> CItemBoxOwner LCG seed (j[1746])
     initial_teams: Set[int] = field(default_factory=set)
     had_multiple_players: bool = False
     bombs: Dict[int, BombState] = field(default_factory=dict)  # bombKey -> BombState
     predicted_bombs: Dict[Tuple[int, int], int] = field(default_factory=dict)  # (slot, bombId) -> bombKey
     next_bomb_key: int = 1
-    # Pushable CGOTileMovableBox cells ONLY (kind==2 && d[2]!=0), seeded from .i16 for op110
-    # arbitration. Boxes break client-side with no C->S report, so these are NOT hard walls for
-    # op107/112 (a destroyed box must not leave a permanent server-side block).
+    # All live breakable boxes (FixedBox + MovableBox), kept in sync by server-side blast simulation.
+    boxes: Dict[Tuple[int, int], BoxState] = field(default_factory=dict)  # (row,col) -> BoxState
+    # Pushable CGOTileMovableBox cells ONLY (kind==2 && d[2]!=0), subset of `boxes` for op110.
     ground_objects: Dict[Tuple[int, int], GroundObjectState] = field(default_factory=dict)  # (row,col) -> obj
     items: Dict[int, DroppedItemState] = field(default_factory=dict)  # instId -> DroppedItemState
+    item_cells: Dict[Tuple[int, int], int] = field(default_factory=dict)  # (row,col) -> instId
     picked_items: Set[int] = field(default_factory=set)  # instIds already claimed (anti double-pickup)
     trapped_slots: Set[int] = field(default_factory=set)
     dead_slots: Set[int] = field(default_factory=set)
@@ -271,12 +288,22 @@ class Room:
                 return s
         return 0
 
-    def reset_round_state(self, map_data: Optional[bmap.MapData] = None) -> None:
+    def cancel_bomb_timers(self) -> None:
+        for b in self.bombs.values():
+            if b.fuse_handle is not None:
+                b.fuse_handle.cancel()
+                b.fuse_handle = None
+
+    def reset_round_state(self, map_data: Optional[bmap.MapData] = None, item_seed: int = 0,
+                          catalog: Optional[bsim.ItemCatalog] = None) -> None:
+        self.cancel_bomb_timers()
         self.bombs.clear()
         self.predicted_bombs.clear()
         self.next_bomb_key = 1
+        self.boxes.clear()
         self.ground_objects.clear()
         self.items.clear()
+        self.item_cells.clear()
         self.picked_items.clear()
         self.trapped_slots.clear()
         self.dead_slots.clear()
@@ -286,12 +313,25 @@ class Room:
         self.had_multiple_players = False
         self.round_ending = False
         self.map_data = map_data
+        self.item_seed = item_seed & 0xFFFFFFFF
         if map_data is not None:
             self.static_cells = set(map_data.static_cells)
+            plan = (bsim.plan_map_drops(map_data, catalog, self.item_seed)
+                    if catalog is not None and len(catalog) else None)
+            for mb in map_data.boxes.values():
+                pre = plan.box_items.get((mb.row, mb.col)) if plan is not None else None
+                iid = pre.inst_id if pre is not None else -1
+                tid = pre.type_id if pre is not None else -1
+                self.boxes[(mb.row, mb.col)] = BoxState(
+                    row=mb.row, col=mb.col, tile_id=mb.tile_id, movable=mb.movable,
+                    obj_key=mb.obj_key, inst_id=iid, type_id=tid)
             for box in map_data.movable_boxes.values():
                 self.ground_objects[(box.row, box.col)] = GroundObjectState(
                     obj_key=box.obj_key, row=box.row, col=box.col,
                     movable=True, tile_id=box.tile_id)
+            if plan is not None:
+                for (rr, cc), pre in plan.ground_items.items():
+                    self.spawn_item(pre.inst_id, pre.type_id, rr, cc)
 
     def is_hard_blocked(self, row: int, col: int) -> bool:
         """Out-of-bounds or indestructible static wall (CGameMap +114996 static part)."""
@@ -300,6 +340,37 @@ class Room:
         if self.map_data is not None:
             return not self.map_data.in_bounds(row, col) or (row, col) in self.static_cells
         return False
+
+    def is_solid(self, row: int, col: int) -> bool:
+        """Blocks movement/placement/sliding: static wall OR still-unbroken box (sub_4E27BF)."""
+        return self.is_hard_blocked(row, col) or (row, col) in self.boxes
+
+    def spawn_item(self, inst_id: int, type_id: int, row: int, col: int) -> Optional[DroppedItemState]:
+        if not (0 <= inst_id < MAX_INST_ID) or inst_id in self.picked_items:
+            return None
+        if not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS) or (row, col) in self.item_cells:
+            return None
+        self.remove_item(inst_id)
+        st = DroppedItemState(inst_id=inst_id, type_id=type_id, row=row, col=col)
+        self.items[inst_id] = st
+        self.item_cells[(row, col)] = inst_id
+        return st
+
+    def remove_item(self, inst_id: int) -> Optional[DroppedItemState]:
+        st = self.items.pop(inst_id, None)
+        if st is not None and self.item_cells.get((st.row, st.col)) == inst_id:
+            self.item_cells.pop((st.row, st.col), None)
+        return st
+
+    def break_box(self, row: int, col: int) -> Optional[DroppedItemState]:
+        """sub_45DA62 / sub_45DB25 (hp==1): clear blocker + spawn pre-assigned drop if active."""
+        box = self.boxes.pop((row, col), None)
+        if box is None:
+            return None
+        self.ground_objects.pop((row, col), None)
+        if 0 <= box.inst_id < MAX_INST_ID and box.inst_id not in self.picked_items:
+            return self.spawn_item(box.inst_id, box.type_id, row, col)
+        return None
 
     @staticmethod
     def cell_of_px(px: int, py: int) -> Tuple[int, int]:
@@ -676,10 +747,15 @@ class BnBServer:
         self.load_request_delay = 0.25   # fallback delay for S->C 182 if client sends no op 14/150
         self.round_seconds = 180         # matches S->C 135 timer1/timer2
         self.round_end_delay = 4.0       # let clients play local WIN/LOSE UI before S->C 153
+        # Fallback fuse: normal blasts are triggered by the owner's C->S 109 (delay=0) at the exact
+        # client frame; if no 109 arrives (owner left / packet loss), detonate after this many sec.
+        self.fuse_fallback = 3.5
+        self._item_rng = random.Random()
 
         # MapId -> filename table reproduced from Fx.idx (CGameMapInfoList::sub_4E8597),
         # plus decrypted .i16 collision/spawn data from Fx.idd (CGameMap::sub_4E5845).
         self.map_repo: Optional[bmap.MapRepository] = None
+        self.item_catalog: Optional[bsim.ItemCatalog] = None
         try:
             self.map_repo = bmap.MapRepository(REPO_ROOT)
         except (OSError, bmap.MapFormatError) as exc:
@@ -804,6 +880,15 @@ class BnBServer:
             LOG.warning("[room %d] failed to load map %d (%s): %s",
                         room.room_id, room.map_id, room.map_name, exc)
             return None
+
+    def _load_item_catalog(self) -> Optional[bsim.ItemCatalog]:
+        if self.item_catalog is None and self.map_repo is not None:
+            try:
+                self.item_catalog = bsim.ItemCatalog.from_cdata(
+                    self.map_repo.read_cdata("Attr/ItemAttr"))
+            except (OSError, bmap.MapFormatError) as exc:
+                LOG.warning("Attr/ItemAttr unavailable (%s); box drop pre-allocation disabled", exc)
+        return self.item_catalog
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                             role: str = "login") -> None:
@@ -1650,17 +1735,15 @@ class BnBServer:
             if slot in room.dead_slots or slot in room.trapped_slots:
                 LOG.debug("[%s] op107 rejected: slot=%d trapped/dead", sess.peer, slot)
                 return
-            if room.is_hard_blocked(row, col):
-                LOG.debug("[%s] op107 rejected: indestructible wall at (%d,%d)",
+            # Live FixedBox & MovableBox cells are solid until a blast wave breaks them.
+            # Clients send C->S 109 BEFORE running sub_4E6AB4 locally (sub_443339), so by the
+            # time any client can stand on a broken box's cell the server has already cleared it.
+            if room.is_solid(row, col):
+                LOG.debug("[%s] op107 rejected: solid wall/box at (%d,%d)",
                           sess.peer, row, col)
                 return
-            # Breakable boxes (FixedBox AND MovableBox) are destroyed by blast client-side with
-            # NO C->S report, so once a map is loaded we must NOT treat possibly-destroyed boxes
-            # in ground_objects as blocking placement (only live bombs block).
-            occupied = (room.bomb_at(row, col) is not None
-                        or (room.map_data is None and (row, col) in room.ground_objects))
-            if occupied:
-                LOG.debug("[%s] op107 rejected: cell (%d,%d) occupied", sess.peer, row, col)
+            if room.bomb_at(row, col) is not None:
+                LOG.debug("[%s] op107 rejected: cell (%d,%d) occupied by bomb", sess.peer, row, col)
                 return
             dest_row, dest_col = row, col
         else:
@@ -1669,8 +1752,8 @@ class BnBServer:
                 LOG.warning("[%s] op107 kick/throw target (%d,%d) out of bounds; dropped",
                             sess.peer, row2, col2)
                 return
-            if room.is_hard_blocked(row2, col2):
-                LOG.debug("[%s] op107 kick/throw target (%d,%d) is a hard wall; dropped",
+            if room.is_solid(row2, col2):
+                LOG.debug("[%s] op107 kick/throw target (%d,%d) is a solid wall/box; dropped",
                           sess.peer, row2, col2)
                 return
             occupant = room.bomb_at(row2, col2)
@@ -1681,13 +1764,16 @@ class BnBServer:
             src_bomb = room.bomb_at(row, col)
             if src_bomb is not None:
                 src_bomb.alive = False
+                self._cancel_bomb_fuse(src_bomb)
             dest_row, dest_col = row2, col2
 
         key = room.alloc_bomb_key()
-        room.bombs[key] = BombState(
+        bomb = BombState(
             bomb_key=key, bomb_id=bomb_id, owner_slot=slot, row=dest_row, col=dest_col,
             power=power, bomb_type=bomb_type, flags=flags, placed_at=time.monotonic())
+        room.bombs[key] = bomb
         room.predicted_bombs[(slot, bomb_id)] = key
+        self._schedule_bomb_fuse(room, bomb)
         LOG.info("[room %d] op107 BombPlace slot=%d bombId=%d cell=(%d,%d)->(%d,%d) power=%d key=%d%s",
                  room.room_id, slot, bomb_id, row, col, dest_row, dest_col, power, key,
                  " (kick/throw)" if ext is not None else "")
@@ -1705,14 +1791,103 @@ class BnBServer:
             w.u8(ext[0]).u8(ext[1]).u8(ext[2])
         w.u16(bomb_key).u16(extra10 & 0xFFFF).u8(0)  # v13[1] bombKey, v13[10], v13[11]=0
 
-    def _detonate_bomb(self, room: Room, bomb: BombState, reason: str) -> None:
-        if not bomb.alive:
+    @staticmethod
+    def _cancel_bomb_fuse(bomb: BombState) -> None:
+        if bomb.fuse_handle is not None:
+            bomb.fuse_handle.cancel()
+            bomb.fuse_handle = None
+
+    def _schedule_bomb_fuse(self, room: Room, bomb: BombState) -> None:
+        if self.fuse_fallback <= 0:
             return
-        bomb.alive = False
-        LOG.info("[room %d] detonate bombKey=%d at (%d,%d) owner=%d (%s)",
-                 room.room_id, bomb.bomb_key, bomb.row, bomb.col, bomb.owner_slot, reason)
-        # S->C 137 (sub_4EC8CB): count=1, u16 bombKey, u8 kind=1 -> sub_442387(bomb, -1)
-        self._room_send(room, 137, lambda w, _m: w.u8(1).u16(bomb.bomb_key).u8(1))
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # synchronous unit-test call without an event loop
+        bomb.fuse_handle = loop.call_later(
+            self.fuse_fallback, self._on_fuse_expired, room.room_id, bomb.bomb_key)
+
+    def _on_fuse_expired(self, room_id: int, bomb_key: int) -> None:
+        room = self.rooms.get(room_id)
+        if room is None or not room.round_started or room.round_ending:
+            return
+        bomb = room.bombs.get(bomb_key)
+        if bomb is None:
+            return
+        bomb.fuse_handle = None
+        if bomb.alive:
+            self._explode_wave(room, [bomb], reason="fuse_fallback")
+
+    def _detonate_bomb(self, room: Room, bomb: BombState, reason: str) -> None:
+        self._explode_wave(room, [bomb], reason=reason)
+
+    def _explode_wave(self, room: Room, seeds: List[BombState], reason: str) -> None:
+        """Server-authoritative chain blast (sub_4E6AB4): expand all chained bombs against one
+        blocker snapshot, burn items on flame cells, then break boxes on blocked cells and drop
+        their pre-assigned (instId, typeId).
+
+        Wire authority split (verified against client receivers):
+          - Broadcast ONE batched S->C 137 for all ignited bombs (safe: sub_4EC8CB skips bombs
+            that already exploded locally via sub_4E0EC2 lookup failure / bomb[8]==0).
+          - NEVER send S->C 142 / 151 / 181 here: every client already ran sub_4E6AB4 locally with
+            the same S->C 113 itemSeed, broke the same boxes, and spawned the same pre-assigned
+            drops via sub_458500. S->C 142 on an already-null cell triggers sub_4EAB99(slot, 4),
+            and S->C 151 aborts the entire packet if any target cell already holds an item.
+        """
+        live_seeds = [b for b in seeds if b.alive]
+        if not live_seeds:
+            return
+        seed_keys = {b.bomb_key for b in live_seeds}
+        md = room.map_data
+        width = md.width if md is not None else GRID_COLS
+        height = md.height if md is not None else GRID_ROWS
+        blocked = set(room.static_cells) | set(room.boxes)
+        others: Dict[Tuple[int, int], bsim.BlastBomb] = {}
+        for b in room.bombs.values():
+            if b.alive and b.bomb_key not in seed_keys:
+                others.setdefault((b.row, b.col), bsim.BlastBomb(
+                    bomb_key=b.bomb_key, row=b.row, col=b.col, power=b.power))
+        res = bsim.compute_blast(
+            [bsim.BlastBomb(bomb_key=b.bomb_key, row=b.row, col=b.col, power=b.power)
+             for b in live_seeds],
+            others, blocked, width=width, height=height)
+        keys = [k for k in res.ignited_keys if room.bombs.get(k) is not None and room.bombs[k].alive]
+        if not keys:
+            return
+        for k in keys:
+            b = room.bombs[k]
+            b.alive = False
+            b.sliding_dir = -1
+            self._cancel_bomb_fuse(b)
+
+        burned: List[int] = []
+        for cell in res.flame_cells:
+            iid = room.item_cells.get(cell)
+            if iid is not None:
+                room.remove_item(iid)
+                room.picked_items.add(iid)  # sub_587EDD(owner, instId, -1): permanently inactive
+                burned.append(iid)
+
+        broken: List[Tuple[int, int]] = []
+        spawned: List[Tuple[int, int, int]] = []
+        for rr, cc in sorted(res.hit_blocker_cells):
+            if (rr, cc) in room.boxes:
+                drop = room.break_box(rr, cc)
+                broken.append((rr, cc))
+                if drop is not None:
+                    spawned.append((drop.inst_id, drop.type_id, rr * 16 + cc))
+
+        LOG.info("[room %d] blast (%s) bombs=%s flames=%d brokenBoxes=%s drops=%s burnedItems=%s",
+                 room.room_id, reason, keys, len(res.flame_cells), broken,
+                 [(iid, tid, code // 16, code % 16) for iid, tid, code in spawned], burned)
+        if len(keys) > 255:
+            for start in range(0, len(keys), 255):
+                chunk = keys[start:start + 255]
+                self._room_send(room, 137, lambda w, _m, c=chunk: (
+                    w.u8(len(c)), [w.u16(k).u8(1) for k in c]))
+        else:
+            self._room_send(room, 137, lambda w, _m: (
+                w.u8(len(keys)), [w.u16(k).u8(1) for k in keys]))
 
     def _handle_bomb_hit_or_stuck(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
         """C->S 109 (CGOBomb::sub_443339 / dart hit): u16 bombKey, u8 row, u8 col, u16 delay."""
@@ -1724,13 +1899,16 @@ class BnBServer:
         if bomb is None or not bomb.alive:
             LOG.debug("[%s] op109 unknown/dead bombKey=%d; ignored", sess.peer, bomb_key)
             return
-        if 0 <= row < GRID_ROWS and 0 <= col < GRID_COLS:
+        if (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS
+                and not room.is_solid(row, col)
+                and (room.bomb_at(row, col) in (None, bomb))):
             bomb.row, bomb.col = row, col
+            bomb.sliding_dir = -1
         if delay == 0:
-            self._detonate_bomb(room, bomb, reason=f"op109 stuck/dart by slot={sess.slot}")
+            self._explode_wave(room, [bomb], reason=f"op109 by slot={sess.slot}")
         else:
             LOG.debug("[room %d] op109 bombKey=%d rest=(%d,%d) delayTicks=%d",
-                      room.room_id, bomb_key, row, col, delay)
+                      room.room_id, bomb_key, bomb.row, bomb.col, delay)
 
     def _handle_push_ground_object(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
         """C->S 110 (sub_4E8D41) -> S->C 140 (sub_4EC806 -> sub_4E7716) to ALL incl. sender."""
@@ -1762,11 +1940,11 @@ class BnBServer:
             LOG.debug("[room %d] op110 objKey mismatch at (%d,%d): got=%d known=%d; rejected",
                       room.room_id, fr, fc, obj_key, known.obj_key)
             return
-        if room.is_hard_blocked(tr, tc):
-            LOG.debug("[room %d] op110 target (%d,%d) is a hard wall; rejected",
+        if room.is_solid(tr, tc):
+            LOG.debug("[room %d] op110 target (%d,%d) is a solid wall/box; rejected",
                       room.room_id, tr, tc)
             return
-        # sub_4E7716 checks sub_4E3C56(target) == nullptr (no other MovableBox on target).
+        # sub_4E7716 checks sub_4E3C56(target) == nullptr (no other box on target).
         if room.bomb_at(tr, tc) is not None or (tr, tc) in room.ground_objects:
             LOG.debug("[room %d] op110 target (%d,%d) occupied; rejected", room.room_id, tr, tc)
             return
@@ -1778,6 +1956,10 @@ class BnBServer:
         room.ground_objects.pop((fr, fc), None)
         room.ground_objects[(tr, tc)] = GroundObjectState(
             obj_key=eff_key, row=tr, col=tc, movable=True, tile_id=tile_id)
+        box_state = room.boxes.pop((fr, fc), None)
+        if box_state is not None:
+            box_state.row, box_state.col = tr, tc
+            room.boxes[(tr, tc)] = box_state  # pre-assigned (instId, typeId) travels with the box
         LOG.info("[room %d] op110 PushGroundObject slot=%d obj=%d (%d,%d)->(%d,%d)",
                  room.room_id, slot, obj_key, fr, fc, tr, tc)
         self._room_send(room, 140,
@@ -1786,8 +1968,8 @@ class BnBServer:
     def _handle_bomb_kick_touch(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
         """C->S 112 (sub_4E8C5B: slot, col, row) -> S->C 139 (sub_4EC6AE: slot|dir<<4, key, row, col).
 
-        Direction table (sub_4425CF + n2 / dword_91D7BC):
-          0 = left (dc=-1), 1 = right (dc=+1), 2 = up (dr=-1), 3 = down (dr=+1).
+        Direction enum (sub_44FB05 lines 94667..94680 + n2@0x91D7B8 / dword_91D7BC@0x91D7BC):
+          0 = Left (dc=-1), 1 = Up (dr=-1), 2 = Right (dc=+1), 3 = Down (dr=+1).
         Neither sender nor peers ran sub_4425CF locally, so broadcast includes the sender.
         """
         req_slot = r.u8()
@@ -1819,18 +2001,29 @@ class BnBServer:
             dy = 40 * row - py
             dr, dc = (1 if dy > 0 else -1 if dy < 0 else 0), (1 if dx > 0 else -1 if dx < 0 else 0)
         if abs(dc) >= abs(dr) and dc != 0:
-            direction = 1 if dc > 0 else 0
+            direction = 2 if dc > 0 else 0
         elif dr != 0:
-            direction = 3 if dr > 0 else 2
+            direction = 3 if dr > 0 else 1
         else:
             return
-        sdr, sdc = ((0, -1), (0, 1), (-1, 0), (1, 0))[direction]
-        if room.is_hard_blocked(row + sdr, col + sdc):
-            LOG.debug("[%s] op112 kick dir=%d from (%d,%d) faces hard wall; ignored",
-                      sess.peer, direction, row, col)
+        sdr, sdc = bsim.GAME_DIRS[direction]
+        if room.is_solid(row + sdr, col + sdc):
+            LOG.debug("[%s] op112 kick dir=%d(%s) from (%d,%d) faces solid wall/box; ignored",
+                      sess.peer, direction, bsim.DIR_NAMES[direction], row, col)
             return
-        LOG.info("[room %d] op112 BombKick slot=%d bombKey=%d cell=(%d,%d) dir=%d",
-                 room.room_id, slot, bomb.bomb_key, row, col, direction)
+        # Predict the slide destination (sub_442948 / sub_4428F7) so blast simulation knows where
+        # this bomb rests even before/without the owner's C->S 109 report.
+        width = room.map_data.width if room.map_data is not None else GRID_COLS
+        height = room.map_data.height if room.map_data is not None else GRID_ROWS
+        rest = bsim.slide_destination(
+            row, col, direction, room.is_solid,
+            lambda rr, cc: (room.bomb_at(rr, cc) not in (None, bomb)),
+            width=width, height=height)
+        bomb.row, bomb.col = rest
+        bomb.sliding_dir = direction
+        LOG.info("[room %d] op112 BombKick slot=%d bombKey=%d cell=(%d,%d) dir=%d(%s) -> rest=(%d,%d)",
+                 room.room_id, slot, bomb.bomb_key, row, col, direction,
+                 bsim.DIR_NAMES[direction], rest[0], rest[1])
         self._room_send(room, 139, lambda w, _m: (
             w.u8((direction << 4) | (slot & 0x0F)).u16(bomb.bomb_key).u8(row).u8(col)))
 
@@ -1892,15 +2085,20 @@ class BnBServer:
             rejected = 0
             for _ in range(cnt):
                 row, col, inst_id = r.u8(), r.u8(), r.u8()
-                known_item = room.items.get(inst_id)
-                if known_item is not None and (known_item.row, known_item.col) != (row, col):
-                    rejected += 1
-                    continue
                 if inst_id in room.picked_items or inst_id >= MAX_INST_ID:
                     rejected += 1
                     continue
+                known_item = room.items.get(inst_id)
+                if room.map_data is not None:
+                    # Server simulates box drops & flame burns: reject unknown / burned / moved ids.
+                    if known_item is None or (known_item.row, known_item.col) != (row, col):
+                        rejected += 1
+                        continue
+                elif known_item is not None and (known_item.row, known_item.col) != (row, col):
+                    rejected += 1
+                    continue
                 room.picked_items.add(inst_id)
-                room.items.pop(inst_id, None)
+                room.remove_item(inst_id)
                 claimed.append((row, col, inst_id))
             LOG.info("[room %d] op113 act=4 pickup slot=%d target=%d claimed=%s rejected=%d",
                      room.room_id, slot, target, claimed, rejected)
@@ -2329,9 +2527,13 @@ class BnBServer:
             w.string("")                   # TW Feat(15)=T: CUser+228
             w.u32(0)                       # CUser+252
             self._write_empty_accessories(w)       # CSlotAccessoryPacket (7 zero bytes)
-        # 2) Map identity: strncmp(rxMapName, sub_4E7DCE(dword_96EB1C, mapId), strlen(rxMapName)) == 0
-        w.u32(0)                           # j_1[1746]
-        w.u16(room.map_id)                 # j_1 + 1728
+        # 2) Box-drop LCG seed + map identity.
+        #    j_1[1746] -> CItemBoxOwner+8 (sub_5868BD): MSVC LCG seed for ALL box pre-assignments.
+        #    Server picks it so every client AND the server pre-compute identical (instId, typeId).
+        if not room.item_seed:
+            room.item_seed = self._item_rng.getrandbits(32) or 1
+        w.u32(room.item_seed)              # j_1[1746] = itemSeed
+        w.u16(room.map_id)                 # j_1 + 1728 (strncmp rxMapName vs sub_4E7DCE)
         w.string(room.map_name)            # e.g. "Village00" for mapId 298 in Fx.idx
         # 3) Map group + per-slot spawn/team indices.
         #    sub_4D2A35(k) requires f489 (sub_4D1F55) != -1 for occupied slots and == -1 for empty!
@@ -2365,7 +2567,10 @@ class BnBServer:
             room.round_end_handle.cancel()
             room.round_end_handle = None
         md = self._load_room_map(room)
-        room.reset_round_state(md)
+        if not room.item_seed:
+            room.item_seed = self._item_rng.getrandbits(32) or 1
+        item_seed = room.item_seed
+        room.reset_round_state(md, item_seed=item_seed, catalog=self._load_item_catalog())
         room.had_multiple_players = len(room.members) >= 2
         room.initial_teams = {m.team for m in room.members.values()}
         for s, _m in room.members.items():
@@ -2373,21 +2578,23 @@ class BnBServer:
                 sp = md.spawn_for_slot(s)
                 room.player_pos[s] = (sp.px, sp.py)
         if md is not None:
-            LOG.info("[room %d] map %s loaded: %dx%d spawns=%d staticWalls=%d movableBoxes=%d fixedBoxes=%d",
+            preassigned = sum(1 for bx in room.boxes.values() if bx.inst_id >= 0)
+            LOG.info("[room %d] map %s loaded: %dx%d spawns=%d staticWalls=%d movableBoxes=%d "
+                     "fixedBoxes=%d itemSeed=%#010x boxDrops=%d groundDrops=%d",
                      room.room_id, md.name, md.width, md.height, len(md.spawns),
                      len(md.static_cells), len(md.movable_boxes),
-                     len(md.boxes) - len(md.movable_boxes))
+                     len(md.boxes) - len(md.movable_boxes), item_seed, preassigned, len(room.items))
         relay_port = self.udp_port or 0
         relay_ip_le = ip_to_wire_u32(self.redirect_ip) if relay_port else 0
         # Candidate IPs in the 10-slot loop go straight to sub_693B50 (no htonl in sub_5ECD63),
         # so they are network-order u32 (0x7F000001 for 127.0.0.1), unlike relayIpLE above.
         cand_ip_net = struct.unpack(">I", socket.inet_aton(self.redirect_ip))[0] if relay_port else 0
-        seed = 0x5EED0000 | (room.room_id & 0xFFFF)
+        clock_seed = 0x5EED0000 | (room.room_id & 0xFFFF)
         LOG.info("[room %d] all players loaded -> S->C 135 Game_RoundStart (relay=%s:%d)",
                  room.room_id, self.redirect_ip, relay_port)
         for member in room.members.values():
             w = bc.PacketWriter(135, member.s2c_mode)
-            w.u32(seed)                    # mapSeed -> sub_4E07A2(+209188)
+            w.u32(clock_seed)              # CGameClock+20 -> sub_4E07A2(map+209188) (NOT an RNG)
             w.u32(member.slot)             # this[16008] -> this+64032 (localSlot)
             w.u32(self.round_seconds)      # this[16009] (*1000 ms)
             w.u32(self.round_seconds)      # this[16010] (*1000 ms)
@@ -2594,6 +2801,7 @@ class BnBServer:
             if room.round_end_handle is not None:
                 room.round_end_handle.cancel()
                 room.round_end_handle = None
+            room.cancel_bomb_timers()
             self.rooms.pop(old_room_id, None)
             LOG.info("room %d closed (empty)", old_room_id)
             self.broadcast_lobby_room_remove(room.room_no, old_room_id)
@@ -2856,7 +3064,7 @@ def read_game_load_map(r: bc.PacketReader) -> dict:
             acc = read_slot_accessories(r)
             slots.append({"slot": s, "occupied": True, "uid": uid, "user": user, "bits": bits,
                           "f40": f40, "guild": guild, "f252": f252, "acc": acc})
-    f1746 = r.u32()
+    item_seed = r.u32()  # j[1746] -> CItemBoxOwner LCG seed (sub_5868BD)
     map_id = r.u16()
     map_name = r.string()
     map_group = r.u32()
@@ -2866,7 +3074,8 @@ def read_game_load_map(r: bc.PacketReader) -> dict:
     has_esfn = r.u8()
     esfn = r.smartstream() if has_esfn else None
     return {
-        "slots": slots, "f1746": f1746, "map_id": map_id, "map_name": map_name,
+        "slots": slots, "item_seed": item_seed, "f1746": item_seed,
+        "map_id": map_id, "map_name": map_name,
         "map_group": map_group, "f2002": f2002, "f2041": f2041, "spawns": spawns,
         "has_esfn": has_esfn, "esfn": esfn,
     }
@@ -2874,8 +3083,10 @@ def read_game_load_map(r: bc.PacketReader) -> dict:
 
 def read_round_start(r: bc.PacketReader) -> dict:
     """Byte-exact parser for S->C 135 (sub_4F2065)."""
+    clock_seed = r.u32()  # CGameClock+20 via sub_4E07A2 (elapsed-clock base, NOT an RNG seed)
     out = {
-        "seed": r.u32(), "local_slot": r.u32(), "timer1": r.u32(), "timer2": r.u32(),
+        "clock_seed": clock_seed, "seed": clock_seed,
+        "local_slot": r.u32(), "timer1": r.u32(), "timer2": r.u32(),
         "f16188": r.u32(), "flag": r.u8(), "relay_ip_le": r.u32(), "relay_port": r.u16(),
         "udp_mode": r.u8(),
     }
@@ -3350,6 +3561,50 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert not room_obj.bombs[1].alive
             assert len([b for b in room_obj.bombs.values() if b.alive]) == 0
 
+            # 13c2. Deterministic pre-assigned drops: S->C 113 itemSeed drives CItemBoxOwner plan;
+            #       breaking an item-bearing box exposes (instId,typeId) ONLY after blast; pickup
+            #       arbitrates real ground items and strips fabricated / duplicate instIds.
+            # (1,4) BoxRed was already broken by the power-2 bomb at (1,2) above -> 69 boxes left.
+            assert lm["item_seed"] == room_obj.item_seed and len(room_obj.boxes) == 69
+            drop_target = None
+            for (br_, bc_), bx in sorted(room_obj.boxes.items()):
+                if bx.inst_id < 0:
+                    continue
+                for dr_, dc_ in bsim.GAME_DIRS:
+                    ar_, ac_ = br_ + dr_, bc_ + dc_
+                    if 0 <= ar_ < 13 and 0 <= ac_ < 15 and not room_obj.is_solid(ar_, ac_):
+                        drop_target = (br_, bc_, ar_, ac_, bx.inst_id)
+                        break
+                if drop_target:
+                    break
+            assert drop_target is not None, "Village00 must expose an item-bearing box next to a floor cell"
+            br_, bc_, ar_, ac_, iid_ = drop_target
+            g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1237).u8(ar_).u8(ac_).u8(0).u8(0x01))
+            for g in (g1, g2):
+                _, r138d = await g.expect(138)
+                r138d.raw(16)
+                fl_ = r138d.u8()
+                if fl_ & 0x20:
+                    r138d.raw(3)
+                assert (r138d.u16(), r138d.u16(), r138d.u8(), r138d.remaining) == (2, 0, 0, 0)
+            g1.send(bc.PacketWriter(109, 2).u16(2).u8(ar_).u8(ac_).u16(0))
+            for g in (g1, g2):
+                _, r137d = await g.expect(137)
+                assert (r137d.u8(), r137d.u16(), r137d.u8(), r137d.remaining) == (1, 2, 1, 0)
+            assert (br_, bc_) not in room_obj.boxes and room_obj.item_cells[(br_, bc_)] == iid_
+            g1.send(bc.PacketWriter(113, 2).u8(0x40).u16(40 * bc_).u16(40 * br_ + 39)
+                    .u8(255).u8(1).u8(br_).u8(bc_).u8(iid_))
+            _, r144p = await g2.expect(144)
+            assert (r144p.u8(), r144p.u16(), r144p.u16(), r144p.u8(), r144p.u8()) == (
+                0x40, 40 * bc_, 40 * br_ + 39, 255, 1)
+            assert (r144p.u8(), r144p.u8(), r144p.u8(), r144p.remaining) == (br_, bc_, iid_, 0)
+            g2.send(bc.PacketWriter(113, 2).u8(0x41).u16(40 * bc_).u16(40 * br_ + 39)
+                    .u8(255).u8(2).u8(br_).u8(bc_).u8(iid_).u8(br_).u8(bc_).u8(250))
+            _, r144q = await g1.expect(144)
+            assert (r144q.u8(), r144q.u16(), r144q.u16(), r144q.u8(), r144q.u8(), r144q.remaining) == (
+                0x41, 40 * bc_, 40 * br_ + 39, 255, 0, 0)
+            assert iid_ in room_obj.picked_items and 250 not in room_obj.picked_items
+
             # 13d. Last-player-standing: g2(slot 1) pops via C->S 113 act=3 -> g1 gets 144 first,
             #      then after round_end_delay BOTH get S->C 153 -> stage 12 + deferred prepare sync.
             server.load_request_delay = 0.05
@@ -3383,8 +3638,12 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 _, r107b = await g.expect(107)
                 assert r107b.u8() == 0x11 and r107b.remaining == 0
             g1.send(bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0))
+            lm2 = None
             for g in (g1, g2):
-                await g.expect(109); await g.expect(113)
+                await g.expect(109)
+                _, r113b = await g.expect(113)
+                lm2 = read_game_load_map(r113b)
+                assert r113b.remaining == 0
             g1.send(bc.PacketWriter(14, 2).u32(1100).u32(1))
             for g in (g1, g2):
                 await g.expect(182)
@@ -3396,6 +3655,8 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             r85s2 = await g3.expect_push(85)
             assert (r85s2.u16(), r85s2.u32(), r85s2.u8(), r85s2.u8()) == (room_no, room_id, 1, 1)
             assert room_obj.round_started and room_obj.next_bomb_key == 1 and not room_obj.dead_slots
+            assert lm2 is not None and lm2["item_seed"] == room_obj.item_seed
+            assert len(room_obj.boxes) == 70 and not room_obj.items and not room_obj.picked_items
             server.load_request_delay = 0.05
 
             # 14. Mid-game C->S 78 leave from g2 -> g1 gets 157 then 153 (auto end: <2 players),
@@ -3450,7 +3711,7 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
           "op16/40/64, full map table 50, room dir 82/85/86, CCreateDlg 75, join 76, map 87->109, "
           "ready/team/char server-repacked, 93->109/113 (deferred 182) ->145->136/135, "
           "raw MTUDP 3B punch/type-1/1B ping(no pong)/CRC8, 149/147->125 relay negotiation, "
-          "i16 map walls/spawns + 107->138/110 reject/120->145/109->137, 113 pop->153 auto-settle + restart, "
+          "i16 map walls/spawns + itemSeed drops + 107->138/109->137 box-break/144 pickup, 113 pop->153 + restart, "
           "mid-game 78->157/153->prepare, "
           "prepare 78->78 + room remove 86) — stage-batch exact")
 
@@ -3469,6 +3730,8 @@ def main() -> None:
     ap.add_argument("--allow-solo", action="store_true", help="allow chief to start with 1 player")
     ap.add_argument("--auto-start", action="store_true", help="auto-start once all non-chief players are ready")
     ap.add_argument("--no-force-sync", action="store_true", help="only push Stage B resources when client version differs")
+    ap.add_argument("--fuse-fallback", type=float, default=3.5,
+                    help="seconds before server detonates a bomb if no C->S 109 arrives (0 = disable)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
@@ -3482,6 +3745,7 @@ def main() -> None:
                            udp_port=None if args.no_udp else args.udp_port,
                            force_resource_sync=not args.no_force_sync, channel_name=args.channel_name,
                            allow_solo=args.allow_solo, auto_start=args.auto_start, map_id=args.map_id)
+        server.fuse_fallback = max(0.0, args.fuse_fallback)
         login_srv, game_srv = await server.start_listeners(args.host)
         LOG.info("BnB TW login server listening on %s:%d", args.host, server.login_port)
         LOG.info("BnB TW channel/lobby server listening on %s:%d (advertised %s:%d)",

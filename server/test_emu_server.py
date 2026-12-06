@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
 import bnb_resources as br
+import bnb_sim as bsim
 import emu_server as emu
 
 logging.getLogger("bnb.emu").setLevel(logging.CRITICAL)
@@ -231,6 +232,60 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 _, r107 = await g.expect(107)
                 self.assertEqual((r107.u8(), r107.remaining), (0x11, 0))
         return g1, g2, room_id
+
+    async def _start_game(self, srv, map_id: int = 298, solo: bool = False):
+        srv.load_request_delay = 0.04
+        if solo:
+            srv.allow_solo = True
+            _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "solo", expect_ip=HOST)
+            g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
+            g1.send(bc.PacketWriter(75, 2).string("solo").string("")
+                    .u8(0).u8(1).u8(0).u8(0).u32(0))
+            _, r79 = await g1.expect(79)
+            self.assertEqual(r79.u8(), 0)
+            r79.u16()
+            room_id = r79.u32()
+            await g1.expect(93); await g1.expect(102); await g1.expect(104)
+            clients = [g1]
+        else:
+            g1, g2, room_id = await self._create_two_player_room(srv)
+            clients = [g1, g2]
+            g2.send(bc.PacketWriter(90, 2).u8(0x11))
+            for g in clients:
+                await g.expect(107)
+        if map_id != 298:
+            clients[0].send(bc.PacketWriter(87, 2).u16(map_id).u32(0))
+            for g in clients:
+                _, r109 = await g.expect(109)
+                self.assertEqual(r109.u16(), map_id)
+        clients[0].send(bc.PacketWriter(93, 2).u32(0))
+        lm = None
+        for g in clients:
+            await g.expect(109)
+            _, r113 = await g.expect(113)
+            lm = emu.read_game_load_map(r113)
+            self.assertEqual(r113.remaining, 0)
+        for g in clients:
+            await g.expect(182)
+            self.assertEqual(g.stage, 13)
+            g.send(bc.PacketWriter(145, 2).u8(1))
+        for g in clients:
+            for _ in range(len(clients)):
+                await g.expect(136)
+            await g.expect(135)
+        return clients, srv.rooms[room_id], lm
+
+    @staticmethod
+    def _read_138_key(r: bc.PacketReader) -> int:
+        r.u8(); r.u32(); r.u32(); r.u32()
+        r.u8(); r.u8(); r.u8()
+        flags = r.u8()
+        if flags & 0x20:
+            r.raw(3)
+        key = r.u16()
+        r.u16(); r.u8()
+        assert r.remaining == 0
+        return key
 
     async def test_game_start_chain_and_mtudp_relay(self):
         async with RunningServer() as srv:
@@ -658,13 +713,16 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 _, r = await g1.expect(144)
                 self.assertEqual((r.u8(), r.u16(), r.u16(), r.remaining), (0xB0, 40, 79, 0))
 
-                # 5) Kick touch C->S 112 [slot, col=2, row=1]: bomb is to the RIGHT -> dir=1,
-                # next cell (1,3) is open. Broadcast S->C 139 goes to ALL.
+                # 5) Kick touch C->S 112 [slot, col=2, row=1]: bomb is to the RIGHT -> dir=2
+                # (sub_44FB05: 0=Left, 1=Up, 2=Right, 3=Down). Next cell (1,3) is open and (1,4)
+                # is BoxRed, so server slide prediction rests at (1,3). Broadcast S->C 139 to ALL.
                 g0.send(bc.PacketWriter(112, 2).u8(0).u8(2).u8(1))
                 for g in clients:
                     _, r = await g.expect(139)
                     self.assertEqual((r.u8(), r.u16(), r.u8(), r.u8(), r.remaining),
-                                     (0x10, 2, 1, 2, 0))
+                                     (0x20, 2, 1, 2, 0))
+                self.assertEqual((room.bombs[2].row, room.bombs[2].col, room.bombs[2].sliding_dir),
+                                 (1, 3, 2))
 
                 # 6) C->S 109 stuck/dart with delay=0 -> S->C 137 kind=1 detonation once; repeat ignored.
                 g0.send(bc.PacketWriter(109, 2).u16(2).u8(1).u8(3).u16(0))
@@ -700,19 +758,61 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((r.u8(), r.u16(), r.u16(), r.u8(), r.u16(), r.remaining),
                                  (0, 40, 79, 1, 80, 0))
 
-                # 10) Item pickup arbitration: g0 claims instId=42 first; g1's later claim is stripped.
-                g0.send(bc.PacketWriter(113, 2).u8(0x40).u16(40).u16(79).u8(255).u8(1)
-                        .u8(1).u8(1).u8(42))
+                # 10) Real box-drop pickup arbitration: find a live box with a pre-assigned item
+                # and an open orthogonal neighbor, break it with a real blast (no 142/151 sent!),
+                # then g0 claims its instId first; g1's duplicate claim & fake instId=42 stripped.
+                target = None
+                for (br_, bc_), bx in sorted(room.boxes.items()):
+                    if bx.inst_id < 0:
+                        continue
+                    for dr_, dc_ in bsim.GAME_DIRS:
+                        ar_, ac_ = br_ + dr_, bc_ + dc_
+                        if (0 <= ar_ < 13 and 0 <= ac_ < 15 and not room.is_solid(ar_, ac_)
+                                and all(abs(ar_ - b.row) + abs(ac_ - b.col) > 1
+                                        for b in room.bombs.values() if b.alive)):
+                            target = (br_, bc_, ar_, ac_, bx.inst_id)
+                            break
+                    if target is not None:
+                        break
+                self.assertIsNotNone(target)
+                br_, bc_, ar_, ac_, iid = target
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0xC1).u8(ar_).u8(ac_).u8(0).u8(0x01))
+                for g in clients:
+                    _, r = await g.expect(138)
+                    drop_key = read_138(r)["key"]
+                self.assertNotIn(iid, room.items)  # still inside the unbroken box
+                g0.send(bc.PacketWriter(109, 2).u16(drop_key).u8(ar_).u8(ac_).u16(0))
+                for g in clients:
+                    _, r = await g.expect(137)
+                    self.assertEqual((r.u8(), r.u16(), r.u8(), r.remaining), (1, drop_key, 1, 0))
+                self.assertNotIn((br_, bc_), room.boxes)
+                self.assertEqual(room.item_cells.get((br_, bc_)), iid)
+
+                px_d, py_d = 40 * bc_, 40 * br_ + 39
+                g0.send(bc.PacketWriter(113, 2).u8(0x40).u16(px_d).u16(py_d).u8(255).u8(1)
+                        .u8(br_).u8(bc_).u8(iid))
                 _, r = await g1.expect(144)
                 self.assertEqual((r.u8(), r.u16(), r.u16(), r.u8(), r.u8()),
-                                 (0x40, 40, 79, 255, 1))
-                self.assertEqual((r.u8(), r.u8(), r.u8(), r.remaining), (1, 1, 42, 0))
-                g1.send(bc.PacketWriter(113, 2).u8(0x41).u16(40).u16(79).u8(255).u8(1)
-                        .u8(1).u8(1).u8(42))
+                                 (0x40, px_d, py_d, 255, 1))
+                self.assertEqual((r.u8(), r.u8(), r.u8(), r.remaining), (br_, bc_, iid, 0))
+                self.assertNotIn(iid, room.items)
+                self.assertNotIn((br_, bc_), room.item_cells)
+                # Duplicate claim of the consumed instId AND nonexistent instId=42 both rejected.
+                g1.send(bc.PacketWriter(113, 2).u8(0x41).u16(px_d).u16(py_d).u8(255).u8(2)
+                        .u8(br_).u8(bc_).u8(iid).u8(1).u8(1).u8(42))
                 _, r = await g0.expect(144)
                 self.assertEqual((r.u8(), r.u16(), r.u16(), r.u8(), r.u8(), r.remaining),
-                                 (0x41, 40, 79, 255, 0, 0))
-                self.assertIn(42, room.picked_items)
+                                 (0x41, px_d, py_d, 255, 0, 0))
+                self.assertIn(iid, room.picked_items)
+                self.assertNotIn(42, room.picked_items)
+                # Freed box cell now accepts bomb placement; another live box cell rejects it.
+                lr_, lc_ = next(c for c in sorted(room.boxes) if c != (br_, bc_))
+                g1.send(bc.PacketWriter(107, 2).u8(1).u32(0xC2).u8(br_).u8(bc_).u8(0).u8(0x01))
+                g1.send(bc.PacketWriter(107, 2).u8(1).u32(0xC3).u8(lr_).u8(lc_).u8(0).u8(0x01))
+                for g in clients:
+                    _, r = await g.expect(138)
+                    self.assertEqual(read_138(r)["bombId"], 0xC2)
+                self.assertNotIn(0xC3, [b.bomb_id for b in room.bombs.values()])
 
                 # 11) Truncated C->S 107 is caught; stream stays healthy for subsequent chat.
                 with self.assertLogs("bnb.emu", level="WARNING") as cm:
@@ -817,6 +917,194 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 for g in clients:
                     await g.close()
+
+    async def test_camp01_blast_chain_drop_and_burn(self):
+        """Camp01: S->C 113 itemSeed == server plan; 2-bomb chain breaks Fixed+Movable boxes in one
+        batched S->C 137 (never 142/151/181); next blast burns a drop; pickup arbitrates real items."""
+        async with RunningServer() as srv:
+            clients, room, lm = await self._start_game(srv, map_id=18)
+            try:
+                g0, g1 = clients
+                self.assertNotEqual(lm["item_seed"], 0)
+                self.assertEqual(room.item_seed, lm["item_seed"])
+                plan = bsim.plan_map_drops(room.map_data, srv._load_item_catalog(), lm["item_seed"])
+                self.assertEqual(len(room.boxes), 87)
+                for cell, bx in room.boxes.items():
+                    pre = plan.box_items.get(cell)
+                    self.assertEqual((bx.inst_id, bx.type_id),
+                                     (pre.inst_id, pre.type_id) if pre else (-1, -1))
+
+                async def assert_no_stray_drop_packets(tag: str) -> None:
+                    # Any stray S->C 138/142/151/181/137 ahead of chat fails expect(21) immediately.
+                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    for g in clients:
+                        _, rc = await g.expect(21)
+                        self.assertIn(tag, rc.string())
+                        rc.u8()
+                        self.assertEqual(rc.remaining, 0)
+
+                # 1) Live boxes block C->S 107 at (3,3) FixedBox and (2,6) MovableBox.
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0x10).u8(3).u8(3).u8(0).u8(0x01))
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0x11).u8(2).u8(6).u8(0).u8(0x01))
+                await assert_no_stray_drop_packets("guard-live-boxes")
+                self.assertEqual(room.bombs, {})
+
+                # 2) Push MovableBox key=1 (2,6)->(2,5): pre-assigned (instId,typeId) moves with it.
+                orig_iid = room.boxes[(2, 6)].inst_id
+                orig_tid = room.boxes[(2, 6)].type_id
+                g0.send(bc.PacketWriter(110, 2).u8(1).u8(2).u8(6).u8(2).u8(5).u8(0))
+                for g in clients:
+                    _, r = await g.expect(140)
+                    self.assertEqual([r.u8() for _ in range(6)], [1, 2, 6, 2, 5, 0])
+                self.assertNotIn((2, 6), room.boxes)
+                self.assertEqual((room.boxes[(2, 5)].inst_id, room.boxes[(2, 5)].type_id),
+                                 (orig_iid, orig_tid))
+
+                # 3) Chain wave: A at (2,3) power=1, B at (2,4) power=2. Detonate ONLY A via C->S 109:
+                #    A ignites B; one wave breaks (3,3) FixedBox, (2,5) MovableBox, (4,4) FixedBox.
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0x20).u8(2).u8(3).u8(0).u8(0x01))
+                for g in clients:
+                    _, r = await g.expect(138)
+                    ka = self._read_138_key(r)
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0x21).u8(2).u8(4).u8(0).u8(0x02))
+                for g in clients:
+                    _, r = await g.expect(138)
+                    kb = self._read_138_key(r)
+                g0.send(bc.PacketWriter(109, 2).u16(ka).u8(2).u8(3).u16(0))
+                for g in clients:
+                    _, r = await g.expect(137)
+                    self.assertEqual((r.u8(), r.u16(), r.u8(), r.u16(), r.u8(), r.remaining),
+                                     (2, ka, 1, kb, 1, 0))
+                for cell in ((3, 3), (2, 5), (4, 4)):
+                    self.assertNotIn(cell, room.boxes)
+                self.assertNotIn((2, 5), room.ground_objects)
+                self.assertFalse(room.bombs[ka].alive or room.bombs[kb].alive)
+                g1.send(bc.PacketWriter(109, 2).u16(kb).u8(2).u8(4).u16(0))  # duplicate -> ignored
+
+                seq = [0x30]
+
+                async def bomb_next_to(tr: int, tc: int):
+                    for dr, dc in bsim.GAME_DIRS:
+                        ar, ac = tr + dr, tc + dc
+                        if (0 <= ar < 13 and 0 <= ac < 15 and not room.is_solid(ar, ac)
+                                and room.bomb_at(ar, ac) is None):
+                            break
+                    else:
+                        return None
+                    seq[0] += 1
+                    bid = seq[0]
+                    g0.send(bc.PacketWriter(107, 2).u8(0).u32(bid).u8(ar).u8(ac).u8(0).u8(0x01))
+                    for g in clients:
+                        _, r = await g.expect(138)
+                        k = self._read_138_key(r)
+                    g0.send(bc.PacketWriter(109, 2).u16(k).u8(ar).u8(ac).u16(0))
+                    for g in clients:
+                        _, r = await g.expect(137)
+                        self.assertEqual((r.u8(), r.u16(), r.u8(), r.remaining), (1, k, 1, 0))
+                    await assert_no_stray_drop_packets(f"after-{bid}")
+                    return (ar, ac)
+
+                async def ensure_ground_items(min_count: int) -> None:
+                    while len(room.items) < min_count:
+                        cand = None
+                        for (br_, bc_), bx in sorted(room.boxes.items()):
+                            if bx.inst_id < 0:
+                                continue
+                            if any(0 <= br_ + dr < 13 and 0 <= bc_ + dc < 15
+                                   and not room.is_solid(br_ + dr, bc_ + dc)
+                                   and room.bomb_at(br_ + dr, bc_ + dc) is None
+                                   for dr, dc in bsim.GAME_DIRS):
+                                cand = (br_, bc_)
+                                break
+                        self.assertIsNotNone(cand, "expected a reachable item-bearing box on Camp01")
+                        await bomb_next_to(*cand)
+
+                await assert_no_stray_drop_packets("after-chain")
+                # 4) Each of the 3 broken boxes spawned its pre-assigned item iff it had one.
+                for cell in ((3, 3), (2, 5), (4, 4)):
+                    pre = (bsim.PreAssignedItem(orig_iid, orig_tid) if cell == (2, 5) and orig_iid >= 0
+                           else plan.box_items.get(cell))
+                    if pre is None:
+                        self.assertNotIn(cell, room.item_cells)
+                    else:
+                        self.assertEqual(room.item_cells.get(cell), pre.inst_id)
+
+                # 5) Burn one ground item with an adjacent power-1 blast -> pickup must be rejected.
+                await ensure_ground_items(2)
+                victim = next(st for st in room.items.values()
+                              if any(0 <= st.row + dr < 13 and 0 <= st.col + dc < 15
+                                     and not room.is_solid(st.row + dr, st.col + dc)
+                                     for dr, dc in bsim.GAME_DIRS))
+                self.assertIsNotNone(await bomb_next_to(victim.row, victim.col))
+                self.assertNotIn(victim.inst_id, room.items)
+                self.assertIn(victim.inst_id, room.picked_items)
+                g0.send(bc.PacketWriter(113, 2).u8(0x40).u16(40 * victim.col).u16(40 * victim.row + 39)
+                        .u8(255).u8(1).u8(victim.row).u8(victim.col).u8(victim.inst_id))
+                _, r = await g1.expect(144)
+                self.assertEqual((r.u8(), r.u16(), r.u16(), r.u8(), r.u8(), r.remaining),
+                                 (0x40, 40 * victim.col, 40 * victim.row + 39, 255, 0, 0))
+
+                # 6) Surviving dropped item: g0 picks it up (1 claimed), g1 duplicate stripped (0).
+                await ensure_ground_items(1)
+                live = next(iter(room.items.values()))
+                g0.send(bc.PacketWriter(113, 2).u8(0x40).u16(40 * live.col).u16(40 * live.row + 39)
+                        .u8(255).u8(1).u8(live.row).u8(live.col).u8(live.inst_id))
+                _, r = await g1.expect(144)
+                self.assertEqual((r.u8(), r.u16(), r.u16(), r.u8(), r.u8(),
+                                  r.u8(), r.u8(), r.u8(), r.remaining),
+                                 (0x40, 40 * live.col, 40 * live.row + 39, 255, 1,
+                                  live.row, live.col, live.inst_id, 0))
+                g1.send(bc.PacketWriter(113, 2).u8(0x41).u16(40 * live.col).u16(40 * live.row + 39)
+                        .u8(255).u8(1).u8(live.row).u8(live.col).u8(live.inst_id))
+                _, r = await g0.expect(144)
+                self.assertEqual((r.u8(), r.u16(), r.u16(), r.u8(), r.u8(), r.remaining),
+                                 (0x41, 40 * live.col, 40 * live.row + 39, 255, 0, 0))
+            finally:
+                for g in clients:
+                    await g.close()
+
+    async def test_bomb_fuse_fallback_detonation(self):
+        """Without C->S 109 the fallback fuse detonates, breaks boxes, and is cancelled at round end."""
+        async with RunningServer() as srv:
+            srv.fuse_fallback = 0.08
+            srv.load_request_delay = 0.04
+            clients, room, _lm = await self._start_game(srv, map_id=298, solo=True)
+            g0 = clients[0]
+            try:
+                self.assertIn((1, 4), room.boxes)  # Village00 BoxRed
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0x51).u8(1).u8(2).u8(0).u8(0x02))
+                _, r = await g0.expect(138)
+                k1 = self._read_138_key(r)
+                self.assertIsNotNone(room.bombs[k1].fuse_handle)
+                # NO C->S 109 sent: fallback timer must emit S->C 137 and break BoxRed (1,4).
+                _, r = await g0.expect(137)
+                self.assertEqual((r.u8(), r.u16(), r.u8(), r.remaining), (1, k1, 1, 0))
+                self.assertFalse(room.bombs[k1].alive)
+                self.assertIsNone(room.bombs[k1].fuse_handle)
+                self.assertNotIn((1, 4), room.boxes)
+
+                # A live bomb's pending fuse must be cancelled by end_round -> reset_round_state.
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0x52).u8(1).u8(2).u8(0).u8(0x01))
+                _, r = await g0.expect(138)
+                k2 = self._read_138_key(r)
+                b2 = room.bombs[k2]
+                self.assertIsNotNone(b2.fuse_handle)
+                srv.end_round(room, reason="test_end")
+                _, r153 = await g0.expect(153)
+                self.assertEqual((r153.u8(), r153.u8()), (0, 0))
+                for _ in range(3):
+                    self.assertEqual(r153.u8(), 1)
+                    r153.raw(3)
+                self.assertEqual(r153.remaining, 0)
+                await g0.expect(93); await g0.expect(102); await g0.expect(104)
+                self.assertIsNone(b2.fuse_handle)
+                await asyncio.sleep(0.14)  # > fuse_fallback: stale timer must NOT fire in stage 12
+                g0.send(bc.PacketWriter(16, 2).string("post-end-clean"))
+                _, rc = await g0.expect(21)
+                self.assertIn("post-end-clean", rc.string())
+                self.assertEqual(room.bombs, {})
+            finally:
+                await g0.close()
 
     async def test_last_team_standing_auto_153(self):
         """2v2 team match: wiping team 2 schedules delayed S->C 153 after S->C 144 act=3."""
@@ -1001,9 +1289,9 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((r3.u8(), r3.u16(), r3.u16(), r3.u8(), r3.remaining),
                                      (0x30, 120, 80, 1, 0))
                     _, r4 = await peer.expect(144)
-                    self.assertEqual((r4.u8(), r4.u16(), r4.u16(), r4.u8(), r4.u8()),
-                                     (0x40, 40, 40, 255, 1))
-                    self.assertEqual((r4.u8(), r4.u8(), r4.u8(), r4.remaining), (2, 3, 5, 0))
+                    # Village00 (2,3) is a static house with NO dropped item -> claim stripped (0).
+                    self.assertEqual((r4.u8(), r4.u16(), r4.u16(), r4.u8(), r4.u8(), r4.remaining),
+                                     (0x40, 40, 40, 255, 0, 0))
                 g0.send(bc.PacketWriter(126, 2).u8(255))
                 g0.send(bc.PacketWriter(131, 2).u8(1).u8(0).u8(3).u8(4))
                 g0.send(bc.PacketWriter(143, 2).string("gg").u8(1).u8(2))

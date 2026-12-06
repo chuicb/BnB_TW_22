@@ -103,13 +103,15 @@ server/
   bnb_codec.py        # 完整線路編解碼器（純 Python 標準庫；含 TCP m0..3、CRC8/32、Adler32、MTUDP 封框）
   bnb_resources.py    # CISmartStream LE 資源讀寫器 + Fx.idx v15 鏈式 XOR 解碼 / 319 張地圖表
   bnb_map.py          # CData 串流密碼/CRC32 + Fx.idd mmap 唯讀倉儲 + .i16 地圖/ObjectTable/TileInfo 解碼（319/319 通過）
+  bnb_sim.py          # ItemAttr/BomberAttr 解析 + CItemBoxOwner LCG 預分配掉寶 + 單快照十字連鎖爆破 + 滑行停球格預測
   emu_server.py       # 三埠 asyncio 參考伺服器（登入 :8510/tcp + 頻道/大廳/準備室/開局 :8520/tcp + MTUDP 中繼 :8521/udp）
   bnb_inspect.py      # 封包檢視器（hex / log / pcap / pcapng、TCP 重組、自動模式、重同步、113/135/MTUDP 精確解碼）
   test_bnb_codec.py   # 16 項線路/密碼學單元測試（含獨立手算 golden frames）
   test_bnb_resources.py # 8 項資源容器單元測試（含 channel2 客戶端特例、packagemap、esfn 與 Fx.idx 地圖表）
   test_bnb_map.py     # 7 項 .i16 地圖單元測試（CRC/1–3B 尾加解密往返、ObjectTable/TileInfo、Village00/Camp01 硬牆與推箱、全 319 圖 CRC+EOF+出生點掃描、毀損密文拒絕）
   test_bnb_inspect.py # 9 項檢視器端到端測試（分片、亂序重傳、中途重同步、113 地圖名門檻、8B 中繼與 9B 前綴 keepalive、大廳目錄與對局 TCP C→S 107–113/120/126/129–131/134/136–138/141–143/147–149、S→C 125/137–142/144–146/149/151/153/154/156/165–167/170/171/173/174/180/181/190/191 逐位元組消耗）
-  test_emu_server.py  # 12 項多客戶端全流程測試（導向錯誤碼、資源協商、stage 10 嚴禁 82 回歸守衛、CCreateDlg 75/密碼房 76、離房房長移交、112/113→延後 182→145→135、Village00 真實硬牆 107→138/109→137/110→140/112→139/113→144/120→145 仲裁與防偽造/防雙吃/截斷防護、Camp01 MovableBox 推箱仲裁、4 人 2v2 最後存活自動延遲 153、MTUDP 補集消除/權威綁定/1B keepalive 無 pong、solo/auto-start/no-udp）
+  test_bnb_sim.py     # 8 項確定性對局規則測試（ItemAttr 解析/前綴查表、LCG 掉落池上限 125、Village00 golden drops、319 圖 instId 連續性、連鎖快照破箱/燒寶、滑行阻擋）
+  test_emu_server.py  # 14 項多客戶端全流程測試（導向錯誤碼、資源協商、stage 10 嚴禁 82 回歸守衛、CCreateDlg 75/密碼房 76、離房房長移交、112/113→延後 182→145→135、Village00 真實硬牆 107→138/109→137/110→140/112→139/113→144/120→145 仲裁與防偽造/防雙吃/截斷防護、Camp01 MovableBox 推箱保留預分配道具＋雙球連鎖破 Fixed/Movable 箱（無 142/151/181）＋火焰燒寶與真實掉寶拾取仲裁、fallback 引信自動引爆與回合結束清理、4 人 2v2 最後存活自動延遲 153、MTUDP 補集消除/權威綁定/1B keepalive 無 pong、solo/auto-start/no-udp）
 tools/
   render_spec.py      # 由 opcodes.json 重新產生本文件第 8、9 章完整表格
   spec_intro.md       # 本文件第 1～7 章源稿
@@ -122,14 +124,15 @@ docs/
 ### 11.2 執行測試與啟動伺服器
 
 ```bash
-# 1. 全部單元測試（僅需 Python 3 標準庫；共 52 項）
+# 1. 全部單元測試（僅需 Python 3 標準庫；共 62 項）
 python3 -m unittest discover -s server -p 'test_*.py'
 # 或個別執行：
 python3 server/test_bnb_codec.py       # 16/16 OK
 python3 server/test_bnb_resources.py   # 8/8 OK
 python3 server/test_bnb_map.py         # 7/7 OK（319/319 張 .i16 解密 + CRC + EOF + 出生點無硬牆掃描）
 python3 server/test_bnb_inspect.py     # 9/9 OK
-python3 server/test_emu_server.py      # 12/12 OK（含 Village00 硬牆放球、Camp01 推箱仲裁、4 人 2v2 自動結算、三人同 IP 125 協商去重、9B 前綴 keepalive、同 NAT UID 防冒充）
+python3 server/test_bnb_sim.py         # 8/8 OK（含 319/319 張圖 itemSeed 預分配掉寶與連鎖爆破）
+python3 server/test_emu_server.py      # 14/14 OK（含 Village00 硬牆放球、Camp01 推箱/連鎖破箱/燒寶、fallback 引信、4 人 2v2 自動結算、三人同 IP 125 協商去重、9B 前綴 keepalive、同 NAT UID 防冒充）
 # 註：負面測試會在 stderr 印出一行預期內的 `WARNING:bnb.emu:... op90 rejected slot=0 (self=1)`
 
 # 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138/110 拒絕/120→145/109→137→113 act=3 最後存活延遲 153 自動結算回房→重新 Ready 開第二局→78 離房 157/153→86 移除；TCP/UDP 均綁定 port 0）
@@ -144,6 +147,7 @@ python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --udp-p
 #   --auto-start        所有非房長玩家 Ready 後自動開局
 #   --no-udp            停用 MTUDP 中繼（S->C 135 relayIp=0, udpMode=0）
 #   --no-force-sync     僅在客戶端資源版本不同時下發 Stage B 資源
+#   --fuse-fallback 3.5 客戶端未送 C->S 109 時的保底引信秒數（預設 3.5；0 = 停用，完全依賴客戶端回報）
 
 # 4. 重新渲染規格書
 python3 tools/render_spec.py
