@@ -162,7 +162,7 @@ def render(db: dict) -> str:
         obj = ops[str(op)]
         lines.append(f"#### C→S {op} (`0x{op:02X}`)\n")
         for e in obj["c2s"]:
-            mode_txt = "plain BE" if e["proto"] == "UDP" else ("Mode 2" if e["default_mode"] == 2 else "依變體")
+            mode_txt = "plain BE" if e["proto"] == "UDP" else ("Mode 2" if e.get("default_mode") == 2 else "依變體")
             lines.append(f"- **協定／名稱**：`{e['proto']}` · **{e['name']}**（{mode_txt}，共 {e['site_count']} 個發送點）")
             if e["desc"]:
                 lines.append(f"- **說明**：{e['desc']}")

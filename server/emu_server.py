@@ -35,6 +35,15 @@ Implements the wire state machine verified against CA.exe (TW build):
                   S->C 153 ends round -> stage 12                     [sub_4F2D1A]
                   C->S 149 (u8 slot) / 147 (u8 slot,u32 ms,u8 mode)   [sub_57BEF6]
                   -> S->C 125 (u8 slot) completes directed relay     [sub_4F672F/5ECBF0]
+                  Authoritative stage-13 TCP mirrors (grid row 0..12, col 0..14):
+                    C->S 107 bomb place/kick-throw -> S->C 138 (ALL; assigns u16 bombKey,
+                             idempotent per (slot,bombId); sender binds local prediction)
+                    C->S 109 bomb stuck/dart delay=0 -> S->C 137 kind=1 (ALL; detonate once)
+                    C->S 110 push ground object     -> S->C 140 (ALL incl. sender; unpredicated)
+                    C->S 112 kick touch [slot,col,row] -> S->C 139 [slot|dir<<4,key,row,col] (ALL)
+                    C->S 120 dart throw             -> S->C 145 (OTHERS only; sender predicted)
+                    C->S 113 trap/death/pickup      -> S->C 144 (OTHERS; act=3 re-packed 2B->1B,
+                             act=4 arbitrates instId against double-pickup)
 
   [MTUDP relay listener :8521 UDP (or --udp-port)]
    12. Datagrams: [u8 len][inner][u8 crc8(poly 0x07, residue 0)]      [sub_693100/693D70]
@@ -171,6 +180,42 @@ class Session:
         self.send_body(w.body(), w.mode, w.is_connect)
 
 
+# Authoritative game grid bounds (CA.exe CGameContext+76520/+76532; stride = 15 cells per row):
+# cell (row, col) -> pixel (x = 40*col, y = 40*row + 39); player (row = (py-15)//40, col = (px+20)//40).
+GRID_ROWS = 13  # 0..12
+GRID_COLS = 15  # 0..14
+MAX_INST_ID = 250  # CObjectInstanceMan holds 250 instances (sub_585715 / sub_585780)
+
+
+@dataclass
+class BombState:
+    bomb_key: int  # u16 server key stored at CGOBomb+112 (sub_4E0EC2 matches this in S->C 137/139)
+    bomb_id: int   # u32 client prediction id (v13[0] in S->C 138)
+    owner_slot: int
+    row: int
+    col: int
+    power: int
+    bomb_type: int = 0
+    flags: int = 0
+    placed_at: float = 0.0
+    alive: bool = True
+
+
+@dataclass
+class GroundObjectState:
+    obj_key: int  # cell ground-object key (first u8 of C->S 110 / S->C 140)
+    row: int
+    col: int
+
+
+@dataclass
+class DroppedItemState:
+    inst_id: int  # 0..249 (sub_586BC9 / S->C 144 act=4 / S->C 181)
+    type_id: int  # index into dword_929D70 (stride 244B): 1=speed, 2=bubble, 3=power
+    row: int
+    col: int
+
+
 @dataclass
 class Room:
     room_id: int
@@ -191,6 +236,16 @@ class Room:
     # Directed edges (from_slot, to_slot) where from_slot has enabled the 8B-prefixed relay copy
     # toward to_slot (CUDPPeer+76=1 via local op149 sub_5ECBF0 or remote S->C 125).
     relay_links: Set[Tuple[int, int]] = field(default_factory=set)
+    # Authoritative stage-13 state (reset on every round start / end).
+    bombs: Dict[int, BombState] = field(default_factory=dict)  # bombKey -> BombState
+    predicted_bombs: Dict[Tuple[int, int], int] = field(default_factory=dict)  # (slot, bombId) -> bombKey
+    next_bomb_key: int = 1
+    ground_objects: Dict[Tuple[int, int], GroundObjectState] = field(default_factory=dict)  # (row,col) -> obj
+    items: Dict[int, DroppedItemState] = field(default_factory=dict)  # instId -> DroppedItemState
+    picked_items: Set[int] = field(default_factory=set)  # instIds already claimed (anti double-pickup)
+    trapped_slots: Set[int] = field(default_factory=set)
+    dead_slots: Set[int] = field(default_factory=set)
+    player_pos: Dict[int, Tuple[int, int]] = field(default_factory=dict)  # slot -> (px, py)
 
     def free_slot(self) -> int:
         for s in range(self.max_slots):
@@ -203,6 +258,35 @@ class Room:
             if m.uid == self.chief_uid:
                 return s
         return 0
+
+    def reset_round_state(self) -> None:
+        self.bombs.clear()
+        self.predicted_bombs.clear()
+        self.next_bomb_key = 1
+        self.ground_objects.clear()
+        self.items.clear()
+        self.picked_items.clear()
+        self.trapped_slots.clear()
+        self.dead_slots.clear()
+        self.player_pos.clear()
+
+    def alloc_bomb_key(self) -> int:
+        for _ in range(0xFFFF):
+            key = self.next_bomb_key
+            self.next_bomb_key = 1 if key >= 0xFFFF else key + 1
+            existing = self.bombs.get(key)
+            if existing is None or not existing.alive:
+                return key
+        raise RuntimeError("bombKey space exhausted")
+
+    def bomb_at(self, row: int, col: int) -> Optional[BombState]:
+        for b in self.bombs.values():
+            if b.alive and b.row == row and b.col == col:
+                return b
+        return None
+
+    def live_bomb_count(self, slot: int) -> int:
+        return sum(1 for b in self.bombs.values() if b.alive and b.owner_slot == slot)
 
 
 class MtudpRelayProtocol(asyncio.DatagramProtocol):
@@ -472,6 +556,10 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                     self._bind(room, sender, addr)
                 op = struct.unpack_from(">H", inner, 2)[0]
                 LOG.debug("[udp] room=%d slot=%d op=%d len=%d", room.room_id, sender_slot, op, len(inner) - 2)
+                if op == 2 and len(inner) >= 11:
+                    # UDP 2 (sub_4E8FDD): u8 localSlot, u8 slotAttr, u8 f8, u16BE x, u16BE y
+                    px, py = struct.unpack_from(">HH", inner, 7)
+                    room.player_pos[sender.slot] = (px, py)
                 out = bc.udp_encode_frame(inner)
                 cached_punches = self.pending_punch.get(addr)
                 if cached_punches:
@@ -1337,11 +1425,14 @@ class BnBServer:
                         sess.peer, sess.slot, rslot, ruid, rcode)
             return
 
-        if op in (113, 126, 131, 136, 137, 141, 142, 143):
+        if op in (107, 108, 109, 110, 111, 112, 113, 120, 134, 138):
+            self._dispatch_game_action(sess, op, r)
+            return
+
+        if op in (126, 131, 136, 137, 141, 142, 143):
             # Stage-13 TCP game control / script events. Same-number S->C opcodes in CGameStage do
-            # NOT mirror these (stage 13 has no S->C 113 handler at all; S->C 136 is load-done;
-            # S->C 137..143 are server-authoritative cell/entity events). Until the authoritative
-            # game-state milestone, parse & log them here instead of blind echoing.
+            # NOT mirror these (S->C 136 is load-done; S->C 137..143 are server-authoritative
+            # bomb/cell/entity events). Parse & log them here instead of blind echoing.
             self._log_game_control(sess, op, r)
             return
 
@@ -1355,6 +1446,335 @@ class BnBServer:
             return
 
         self._log_unhandled(sess, op, r, pkt)
+
+    def _active_game_room(self, sess: Session) -> Optional[Room]:
+        """Return the sender's room only when the round is actively running (phase == 'game')."""
+        if sess.phase != "game" or sess.room_id is None or sess.slot < 0:
+            return None
+        room = self.rooms.get(sess.room_id)
+        if room is None or not room.started or not room.round_started:
+            return None
+        if room.members.get(sess.slot) is not sess:
+            return None
+        return room
+
+    @staticmethod
+    def _room_send(room: Room, op: int, fill, exclude_slot: Optional[int] = None) -> None:
+        """Build one S->C packet per member (honoring each member's s2c_mode) and send it."""
+        for member in room.members.values():
+            if exclude_slot is not None and member.slot == exclude_slot:
+                continue
+            w = bc.PacketWriter(op, member.s2c_mode)
+            fill(w, member)
+            member.send_packet(w)
+
+    def _dispatch_game_action(self, sess: Session, op: int, r: bc.PacketReader) -> None:
+        """Authoritative stage-13 TCP game actions (RE-verified mirror pairs, never blind echo)."""
+        room = self._active_game_room(sess)
+        if room is None:
+            LOG.warning("[%s] game action op=%d outside active round (phase=%s slot=%d); dropped",
+                        sess.peer, op, sess.phase, sess.slot)
+            return
+        handlers = {
+            107: self._handle_bomb_place,
+            109: self._handle_bomb_hit_or_stuck,
+            110: self._handle_push_ground_object,
+            112: self._handle_bomb_kick_touch,
+            113: self._handle_player_action,
+            120: self._handle_dart_throw,
+        }
+        fn = handlers.get(op)
+        if fn is None:
+            # 108 / 111 / 134 / 138: verified layouts, no authoritative world mutation yet.
+            self._log_game_control(sess, op, r)
+            return
+        try:
+            fn(sess, room, r)
+        except bc.PacketCodecError:
+            LOG.warning("[%s] truncated game action op=%d (remaining=%d); dropped",
+                        sess.peer, op, r.remaining)
+
+    def _handle_bomb_place(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 107 (sub_4E8AEF) -> S->C 138 (sub_4EC331) to ALL members (incl. sender).
+
+        Normal placement is locally predicted with bombKey=-1; the reply binds bombId -> bombKey.
+        Kick/throw placement (flags & 0x20) was NOT executed locally and needs the broadcast.
+        """
+        req_slot = r.u8()
+        bomb_id = r.u32()
+        row = r.u8()
+        col = r.u8()
+        bomb_type = r.u8()
+        flags = r.u8()
+        ext: Optional[Tuple[int, int, int]] = None
+        extra10 = 0
+        if flags & 0x20:
+            ext = (r.u8(), r.u8(), r.u8())
+            extra10 = r.u16()
+        slot = sess.slot
+        if req_slot != slot:
+            LOG.warning("[%s] op107 slot spoof req=%d actual=%d; using actual slot",
+                        sess.peer, req_slot, slot)
+        if not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
+            LOG.warning("[%s] op107 out-of-bounds cell (%d,%d); dropped", sess.peer, row, col)
+            return
+        power = max(1, flags & 0x0F)
+        flags = (flags & 0xF0) | power
+
+        # Idempotency: sub_4E9399 may re-flush an unacked prediction (same slot, bombId).
+        prev_key = room.predicted_bombs.get((slot, bomb_id))
+        if prev_key is not None:
+            prev = room.bombs.get(prev_key)
+            if prev is not None and prev.alive:
+                LOG.debug("[%s] op107 duplicate bombId=%d -> resend S->C 138 bombKey=%d",
+                          sess.peer, bomb_id, prev_key)
+                w = bc.PacketWriter(138, sess.s2c_mode)
+                self._write_bomb_place_ack(w, slot, bomb_id, row, col, bomb_type, flags,
+                                           ext, prev_key, extra10)
+                sess.send_packet(w)
+                return
+
+        if ext is None:
+            if slot in room.dead_slots or slot in room.trapped_slots:
+                LOG.debug("[%s] op107 rejected: slot=%d trapped/dead", sess.peer, slot)
+                return
+            if room.bomb_at(row, col) is not None or (row, col) in room.ground_objects:
+                LOG.debug("[%s] op107 rejected: cell (%d,%d) occupied", sess.peer, row, col)
+                return
+            dest_row, dest_col = row, col
+        else:
+            row2, col2, _ = ext
+            if not (0 <= row2 < GRID_ROWS and 0 <= col2 < GRID_COLS):
+                LOG.warning("[%s] op107 kick/throw target (%d,%d) out of bounds; dropped",
+                            sess.peer, row2, col2)
+                return
+            occupant = room.bomb_at(row2, col2)
+            if occupant is not None and (row2, col2) != (row, col):
+                LOG.debug("[%s] op107 kick/throw target (%d,%d) occupied; dropped",
+                          sess.peer, row2, col2)
+                return
+            src_bomb = room.bomb_at(row, col)
+            if src_bomb is not None:
+                src_bomb.alive = False
+            dest_row, dest_col = row2, col2
+
+        key = room.alloc_bomb_key()
+        room.bombs[key] = BombState(
+            bomb_key=key, bomb_id=bomb_id, owner_slot=slot, row=dest_row, col=dest_col,
+            power=power, bomb_type=bomb_type, flags=flags, placed_at=time.monotonic())
+        room.predicted_bombs[(slot, bomb_id)] = key
+        LOG.info("[room %d] op107 BombPlace slot=%d bombId=%d cell=(%d,%d)->(%d,%d) power=%d key=%d%s",
+                 room.room_id, slot, bomb_id, row, col, dest_row, dest_col, power, key,
+                 " (kick/throw)" if ext is not None else "")
+        self._room_send(room, 138, lambda w, _m: self._write_bomb_place_ack(
+            w, slot, bomb_id, row, col, bomb_type, flags, ext, key, extra10))
+
+    @staticmethod
+    def _write_bomb_place_ack(w: bc.PacketWriter, kind: int, bomb_id: int, row: int, col: int,
+                              bomb_type: int, flags: int, ext: Optional[Tuple[int, int, int]],
+                              bomb_key: int, extra10: int) -> None:
+        """S->C 138 (sub_4EC331): 22B base + 3B if b5 + 1B if sub in {1,2} (sub=0 here)."""
+        w.u8(kind & 0xFF).u32(bomb_id & 0xFFFFFFFF).u32(0).u32(0)  # kind, v13[0], t0, t1
+        w.u8(row).u8(col).u8(bomb_type).u8(flags)
+        if ext is not None:
+            w.u8(ext[0]).u8(ext[1]).u8(ext[2])
+        w.u16(bomb_key).u16(extra10 & 0xFFFF).u8(0)  # v13[1] bombKey, v13[10], v13[11]=0
+
+    def _detonate_bomb(self, room: Room, bomb: BombState, reason: str) -> None:
+        if not bomb.alive:
+            return
+        bomb.alive = False
+        LOG.info("[room %d] detonate bombKey=%d at (%d,%d) owner=%d (%s)",
+                 room.room_id, bomb.bomb_key, bomb.row, bomb.col, bomb.owner_slot, reason)
+        # S->C 137 (sub_4EC8CB): count=1, u16 bombKey, u8 kind=1 -> sub_442387(bomb, -1)
+        self._room_send(room, 137, lambda w, _m: w.u8(1).u16(bomb.bomb_key).u8(1))
+
+    def _handle_bomb_hit_or_stuck(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 109 (CGOBomb::sub_443339 / dart hit): u16 bombKey, u8 row, u8 col, u16 delay."""
+        bomb_key = r.u16()
+        row = r.u8()
+        col = r.u8()
+        delay = r.u16()
+        bomb = room.bombs.get(bomb_key)
+        if bomb is None or not bomb.alive:
+            LOG.debug("[%s] op109 unknown/dead bombKey=%d; ignored", sess.peer, bomb_key)
+            return
+        if 0 <= row < GRID_ROWS and 0 <= col < GRID_COLS:
+            bomb.row, bomb.col = row, col
+        if delay == 0:
+            self._detonate_bomb(room, bomb, reason=f"op109 stuck/dart by slot={sess.slot}")
+        else:
+            LOG.debug("[room %d] op109 bombKey=%d rest=(%d,%d) delayTicks=%d",
+                      room.room_id, bomb_key, row, col, delay)
+
+    def _handle_push_ground_object(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 110 (sub_4E8D41) -> S->C 140 (sub_4EC806 -> sub_4E7716) to ALL incl. sender."""
+        obj_key = r.u8()
+        fr, fc, tr, tc = r.u8(), r.u8(), r.u8(), r.u8()
+        req_slot = r.u8()
+        slot = sess.slot
+        if req_slot != slot:
+            LOG.warning("[%s] op110 slot spoof req=%d actual=%d; dropped", sess.peer, req_slot, slot)
+            return
+        if not all(0 <= rr < GRID_ROWS and 0 <= cc < GRID_COLS for rr, cc in ((fr, fc), (tr, tc))):
+            LOG.warning("[%s] op110 out-of-bounds (%d,%d)->(%d,%d); dropped",
+                        sess.peer, fr, fc, tr, tc)
+            return
+        known = room.ground_objects.get((fr, fc))
+        if known is not None and known.obj_key != obj_key:
+            LOG.debug("[room %d] op110 objKey mismatch at (%d,%d): got=%d known=%d; rejected",
+                      room.room_id, fr, fc, obj_key, known.obj_key)
+            return
+        if room.bomb_at(tr, tc) is not None or ((tr, tc) != (fr, fc) and (tr, tc) in room.ground_objects):
+            LOG.debug("[room %d] op110 target (%d,%d) occupied; rejected", room.room_id, tr, tc)
+            return
+        room.ground_objects.pop((fr, fc), None)
+        room.ground_objects[(tr, tc)] = GroundObjectState(obj_key=obj_key, row=tr, col=tc)
+        LOG.info("[room %d] op110 PushGroundObject slot=%d obj=%d (%d,%d)->(%d,%d)",
+                 room.room_id, slot, obj_key, fr, fc, tr, tc)
+        self._room_send(room, 140,
+                        lambda w, _m: w.u8(obj_key).u8(fr).u8(fc).u8(tr).u8(tc).u8(slot))
+
+    def _handle_bomb_kick_touch(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 112 (sub_4E8C5B: slot, col, row) -> S->C 139 (sub_4EC6AE: slot|dir<<4, key, row, col).
+
+        Direction table (sub_4425CF + n2 / dword_91D7BC):
+          0 = left (dc=-1), 1 = right (dc=+1), 2 = up (dr=-1), 3 = down (dr=+1).
+        Neither sender nor peers ran sub_4425CF locally, so broadcast includes the sender.
+        """
+        req_slot = r.u8()
+        col = r.u8()  # NOTE: sub_449C1D writes px/40 (col) first, then py/40 (row)!
+        row = r.u8()
+        slot = sess.slot
+        if req_slot != slot or not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
+            LOG.debug("[%s] op112 invalid slot=%d/%d cell=(%d,%d); ignored",
+                      sess.peer, req_slot, slot, row, col)
+            return
+        bomb = room.bomb_at(row, col)
+        if bomb is None:
+            LOG.debug("[%s] op112 no live bomb at (%d,%d); ignored", sess.peer, row, col)
+            return
+        pos = room.player_pos.get(slot)
+        if pos is None:
+            LOG.debug("[%s] op112 no known position for slot=%d; cannot infer kick dir",
+                      sess.peer, slot)
+            return
+        px, py = pos
+        prow = min(GRID_ROWS - 1, max(0, (py - 15) // 40))
+        pcol = min(GRID_COLS - 1, max(0, (px + 20) // 40))
+        dr, dc = row - prow, col - pcol
+        if dr == 0 and dc == 0:
+            # Overlapping the cell: use sub-cell pixel offset from cell centers.
+            dx = 40 * col - px
+            dy = 40 * row - py
+            dr, dc = (1 if dy > 0 else -1 if dy < 0 else 0), (1 if dx > 0 else -1 if dx < 0 else 0)
+        if abs(dc) >= abs(dr) and dc != 0:
+            direction = 1 if dc > 0 else 0
+        elif dr != 0:
+            direction = 3 if dr > 0 else 2
+        else:
+            return
+        LOG.info("[room %d] op112 BombKick slot=%d bombKey=%d cell=(%d,%d) dir=%d",
+                 room.room_id, slot, bomb.bomb_key, row, col, direction)
+        self._room_send(room, 139, lambda w, _m: (
+            w.u8((direction << 4) | (slot & 0x0F)).u16(bomb.bomb_key).u8(row).u8(col)))
+
+    def _handle_dart_throw(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 120 (sub_4E8CCC, 8B) -> S->C 145 (sub_4EA9CC: u8 0 + 8B) to OTHER members only.
+
+        The thrower already constructed CGODart locally before enqueueing C->S 120.
+        """
+        zero = r.u8()
+        x, y = r.u16(), r.u16()
+        dir_or_val = r.u8()
+        dist = r.u16()
+        LOG.debug("[room %d] op120 DartThrow slot=%d pos=(%d,%d) a=%d dist=%d",
+                  room.room_id, sess.slot, x, y, dir_or_val, dist)
+        self._room_send(room, 145, lambda w, _m: (
+            w.u8(0).u16(x).u16(y).u8(dir_or_val).u16(dist)), exclude_slot=sess.slot)
+
+    def _handle_player_action(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 113 (trap/death/item-pickup) -> re-packed S->C 144 (sub_4F267E) to OTHER members.
+
+        Critical asymmetry verified in CA.exe:
+          - C->S 113 act=3 writes [u8 targetSlot, u8 flag] (2B), while S->C 144 case 3 reads ONLY
+            [u8 flag] (1B). Blind forwarding would desync every subsequent packet in the batch.
+          - act=4 (sub_4E1424 / sub_4EE839) carries {row, col, instId}; server arbitrates instId so
+            two clients cannot both consume the same dropped item.
+        """
+        b0 = r.u8()
+        act = b0 >> 4
+        px, py = r.u16(), r.u16()
+        slot = sess.slot
+        room.player_pos[slot] = (px, py)
+
+        def write_base(w: bc.PacketWriter, _m: Session) -> None:
+            w.u8(((act & 0x0F) << 4) | (slot & 0x0F)).u16(px).u16(py)
+
+        if act in (1, 2):
+            tile_val, tick = r.u32(), r.u32()
+            room.trapped_slots.add(slot)
+            LOG.info("[room %d] op113 act=%d trap slot=%d pos=(%d,%d) tile=%d tick=%d",
+                     room.room_id, act, slot, px, py, tile_val, tick)
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u32(tile_val).u32(tick)), exclude_slot=slot)
+            return
+        if act == 3:
+            target = r.u8()
+            flag = r.u8()
+            room.trapped_slots.discard(slot)
+            room.dead_slots.add(slot)
+            LOG.info("[room %d] op113 act=3 popped/died slot=%d target=%d flag=%d",
+                     room.room_id, slot, target, flag)
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(flag)), exclude_slot=slot)
+            return
+        if act == 4:
+            target = r.u8()
+            cnt = r.u8()
+            claimed: List[Tuple[int, int, int]] = []
+            rejected = 0
+            for _ in range(cnt):
+                row, col, inst_id = r.u8(), r.u8(), r.u8()
+                known_item = room.items.get(inst_id)
+                if known_item is not None and (known_item.row, known_item.col) != (row, col):
+                    rejected += 1
+                    continue
+                if inst_id in room.picked_items or inst_id >= MAX_INST_ID:
+                    rejected += 1
+                    continue
+                room.picked_items.add(inst_id)
+                room.items.pop(inst_id, None)
+                claimed.append((row, col, inst_id))
+            LOG.info("[room %d] op113 act=4 pickup slot=%d target=%d claimed=%s rejected=%d",
+                     room.room_id, slot, target, claimed, rejected)
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(target).u8(len(claimed)),
+                [w.u8(rr).u8(cc).u8(iid) for rr, cc, iid in claimed]), exclude_slot=slot)
+            return
+        if act in (6, 11):
+            if act == 6:
+                room.trapped_slots.discard(slot)
+            LOG.debug("[room %d] op113 act=%d slot=%d pos=(%d,%d)", room.room_id, act, slot, px, py)
+            self._room_send(room, 144, write_base, exclude_slot=slot)
+            return
+        if act in (0, 9):
+            t0, t1, t2 = r.u8(), r.u8(), r.u8()
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(t0).u8(t1).u8(t2)), exclude_slot=slot)
+            return
+        if act == 5:
+            n = r.u8()
+            entries = [(r.u8(), r.u16(), r.u16()) for _ in range(n)]
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(n),
+                [w.u8(s2).u16(x2).u16(y2) for s2, x2, y2 in entries]), exclude_slot=slot)
+            return
+        if act in (2, 7, 8, 10, 13):
+            self._room_send(room, 144, write_base, exclude_slot=slot)
+            return
+        LOG.debug("[%s] op113 unhandled act=%d pos=(%d,%d) rem=%d (logged only)",
+                  sess.peer, act, px, py, r.remaining)
 
     def _log_game_control(self, sess: Session, op: int, r: bc.PacketReader) -> None:
         """Decode & log verified stage-13 C->S control packets without echoing mismatched S->C ops."""
@@ -1373,6 +1793,26 @@ class BnBServer:
                     tail = f" target={tgt} cells={cells}"
                 LOG.debug("[%s] op113 Game_PlayerAction slot=%d act=%d pos=(%d,%d)%s rem=%d",
                           sess.peer, slot, act, x, y, tail, r.remaining)
+                return
+            if op == 108 and r.remaining >= 10:
+                b0 = r.u8()
+                LOG.debug("[%s] op108 Game_SlotEvent10 slot=%d a=%d b=%d rem=%d",
+                          sess.peer, b0 & 0x0F, b0 >> 4, r.u16(), r.remaining - 6)
+                return
+            if op == 111 and r.remaining >= 3:
+                LOG.debug("[%s] op111 Game_GroundTrigger slot=%d attr84=%d attr96=%d",
+                          sess.peer, r.u8(), r.u8(), r.u8())
+                return
+            if op == 134 and r.remaining >= 9:
+                b0 = r.u8()
+                vals = [r.u8() for _ in range(5)]
+                LOG.debug("[%s] op134 Game_SlotEvent9 slot=%d a=%d vals=%s b=%d",
+                          sess.peer, b0 & 0x0F, b0 >> 4, vals, r.u16())
+                return
+            if op == 138 and r.remaining >= 2:
+                sl = r.u8(); n = r.u8()
+                pairs = [(r.u8(), r.u8()) for _ in range(min(n, r.remaining // 2))]
+                LOG.debug("[%s] op138 Game_SlotPairBatch slot=%d pairs=%s", sess.peer, sl, pairs)
                 return
             if op == 126 and r.remaining >= 1:
                 LOG.debug("[%s] op126 Game_UsePin targetSlot=%d", sess.peer, r.u8())
@@ -1761,6 +2201,7 @@ class BnBServer:
             return
         room.round_started = True
         room.relay_links.clear()
+        room.reset_round_state()
         relay_port = self.udp_port or 0
         relay_ip_le = ip_to_wire_u32(self.redirect_ip) if relay_port else 0
         # Candidate IPs in the 10-slot loop go straight to sub_693B50 (no htonl in sub_5ECD63),
@@ -1820,6 +2261,7 @@ class BnBServer:
         room.started = False
         room.round_started = False
         room.relay_links.clear()
+        room.reset_round_state()
         if self.udp_transport is not None:
             proto = self.udp_transport.get_protocol()
             if isinstance(proto, MtudpRelayProtocol):
@@ -1964,6 +2406,9 @@ class BnBServer:
             return
         room.members = {s: m for s, m in room.members.items() if m is not sess}
         room.relay_links = {(a, b) for (a, b) in room.relay_links if a != old_slot and b != old_slot}
+        room.player_pos.pop(old_slot, None)
+        room.trapped_slots.discard(old_slot)
+        room.dead_slots.discard(old_slot)
         if not room.members:
             if room.round_deadline_handle is not None:
                 room.round_deadline_handle.cancel()
@@ -2694,6 +3139,29 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert m2.udp_fallback and m2.udp_timeouts == 1
             assert server.rooms[room_id].relay_links == {(0, 1), (1, 0)}
 
+            # 13c. Authoritative stage-13 TCP mirrors:
+            #      107 -> 138 (ALL, bombKey=1), 110 -> 140 (ALL incl. sender),
+            #      120 -> 145 (peer ONLY), 109(delay=0) -> 137 kind=1 (ALL).
+            g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1234).u8(3).u8(4).u8(0).u8(0x02))
+            for g in (g1, g2):
+                _, r138 = await g.expect(138)
+                assert (r138.u8(), r138.u32(), r138.u32(), r138.u32()) == (0, 0x1234, 0, 0)
+                assert (r138.u8(), r138.u8(), r138.u8(), r138.u8()) == (3, 4, 0, 0x02)
+                assert (r138.u16(), r138.u16(), r138.u8(), r138.remaining) == (1, 0, 0, 0)
+            g1.send(bc.PacketWriter(110, 2).u8(7).u8(2).u8(2).u8(2).u8(3).u8(0))
+            for g in (g1, g2):
+                _, r140 = await g.expect(140)
+                assert [r140.u8() for _ in range(6)] + [r140.remaining] == [7, 2, 2, 2, 3, 0, 0]
+            g1.send(bc.PacketWriter(120, 2).u8(0).u16(160).u16(159).u8(1).u16(40))
+            _, r145 = await g2.expect(145)
+            assert (r145.u8(), r145.u16(), r145.u16(), r145.u8(), r145.u16(), r145.remaining) == (
+                0, 160, 159, 1, 40, 0)
+            g1.send(bc.PacketWriter(109, 2).u16(1).u8(3).u8(4).u16(0))
+            for g in (g1, g2):
+                _, r137 = await g.expect(137)
+                assert (r137.u8(), r137.u16(), r137.u8(), r137.remaining) == (1, 1, 1, 0)
+            assert not server.rooms[room_id].bombs[1].alive
+
             # 14. Mid-game C->S 78 leave from g2 -> g1 gets 157 then 153 (auto end: <2 players),
             #     g2 gets S->C 78 lobby user list; watcher g3 gets S->C 85 (inGame=0, count=1).
             server.load_request_delay = 0.05
@@ -2746,7 +3214,7 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
           "op16/40/64, full map table 50, room dir 82/85/86, CCreateDlg 75, join 76, map 87->109, "
           "ready/team/char server-repacked, 93->109/113 (deferred 182) ->145->136/135, "
           "raw MTUDP 3B punch/type-1/1B ping(no pong)/CRC8, 149/147->125 relay negotiation, "
-          "mid-game 78->157/153->prepare, "
+          "authoritative 107->138/110->140/120->145/109->137, mid-game 78->157/153->prepare, "
           "prepare 78->78 + room remove 86) — stage-batch exact")
 
 

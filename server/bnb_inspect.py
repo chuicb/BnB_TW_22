@@ -776,12 +776,102 @@ class PayloadDecoder:
                     add("targetSlot", "u8", r.u8())
                     cnt = r.u8(); add("count", "u8", cnt)
                     for i in range(cnt):
-                        add(f"items[{i}].x", "u8", r.u8())
-                        add(f"items[{i}].y", "u8", r.u8())
-                        add(f"items[{i}].val", "u8", r.u8())
-                elif act not in (6, 11):
+                        add(f"items[{i}].row", "u8", r.u8())
+                        add(f"items[{i}].col", "u8", r.u8())
+                        add(f"items[{i}].instId", "u8", r.u8())
+                elif act == 0:
+                    add("b", "u8", r.u8()); add("a", "u8", r.u8()); add("flag", "u8", r.u8())
+                elif act == 5:
+                    cnt = r.u8(); add("count", "u8", cnt)
+                    for i in range(cnt):
+                        add(f"members[{i}].slot", "u8", r.u8())
+                        add(f"members[{i}].x", "u16", r.u16())
+                        add(f"members[{i}].y", "u16", r.u16())
+                elif act == 9:
+                    add("row", "u8", r.u8()); add("col", "u8", r.u8())
+                    pk = r.u8(); add("packed", "u8", f"hi={pk >> 4},lo={pk & 0xF}", pk)
+                elif act not in (2, 6, 7, 8, 10, 11, 13):
                     return None
-                return self._finish("Game_PlayerAction (sub_4F3C7B / 4EDB76 / 4EDF1F / 4F3D22)", out, r, payload)
+                return self._finish(
+                    "Game_PlayerAction (sub_4F3C7B/4EDB76/4EDF1F/4F3D22/4EE839 -> S->C 144; bomb place is op107)",
+                    out, r, payload)
+
+            if direction == "c2s" and op == 107:
+                add("slot", "u8", r.u8())
+                add("bombId", "u32", r.u32())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                add("bombType", "u8", r.u8())
+                fl = r.u8()
+                add("power", "u8", fl & 0x0F)
+                add("flags", "u8", f"0x{fl:02X} (b5=kick/throw,b6=BombSprite,b7)", fl)
+                if fl & 0x20:
+                    add("row2", "u8", r.u8())
+                    add("col2", "u8", r.u8())
+                    add("moveVal", "u8", r.u8())
+                    add("extra10", "u16", r.u16())
+                return self._finish("Game_BombPlace (sub_4E8AEF -> S->C 138 with server bombKey)", out, r, payload)
+
+            if direction == "c2s" and op == 108:
+                b0 = r.u8()
+                add("slot", "u8", b0 & 0x0F); add("a", "u8", b0 >> 4)
+                add("b", "u16", r.u16())
+                for i in range(4):
+                    add(f"v{i}", "u8", r.u8())
+                add("c", "u16", r.u16())
+                return self._finish("Game_SlotEvent10 (sub_4E8DC1)", out, r, payload)
+
+            if direction == "c2s" and op == 109:
+                add("bombKey", "u16", r.u16())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                add("delayTicks", "u16", r.u16())
+                return self._finish("Game_BombHitOrStuck (sub_443339; delay==0 -> S->C 137 kind=1)", out, r, payload)
+
+            if direction == "c2s" and op == 110:
+                add("objKey", "u8", r.u8())
+                add("fromRow", "u8", r.u8())
+                add("fromCol", "u8", r.u8())
+                add("toRow", "u8", r.u8())
+                add("toCol", "u8", r.u8())
+                add("slot", "u8", r.u8())
+                return self._finish("Game_PushGroundObject (sub_4E8D41 -> S->C 140 to ALL incl sender)", out, r, payload)
+
+            if direction == "c2s" and op == 111:
+                add("slot", "u8", r.u8())
+                add("cellAttr84", "u8", r.u8())
+                add("cellAttr96", "u8", r.u8())
+                return self._finish("Game_GroundTrigger (sub_4E8BEA <- sub_4EF031)", out, r, payload)
+
+            if direction == "c2s" and op == 112:
+                add("slot", "u8", r.u8())
+                add("col", "u8", r.u8())
+                add("row", "u8", r.u8())
+                return self._finish("Game_BombKickTouch (sub_4E8C5B; col BEFORE row)", out, r, payload)
+
+            if direction == "c2s" and op == 120:
+                add("zero", "u8", r.u8())
+                add("x", "u16", r.u16())
+                add("y", "u16", r.u16())
+                add("dirOrVal", "u8", r.u8())
+                add("dist", "u16", r.u16())
+                return self._finish("Game_DartThrow (sub_4E8CCC -> S->C 145 to OTHER members)", out, r, payload)
+
+            if direction == "c2s" and op == 134:
+                b0 = r.u8()
+                add("slot", "u8", b0 & 0x0F); add("a", "u8", b0 >> 4)
+                for i in range(5):
+                    add(f"v{i}", "u8", r.u8())
+                add("b", "u16", r.u16())
+                return self._finish("Game_SlotEvent9 (sub_4E8E54)", out, r, payload)
+
+            if direction == "c2s" and op == 138:
+                add("slot", "u8", r.u8())
+                cnt = r.u8(); add("count", "u8", cnt)
+                for i in range(cnt):
+                    add(f"pairs[{i}].a", "u8", r.u8())
+                    add(f"pairs[{i}].b", "u8", r.u8())
+                return self._finish("Game_SlotPairBatch (sub_4E9C99, 100ms flush)", out, r, payload)
 
             if direction == "c2s" and op == 131:
                 cnt = r.u8(); add("count", "u8", cnt)
@@ -824,49 +914,192 @@ class PayloadDecoder:
             if direction == "s2c" and op == 137:
                 cnt = r.u8(); add("count", "u8", cnt)
                 for i in range(cnt):
-                    add(f"cells[{i}].pos", "u16", r.u16())
-                    kind = r.u8(); add(f"cells[{i}].kind", "u8", kind)
+                    add(f"bombs[{i}].bombKey", "u16", r.u16())
+                    kind = r.u8(); add(f"bombs[{i}].kind", "u8", f"{kind} ({'detonate' if kind == 1 else 'update'})", kind)
                     if kind == 0:
-                        add(f"cells[{i}].val", "u32", r.u32())
-                return self._finish("Game_CellBatchUpdate (sub_4EC8CB)", out, r, payload)
+                        add(f"bombs[{i}].val", "u32", r.u32())
+                return self._finish("Game_BombBatchUpdate (sub_4EC8CB <- sub_4E0EC2 bomb+112)", out, r, payload)
 
             if direction == "s2c" and op == 138:
                 add("kind", "u8", r.u8())
-                add("a", "u32", r.u32())
-                add("b", "u32", r.u32())
-                add("c", "u32", r.u32())
-                add("d", "u8", r.u8())
-                add("e", "u8", r.u8())
-                add("f", "u8", r.u8())
+                add("bombId", "u32", r.u32())
+                add("t0", "u32", r.u32())
+                add("t1", "u32", r.u32())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                add("bombType", "u8", r.u8())
                 fl = r.u8()
-                add("slot", "u8", fl & 0x0F)
-                add("flags", "u8", f"0x{fl:02X} (b5=ext3,b6,b7)", fl)
+                add("power", "u8", fl & 0x0F)
+                add("flags", "u8", f"0x{fl:02X} (b5=kick/throw,b6=BombSprite,b7)", fl)
                 if fl & 0x20:
-                    for k in range(3):
-                        add(f"ext[{k}]", "u8", r.u8())
-                add("x", "u16", r.u16())
-                add("y", "u16", r.u16())
+                    add("row2", "u8", r.u8())
+                    add("col2", "u8", r.u8())
+                    add("moveVal", "u8", r.u8())
+                add("bombKey", "u16", r.u16())
+                add("extra10", "u16", r.u16())
                 sub = r.u8(); add("sub", "u8", sub)
                 if sub in (1, 2):
                     add("subVal", "u8", r.u8())
-                return self._finish("Game_EntitySpawn (sub_4EC331)", out, r, payload)
+                return self._finish("Game_BombPlaceAck (sub_4EC331 -> CBombOwner vtbl+56)", out, r, payload)
 
             if direction == "s2c" and op == 139:
                 b0 = r.u8()
+                act = b0 >> 4
                 add("slot", "u8", b0 & 0x0F)
-                add("sub", "u8", b0 >> 4)
-                add("pos", "u16", r.u16())
-                add("v15", "u8", r.u8())
-                add("v16", "u8", r.u8())
-                return self._finish("Game_TileAction (sub_4EC6AE)", out, r, payload)
+                add("act", "u8", f"{act} ({'kickDir' if act <= 3 else 'throw/punch ' + str(act - 4)})", act)
+                add("bombKey", "u16", r.u16())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                return self._finish("Game_BombKickThrow (sub_4EC6AE)", out, r, payload)
 
             if direction == "s2c" and op in (140, 171):
+                if op == 140:
+                    add("objKey", "u8", r.u8())
+                    add("fromRow", "u8", r.u8())
+                    add("fromCol", "u8", r.u8())
+                    add("toRow", "u8", r.u8())
+                    add("toCol", "u8", r.u8())
+                    add("slot", "u8", r.u8())
+                    return self._finish("Game_PushGroundObjectAck (sub_4EC806 -> sub_4E7716)", out, r, payload)
                 vals = [r.u8() for _ in range(6)]
                 for i, v in enumerate(vals):
                     add(f"v{i + 1}", "u8", v)
-                return self._finish(
-                    "Game_ItemPickup (sub_4EC806)" if op == 140 else "Game_ComponentState6 (sub_4EC561)",
-                    out, r, payload)
+                return self._finish("Game_ComponentState6 (sub_4EC561)", out, r, payload)
+
+            if direction == "s2c" and op == 141:
+                add("slot", "u8", r.u8())
+                add("instId", "u8", r.u8())
+                add("typeId", "u8", r.u8())
+                if r.remaining:
+                    add("attrTail", f"raw[{r.remaining}]", r.raw(r.remaining).hex())
+                return self._finish("Game_ObjectAttrSync (sub_4ECAAA)", out, r, payload)
+
+            if direction == "s2c" and op == 142:
+                add("slot", "u8", r.u8())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                return self._finish("Game_TileBreak (sub_4EB01C)", out, r, payload)
+
+            if direction == "s2c" and op == 144:
+                b0 = r.u8()
+                act = b0 >> 4
+                add("slot", "u8", b0 & 0x0F)
+                add("action", "u8", act)
+                add("px", "u16", r.u16())
+                add("py", "u16", r.u16())
+                if act == 0:
+                    add("b", "u8", r.u8()); add("a", "u8", r.u8()); add("flag", "u8", r.u8())
+                elif act == 1:
+                    add("tileVal", "u32", r.u32()); add("tick", "u32", r.u32())
+                elif act == 3:
+                    add("flag", "u8", r.u8())
+                elif act == 4:
+                    add("targetSlot", "u8", r.u8())
+                    cnt = r.u8(); add("count", "u8", cnt)
+                    for i in range(cnt):
+                        add(f"items[{i}].row", "u8", r.u8())
+                        add(f"items[{i}].col", "u8", r.u8())
+                        add(f"items[{i}].instId", "u8", r.u8())
+                elif act == 5:
+                    cnt = r.u8(); add("count", "u8", cnt)
+                    for i in range(cnt):
+                        add(f"members[{i}].slot", "u8", r.u8())
+                        add(f"members[{i}].x", "u16", r.u16())
+                        add(f"members[{i}].y", "u16", r.u16())
+                elif act == 9:
+                    add("row", "u8", r.u8()); add("col", "u8", r.u8()); add("packed", "u8", r.u8())
+                elif act == 14:
+                    add("sndId", "u8", r.u8()); add("flag", "u8", r.u8())
+                elif act not in (2, 6, 7, 8, 10, 11, 12, 13, 15):
+                    return None
+                return self._finish("Game_PlayerActionBroadcast (sub_4F267E, mirror of C->S 113)", out, r, payload)
+
+            if direction == "s2c" and op == 145:
+                fl = r.u8(); add("flag", "u8", fl)
+                if fl == 0:
+                    add("x", "u16", r.u16())
+                    add("y", "u16", r.u16())
+                    add("dirOrVal", "u8", r.u8())
+                    add("dist", "u16", r.u16())
+                return self._finish("Game_DartSpawn (sub_4EA9CC -> CGODart)", out, r, payload)
+
+            if direction == "s2c" and op == 151:
+                add("a", "u16", r.u16())
+                add("b", "u16", r.u16())
+                groups = r.u8(); add("groups", "u8", groups)
+                for gi in range(groups):
+                    cc = r.u8(); add(f"group[{gi}].cellCnt", "u8", cc)
+                    add(f"group[{gi}].attrKey", "u16", r.u16())
+                    for ci in range(cc):
+                        add(f"group[{gi}].cell[{ci}].instId", "u8", r.u8())
+                        add(f"group[{gi}].cell[{ci}].col", "u8", r.u8())
+                        add(f"group[{gi}].cell[{ci}].row", "u8", r.u8())
+                return self._finish("Game_ItemBatchDrop (sub_4F24A6; cell order instId,col,row)", out, r, payload)
+
+            if direction == "s2c" and op == 154:
+                add("a", "u8", r.u8())
+                add("b", "u8", r.u8())
+                sv = r.u8()
+                add("slot", "u8", sv >> 4); add("val", "u8", sv & 0x0F)
+                return self._finish("Game_TileValue3 (sub_4ECD11)", out, r, payload)
+
+            if direction == "s2c" and op == 156:
+                add("v3", "u8", r.u8())
+                tf = r.u8()
+                add("teamFlags", "u8", f"0x{tf:02X} (b7=hasPos)", tf)
+                if tf & 0x80:
+                    add("x", "u8", r.u8()); add("y", "u8", r.u8())
+                return self._finish("Game_TeamFlagSync (sub_4ECDDB)", out, r, payload)
+
+            if direction == "s2c" and op == 165:
+                add("slot", "u8", r.u8())
+                add("x", "u16", r.u16())
+                add("y", "u16", r.u16())
+                return self._finish("Game_PlayerWarp (sub_4EAC12)", out, r, payload)
+
+            if direction == "s2c" and op == 167:
+                add("val", "u32", r.u32())
+                cnt = r.u8(); add("count", "u8", cnt)
+                for i in range(cnt):
+                    add(f"slots[{i}]", "u8", r.u8())
+                return self._finish("Game_BonusSlots (sub_4EE4DF)", out, r, payload)
+
+            if direction == "s2c" and op == 170:
+                add("typeId", "u8", r.u8())
+                add("instId", "u8", r.u8())
+                add("a", "u32", r.u32())
+                add("b", "u32", r.u32())
+                add("x", "u8", r.u8())
+                add("y", "u8", r.u8())
+                return self._finish("Game_ObjectSpawn12 (sub_4EAA9C)", out, r, payload)
+
+            if direction == "s2c" and op == 173:
+                add("a", "u32", r.u32())
+                add("b", "u32", r.u32())
+                add("dropRate", "u8", r.u8())
+                cnt = r.u8(); add("count", "u8", cnt)
+                for i in range(cnt):
+                    add(f"drop[{i}].typeId", "u8", r.u8())
+                    add(f"drop[{i}].weightCnt", "u8", r.u8())
+                return self._finish("Game_DropTable (sub_4EE764 -> sub_4EB37A 100-slot pool)", out, r, payload)
+
+            if direction == "s2c" and op == 174:
+                add("val", "u16", r.u16())
+                return self._finish("Game_TimerOrCounter16 (sub_4EA592)", out, r, payload)
+
+            if direction == "s2c" and op == 180:
+                add("instId", "u8", r.u8())
+                add("typeId", "u8", r.u8())
+                add("x", "u8", r.u8())
+                add("y", "u8", r.u8())
+                return self._finish("Game_ObjectSpawn4 (sub_4EAC86 -> sub_4E2338)", out, r, payload)
+
+            if direction == "s2c" and op == 181:
+                add("slot", "u8", r.u8())
+                add("instId", "u8", r.u8())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                return self._finish("Game_ItemPickup (sub_4EEC85 -> sub_4E2234)", out, r, payload)
 
             if direction == "s2c" and op == 146:
                 fl = r.u8()

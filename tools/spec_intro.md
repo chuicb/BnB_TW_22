@@ -2,15 +2,15 @@
 
 > **分析標的**：`CA.exe`（5,591,040 bytes，PE ImageBase `0x400000`）與 Hex-Rays 反編譯檔 `CA.exe.c`（commit `7ce85f0`）
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
-> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、結算回房（153/78/103），以及 **298 個有效 opcode**（C→S 179 個、S→C 232 個、雙向共用 113 個）的逐欄位追蹤結果。
+> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、對局權威水球／推物件／飛鏢／受困拾取鏡像仲裁（107→138、109→137、110→140、112→139、113→144、120→145）、結算回房（153/78/103），以及 **298 個有效 opcode**（C→S 181 個、S→C 232 個、雙向共用 115 個）的逐欄位追蹤結果。
 > **配套交付物**：
 > - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 64 / S→C 95** 個條目、人工審計線路版面 **TCP C→S 21 / TCP S→C 43 / UDP 10** 項）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
 > - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap` / `esfn`）、`Fx.idx` v15 鏈式 XOR 解碼與地圖表（319 張 `mapId` → 名稱）與 Stage B 封包產生器
-> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、回合結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
-> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/125/135/137–140/146/149/153/166/171/190/191 與 C→S 6/64/75/76/78/80/87/95/113/126/129–131/136/137/141–143/147–149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識）
+> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推物件含發送者、`112→139` 依玩家位置推斷踢球方向、`120→145` 排除發送者、`113→144` 受困死亡重打包與 `act=4` `instId` 防雙吃）、回合結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/125/135/137–142/144–146/149/151/153/154/156/165–167/170/171/173/174/180/181/190/191 與 C→S 6/64/75/76/78/80/87/95/107–113/120/126/129–131/134/136–138/141–143/145/147–149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識）
 > - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_inspect.py`（**8/8**）、`test_emu_server.py`（**9/9**），共 **41/41** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
@@ -812,6 +812,25 @@ u8 udpMode
 
 - 收到 135 會生成 `CGOStartGlyph`、設定 `localSlot`，並將各槽 UDP 序號重置為 **255**。
 - 若 `relayIpLE == 0`（伺服器以 `--no-udp` 關閉中繼），`emu_server.py` 將 10 個 peer 全部標為 `present=0`、`udpMode=0`。
+
+#### (5b) 對局權威 TCP 鏡像協定（Stage 13 `CGameStage`）
+
+經由 `sub_4F3D22 → sub_4EDB76 → sub_4EF031 / sub_4EEF1F → sub_4E8947 → sub_4E9D81` 的逐幀呼叫鏈反查，對局每 200ms（`sub_4E9399`）與 100ms（`sub_4E9D39`）透過 `sub_57B69C(sock, op)`（即 `CSendPacketBase::sub_695DF0(sock, op, 2u)`）發出下列 TCP 請求。**注意：正常按空白鍵放水球走 C→S 107，不是 C→S 113 `act=3`！**
+
+**格點座標系（行優先，stride = 15）**：
+- 標準地圖為 `row ∈ 0..12`（13 列，垂直）× `col ∈ 0..14`（15 欄，水平），實際有效寬高存於 `ctx+76520`（寬）／`ctx+76532`（高）。
+- 像素 ↔ 格點（`sub_44388F` / `sub_4460BB` / `sub_449C1D`）：物件像素 `(x = 40*col, y = 40*row + 39)`；玩家格點 `row = (py - 15) // 40`、`col = (px + 20) // 40`；cell 陣列位移為 `row + 15*col`（地圖方塊表在 `map+76676`）。
+
+| C→S | 發送端是否已本地預測 | 伺服器回應（S→C） | 廣播對象與仲裁重點 |
+|---:|---|---|---|
+| **107** 放水球（`0x4E8AEF`） | 普通放置：**已預測**（`bombKey=-1`）<br>踢／丟（`flags&0x20`）：**未執行** | **138**（`0x4EC331`）：22B 基礎（`b5` +3B，`sub∈{1,2}` +1B），補上 `u16 bombKey` | **全員（含發送者）**；以 `(slot,bombId)` 去重冪等、拒絕越界／重疊／受困死亡放球；發送者收到後以 `isLocal==0` 把預測水球綁定到 `bombKey`（`CGOBomb+112`） |
+| **109** 中鏢／卡牆（`0x443339`） | 本地已預測卡牆／中鏢 | `delay==0` → **137** `[1, u16 bombKey, u8 kind=1]` 立即引爆 | **全員**；同一 `bombKey` 只引爆一次。`delay>0` 由各端本地引信處理 |
+| **110** 推地面物件（`0x4E8D41`） | **未執行**（連續 >5 幀同狀態防抖入隊） | **140**（`0x4EC806 → sub_4E7716`）：原樣 6B `[objKey,fromRow,fromCol,toRow,toCol,slot]` | **全員（含發送者）**；若漏發給發送者，其本地物件永遠不動；目標格被水球／物件佔用或 `objKey` 不符時拒絕 |
+| **112** 踢球接觸（`0x4E8C5B`） | **未執行**（僅入隊 `[slot, col, row]`，**col 在前**） | **139**（`0x4EC6AE`）：`[u8 slot\|(dir<<4), u16 bombKey, u8 row, u8 col]` | **全員**；`dir` 0..3 = 左／右／上／下（`n2` / `dword_91D7BC`），由最近 UDP op 2 或 113 回報的玩家像素位置推斷 |
+| **120** 發射飛鏢（`0x4E8CCC`） | **已建立 `CGODart`**（命中水球另發 109） | **145**（`0x4EA9CC`）：`u8 0` + 原樣 8B | **僅其他成員**；若回發給發送者會出現雙重飛鏢 |
+| **113** 受困／死亡／拾取（`0x4F3D22/0x4EE839`） | 本地已執行動畫／標記 `instId` 待刪 | **144**（`0x4F267E`）：鏡像廣播 | **僅其他成員**；`act=3` C→S 為 2B 尾段 `[targetSlot,flag]`，S→C **只讀 1B `[flag]`**，必須重打包；`act=4` 為 `{row,col,instId}`，伺服器以 `picked_items` 仲裁防雙吃 |
+
+> **爆炸、破磚與掉寶的分工**：`CGOBomb` 的引信倒數、十字火焰擴散（`sub_442BF1`）、連鎖引爆與破磚（`sub_45E573`，由 `0x443339` / `0x4E6AB4` 呼叫）**皆在各客戶端本地確定性模擬，不發送 C→S**。伺服器只需權威指派水球 `bombKey`（107→138）、同步踢球／推物件／飛鏢／立即引爆，並仲裁道具 `instId` 拾取（113 `act=4`→144 或 S→C 181 `[slot,instId,row,col]`）。S→C 141/151/170/173/180/181 中緊鄰 `instId` 的欄位為 **`typeId`**（`dword_929D70` 索引，每筆 244B：`1`=速度、`2`=水球數、`3`=水柱），**不是** `ownerSlot`；S→C 151 每格順序為 **`{instId, col, row}`（col 在前）**。
 
 #### (6) `Fx.idx` v15 歸檔索引解密（`server/bnb_resources.py`）
 

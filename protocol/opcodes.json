@@ -11770,8 +11770,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_107",
-     "desc": "",
+     "name": "Game_BombPlace",
+     "desc": "對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6,b5=踢丟)；若 b5 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器指派 bombKey 後對全員廣播 S→C 138）",
      "default_mode": 2,
      "site_count": 11,
      "variants": [
@@ -12064,7 +12064,20 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8AEF",
+      "fields": [
+       "u8 slot",
+       "u32 bombId",
+       "u8 row (0..12)",
+       "u8 col (0..14)",
+       "u8 bombType",
+       "u8 flags (low4=power, b7=attr7, b6=useBombSprite, b5=kickOrThrow)",
+       "if flags&0x20: u8 row2, u8 col2, u8 moveVal, u16 extra10"
+      ],
+      "note": "9B base / 14B with b5. Flushed by sub_4E9399 every 200ms (or forced). Normal place is locally predicted with bombKey=-1; kick/throw (b5) is NOT executed locally. Server assigns bombKey and broadcasts S2C 138 to ALL members (including sender)."
+     }
     }
    ],
    "s2c": [
@@ -12165,8 +12178,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_108",
-     "desc": "",
+     "name": "Game_SlotEvent10",
+     "desc": "對局槽位事件佇列（sub_4E8DC1 ← sub_4E9399：u8 slot|a<<4, u16 b, 4×u8, u16 c → 10B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -12237,7 +12250,20 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8DC1",
+      "fields": [
+       "u8 slotAct (low4=slot, hi4=a)",
+       "u16 b",
+       "u8 v0",
+       "u8 v1",
+       "u8 v2",
+       "u8 v3",
+       "u16 c"
+      ],
+      "note": "10B per-slot queue flushed by sub_4E9399."
+     }
     }
    ],
    "s2c": [
@@ -12318,8 +12344,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_109",
-     "desc": "",
+     "name": "Game_BombHitOrStuck",
+     "desc": "水球中飛鏢提前引爆或撞牆卡住上報（CGOBomb::sub_443339 / 發鏢預測 0x44Axxx：u16 bombKey, u8 row, u8 col, u16 delayTicks(0=立即引爆) → 6B；立即發送 sub_57B757；delay==0 時伺服器對全員回 S→C 137 kind=1）",
      "default_mode": 2,
      "site_count": 7,
      "variants": [
@@ -12559,7 +12585,17 @@
        "key": "DetectedHacking",
        "text": ""
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x443339",
+      "fields": [
+       "u16 bombKey (bomb+112)",
+       "u8 row",
+       "u8 col",
+       "u16 delayTicks (0=detonate now)"
+      ],
+      "note": "6B sent immediately (sub_57B757) when a moving/thrown bomb gets stuck or a dart hits a bomb (delay = 1200*dist/1000 - 2*lag). delay==0 -> broadcast S2C 137 kind=1 to detonate."
+     }
     }
    ],
    "s2c": [
@@ -12643,8 +12679,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_110",
-     "desc": "",
+     "name": "Game_PushGroundObject",
+     "desc": "推地面可動物件請求（sub_4E8D41 ← sub_4E88BC 同一狀態連續 >5 幀防抖：6×u8=[objKey,fromRow,fromCol,toRow,toCol,slot]；發送端未本地執行，伺服器須對含發送者的全員廣播 S→C 140 原樣 6B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -12707,7 +12743,19 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8D41/0x4E88BC/0x4EE0B1",
+      "fields": [
+       "u8 objKey (cell obj +20)",
+       "u8 fromRow",
+       "u8 fromCol",
+       "u8 toRow",
+       "u8 toCol",
+       "u8 slot"
+      ],
+      "note": "6B. Sent only after >5 consecutive identical push frames (anti-jitter). Client did NOT move the object locally: server must broadcast S2C 140 (same 6B) to ALL members including sender."
+     }
     }
    ],
    "s2c": [
@@ -12791,7 +12839,31 @@
   "111": {
    "opcode": 111,
    "hex": "0x6F",
-   "c2s": [],
+   "c2s": [
+    {
+     "proto": "TCP",
+     "name": "Game_GroundTrigger",
+     "desc": "地面機關/物件觸發（sub_4E8BEA ← sub_4E91BC ← sub_4EF031：u8 slot, u8 cell+84, u8 cell+96 → 3B，每槽最多 10 筆去重佇列）",
+     "stages": [],
+     "site_count": 0,
+     "default_mode": 2,
+     "variants": [
+      {
+       "fields": [],
+       "stages": []
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4E8BEA/0x4E91BC/0x4EF031",
+      "fields": [
+       "u8 slot",
+       "u8 cellAttr84",
+       "u8 cellAttr96"
+      ],
+      "note": "3B per-slot 10-entry dedup queue for ground mechanism triggers (sub_4E9E6E)."
+     }
+    }
+   ],
    "s2c": [
     {
      "proto": "TCP",
@@ -12871,7 +12943,31 @@
   "112": {
    "opcode": 112,
    "hex": "0x70",
-   "c2s": [],
+   "c2s": [
+    {
+     "proto": "TCP",
+     "name": "Game_BombKickTouch",
+     "desc": "碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 col(px/40), u8 row(py/40) → 3B，每槽最多 10 筆去重佇列；注意 col 在前！）",
+     "stages": [],
+     "site_count": 0,
+     "default_mode": 2,
+     "variants": [
+      {
+       "fields": [],
+       "stages": []
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4E8C5B/0x4E9236/0x4EF031",
+      "fields": [
+       "u8 slot",
+       "u8 col (px/40)",
+       "u8 row (py/40)"
+      ],
+      "note": "3B per-slot 10-entry dedup queue when colliding/kicking a bomb. NOTE col comes BEFORE row (sub_449C1D)."
+     }
+    }
+   ],
    "s2c": [
     {
      "proto": "TCP",
@@ -12925,7 +13021,7 @@
     {
      "proto": "TCP",
      "name": "Game_PlayerAction",
-     "desc": "對局角色動作/放水球/受困死亡（C→S，與 S→C 113 載圖不同！sub_4F3C7B/4EDB76/4EDF1F/4F3D22：u8 slot|act<<4, u16 x, u16 y；act=1/2 加 u32 tileVal,u32 tick；act=3 加 u8 targetSlot(255=無),u8 flag；act=4 加 u8 targetSlot,u8 n,n×{u8 x,u8 y,u8 val}；act=6/11 無尾段）",
+     "desc": "對局角色受困/死亡/拾取道具（非放水球！放水球是 C→S 107。sub_4F3C7B/4EDB76/4EDF1F/4F3D22/4EE839：u8 slot|act<<4, u16 px, u16 py；act=1/2 加 u32 tileVal,u32 tick；act=3 加 u8 targetSlot(255=無),u8 flag；act=4 道具拾取(sub_4E1424) 加 u8 targetSlot(255=自己),u8 n,n×{u8 row,u8 col,u8 instId}；act=6/11 無尾段 → 對其他端廣播 S→C 144）",
      "default_mode": 2,
      "site_count": 23,
      "variants": [
@@ -13888,17 +13984,17 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4F3C7B/0x4EDB76/0x4EDF1F/0x4F3D22",
+      "func": "0x4F3C7B/0x4EDB76/0x4EDF1F/0x4F3D22/0x4EE839",
       "fields": [
        "u8 slotAct (low4=slot, hi4=act)",
-       "u16 x",
-       "u16 y",
+       "u16 px",
+       "u16 py",
        "if act in {1,2}: u32 tileVal, u32 tick",
        "if act==3: u8 targetSlot (255=-1 none), u8 flag (0|1)",
-       "if act==4: u8 targetSlot, u8 count, count * {u8 x, u8 y, u8 val} (sub_4E1424)",
+       "if act==4: u8 targetSlot (255=self), u8 count, count * {u8 row, u8 col, u8 instId} (sub_4E1424)",
        "if act in {6,11}: (no tail)"
       ],
-      "note": "TCP C2S 113 in stage 13 is player action, completely unrelated to S2C 113 map load. Total payload = 5B (act 6/11), 7B (act 3), 7+3n B (act 4), 13B (act 1/2)."
+      "note": "Trap/death/item-pickup action — normal balloon placement is C2S 107, NOT act=3! Relay to other members as S2C 144 (sub_4F267E). Total = 5B (act 6/11), 7B (act 3), 7+3n B (act 4), 13B (act 1/2)."
      }
     }
    ],
@@ -15511,8 +15607,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_120",
-     "desc": "",
+     "name": "Game_DartThrow",
+     "desc": "對局發射飛鏢（sub_4E8CCC ← sub_4E8A2B：u8 0, u16 x, u16 y, u8 dirOrVal, u16 dist → 8B；發射端已本地建立 CGODart，伺服器轉 S→C 145 時應排除發送者以免雙重飛鏢）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -15567,7 +15663,18 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8CCC/0x4E8A2B",
+      "fields": [
+       "u8 zero",
+       "u16 x",
+       "u16 y",
+       "u8 dirOrVal",
+       "u16 dist"
+      ],
+      "note": "8B dart throw. Sender already spawned CGODart locally: relay as S2C 145 (u8 0 + these 8B) to OTHER members only."
+     }
     }
    ],
    "s2c": [
@@ -16945,8 +17052,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_134",
-     "desc": "",
+     "name": "Game_SlotEvent9",
+     "desc": "對局槽位事件佇列（sub_4E8E54 ← sub_4E9399：u8 slot|a<<4, 5×u8, u16 b → 9B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17017,7 +17124,20 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8E54",
+      "fields": [
+       "u8 slotAct (low4=slot, hi4=a)",
+       "u8 v0",
+       "u8 v1",
+       "u8 v2",
+       "u8 v3",
+       "u8 v4",
+       "u16 b"
+      ],
+      "note": "9B per-slot queue flushed by sub_4E9399."
+     }
     }
    ],
    "s2c": [
@@ -17317,8 +17437,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_CellBatchUpdate",
-     "desc": "對局格子批次更新（sub_4EC8CB：u8 n, n×{u16 pos(sub_4E0EC2 拆格點), u8 kind, [if kind==0: u32 val]}；kind==1 清除/爆炸，kind==0 放置）",
+     "name": "Game_BombBatchUpdate",
+     "desc": "水球批次引爆/屬性更新（sub_4EC8CB：u8 n, n×{u16 bombKey(sub_4E0EC2 比對 bomb+112), u8 kind, [if kind==0: u32 val]}；kind==1 立即引爆 sub_442387(bomb,-1)，kind==0 走 sub_4E6AB4 破磚/連鎖）",
      "stages": [
       "CGameStage"
      ],
@@ -17356,8 +17476,9 @@
       "func": "0x4EC8CB",
       "fields": [
        "u8 count",
-       "count * {u16 pos, u8 kind, [if kind==0: u32 val]}"
-      ]
+       "count * {u16 bombKey, u8 kind, [if kind==0: u32 val]}"
+      ],
+      "note": "sub_4E0EC2 looks up bomb+112 == bombKey across all 10 owners x 114 slots. kind==1 detonates immediately (sub_442387(bomb,-1)); kind==0 runs sub_4E6AB4(map,bomb,val)."
      }
     }
    ],
@@ -17371,8 +17492,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_138",
-     "desc": "",
+     "name": "Game_SlotPairBatch",
+     "desc": "對局槽位成對事件批次（sub_4E9C99 ← sub_4E9D39 100ms flush：u8 slot, u8 count, count×{u8 a, u8 b} → 2+2n B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17427,14 +17548,23 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E9C99",
+      "fields": [
+       "u8 slot",
+       "u8 count",
+       "count * {u8 a, u8 b}"
+      ],
+      "note": "2+2n B flushed by sub_4E9D39 every 100ms."
+     }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_EntitySpawn",
-     "desc": "對局實體/物件生成（sub_4EC331：u8 kind(>10 回報 C→S 148 code=1), 3×u32, 3×u8, u8 slot|flags(b5=後接3×u8), [3×u8], u16 x, u16 y, u8 sub, [if sub in (1,2): u8 subVal]）",
+     "name": "Game_BombPlaceAck",
+     "desc": "權威水球放置/綁定回應（sub_4EC331：u8 kind(0..7=玩家槽位,8=CBombOwner,9=NotBomber,>10 回報 C→S 148 code=1), u32 bombId, u32 t0, u32 t1(vtbl+64 目前為 no-op), u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6=使用Bomb/Bomb貼圖,b5=後接3×u8), [if b5: u8 row2,u8 col2,u8 moveVal], u16 bombKey(v13[1]), u16 extra10(v13[10]), u8 sub(v13[11]), [if sub==1|2: u8 subVal] → 22B + 3B(b5) + 1B(sub)；自己收到 isLocal==0 時把預測水球綁上 bombKey）",
      "stages": [
       "CGameStage"
      ],
@@ -17526,21 +17656,22 @@
      "verified_layout": {
       "func": "0x4EC331",
       "fields": [
-       "u8 kind (>10 -> C2S 148 code=1)",
-       "u32 a",
-       "u32 b",
-       "u32 c",
-       "u8 d",
-       "u8 e",
-       "u8 f",
-       "u8 slotFlags (low4=slot, b7, b6, b5=hasExt3)",
-       "if b5: u8 ext0, u8 ext1, u8 ext2",
-       "u16 x",
-       "u16 y",
-       "u8 sub",
-       "if sub in {1,2}: u8 subVal"
+       "u8 kind (0..7=player slot, 8=CBombOwner, 9=NotBomber; >10 -> C2S 148 code=1)",
+       "u32 bombId (v13[0])",
+       "u32 t0",
+       "u32 t1 (vtbl+64 no-op)",
+       "u8 row (v13[2], <=12)",
+       "u8 col (v13[3], <=14)",
+       "u8 bombType (v13[7])",
+       "u8 flags (low4=power v13[4], b7=v13[5], b6=v13[6] Bomb/Bomb sprite, b5=kick/throw)",
+       "if flags&0x20: u8 row2, u8 col2, u8 moveVal",
+       "u16 bombKey (v13[1], -1 in local prediction until assigned)",
+       "u16 extra10 (v13[10] initial anim)",
+       "u8 sub (v13[11])",
+       "if sub==1: u8 subVal1 (v13[12])",
+       "if sub==2: u8 subVal2 (v13[13])"
       ],
-      "note": "Base 19B + 3B if flags&0x20 + 1B if sub in {1,2}."
+      "note": "Base 22B + 3B if flags&0x20 + 1B if sub in {1,2}. Places bomb at pixel (x=40*col, y=40*row+39). For sender (isLocal==0) binds predicted bombId to bombKey."
      }
     }
    ],
@@ -17675,8 +17806,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_TileAction",
-     "desc": "對局格子互動/水球狀態（sub_4EC6AE：u8 slot|sub<<4, u16 pos, u8 v15, u8 v16；sub<=3 走 sub_4425CF，sub>3 走 sub_442542）",
+     "name": "Game_BombKickThrow",
+     "desc": "踢球/丟球權威同步（sub_4EC6AE：u8 slot|(act<<4), u16 bombKey, u8 row, u8 col → 5B；act 0..3 為踢球方向 sub_4425CF 並播放踢球動作，act>=4 為丟球/拳套 sub_442542(...,act-4)）",
      "stages": [
       "CGameStage"
      ],
@@ -17713,10 +17844,10 @@
      "verified_layout": {
       "func": "0x4EC6AE",
       "fields": [
-       "u8 slotSub (low4=slot, hi4=sub)",
-       "u16 pos",
-       "u8 v15",
-       "u8 v16"
+       "u8 slotAct (low4=kicker slot, hi4=act: 0..3 kick dir sub_4425CF, >=4 throw/punch sub_442542(act-4))",
+       "u16 bombKey",
+       "u8 row",
+       "u8 col"
       ]
      }
     }
@@ -17764,8 +17895,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Game_ItemPickup",
-     "desc": "對局拾取道具/格子狀態（sub_4EC806：6×u8 → sub_4E7716；失敗回報 C→S 148 code=2）",
+     "name": "Game_PushGroundObjectAck",
+     "desc": "推地面物件權威移動（sub_4EC806：6×u8 → sub_4E7716 移動地面物件並清理舊格點；必須含發送者，因 C→S 110 發送端未本地執行；失敗回報 C→S 148(slot, code=2)）",
      "stages": [
       "CGameStage"
      ],
@@ -17810,16 +17941,16 @@
       }
      ],
      "verified_layout": {
-      "func": "0x4EC806",
+      "func": "0x4EC806/0x4E7716",
       "fields": [
-       "u8 v8",
-       "u8 v3",
-       "u8 n0xC",
-       "u8 v10",
-       "u8 n8_3",
-       "u8 v5"
+       "u8 objKey",
+       "u8 fromRow",
+       "u8 fromCol",
+       "u8 toRow",
+       "u8 toCol",
+       "u8 slot"
       ],
-      "note": "6B -> sub_4E7716; returns 0 -> client sends C2S 148(v5, code=2)."
+      "note": "6B mirror of C2S 110 -> sub_4E7716 moves ground object (must include sender); returns 0 -> client sends C2S 148(slot, code=2)."
      }
     }
    ],
@@ -17887,8 +18018,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_141",
-     "desc": "",
+     "name": "Game_ObjectAttrSync",
+     "desc": "地面物件實例屬性同步（sub_4ECAAA：u8 slot, u8 instId, u8 typeId [+ 特殊屬性 97/99 時 raw rest]；typeId 是 dword_929D70 索引(stride 244B)，非 ownerSlot）",
      "stages": [
       "CGameStage"
      ],
@@ -17916,7 +18047,16 @@
        ],
        "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4ECAAA",
+      "fields": [
+       "u8 slot",
+       "u8 instId (0..249)",
+       "u8 typeId (dword_929D70 index, stride 244B)",
+       "if ctx+64532!=0 and attr+43 in {97,99}: raw rest (mismatch -> C2S 148 code=3)"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17992,8 +18132,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_142",
-     "desc": "",
+     "name": "Game_TileBreak",
+     "desc": "破壞指定格點方塊（sub_4EB01C：u8 slot, u8 row, u8 col → 3B；清除 map+76676+4*(row+15*col) 方塊，為空回報 desync code=4；普通爆炸破磚由客戶端本地確定性模擬）",
      "stages": [
       "CGameStage"
      ],
@@ -18021,7 +18161,16 @@
        ],
        "entry": "0x437FB8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EB01C",
+      "fields": [
+       "u8 slot",
+       "u8 row",
+       "u8 col"
+      ],
+      "note": "3B break tile at map+76676+4*(row+15*col); null tile -> C2S 148 code=4."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -18177,8 +18326,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_144",
-     "desc": "",
+     "name": "Game_PlayerActionBroadcast",
+     "desc": "對局角色動作鏡像廣播（sub_4F267E，對應 C→S 113：u8 slot|act<<4, u16 px, u16 py + 依 act 0..15 分支；act=4 直接對每個 {u8 row,u8 col,u8 instId} 呼叫 sub_4E2234 同步拾取道具）",
      "stages": [
       "CGameStage"
      ],
@@ -18206,7 +18355,26 @@
        ],
        "entry": "0x4E0949"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F267E",
+      "fields": [
+       "u8 slotAct (low4=slot, hi4=act)",
+       "u16 px",
+       "u16 py",
+       "if act==0: u8 b, u8 a, u8 flag",
+       "if act==1: u32 tileVal, u32 tick (read in sub_44AF53)",
+       "if act==3: u8 flag",
+       "if act==4: u8 targetSlot, u8 count, count * {u8 row, u8 col, u8 instId}",
+       "if act==5: u8 count, count * {u8 slot, u16 x, u16 y}",
+       "if act==9: u8 row, u8 col, u8 packed (hi4,low4)",
+       "if act==12: u8 targetSlot [if sub_446195: u8 hasVal, u32 val]",
+       "if act==14: u8 sndId, u8 flag",
+       "if act==15: [if sub_446195: u8 hasVal, if hasVal!=0: u32 val]",
+       "if act in {2,6,7,8,10,11,13}: (no tail)"
+      ],
+      "note": "Mirror broadcast of C2S 113 to OTHER members. NOTE act==3 in S2C 144 reads 1B flag, whereas C2S 113 act==3 sends 2B (targetSlot, flag) — server must drop targetSlot when re-packing act=3."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -18258,8 +18426,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_145",
-     "desc": "",
+     "name": "Game_DartSpawn",
+     "desc": "飛鏢生成/狀態（sub_4EA9CC：u8 flag；flag==1 為 1B 控制(如開局前 reset)；flag==0 後接 u16 x,u16 y,u8 a,u16 b 共 8B 建立 CGODart，對應 C→S 120，排除發送者）",
      "stages": [
       "CGameStage"
      ],
@@ -18297,7 +18465,15 @@
        ],
        "entry": "0x4023F8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EA9CC",
+      "fields": [
+       "u8 flag",
+       "if flag==0: u16 x, u16 y, u8 dirOrVal, u16 dist"
+      ],
+      "note": "1B if flag!=0 (e.g. pre-start reset flag=1); 9B total if flag==0 (spawns CGODart). Mirror C2S 120 to OTHER members only."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -18468,7 +18644,7 @@
     {
      "proto": "TCP",
      "name": "Game_MapObjectState",
-     "desc": "對局地圖物件狀態（sub_4EEB75：u8 slot|flags(b6,b7), u8 tileX, u8 tileY → sub_45E46C）",
+     "desc": "對局地圖物件狀態（sub_4EEB75：u8 slot|flags(b6,b7), u8 row, u8 col → sub_45E46C）",
      "stages": [
       "CGameStage"
      ],
@@ -18908,8 +19084,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_151",
-     "desc": "",
+     "name": "Game_ItemBatchDrop",
+     "desc": "道具批次掉落表（sub_4F24A6：u16 a, u16 b, u8 groups；每組 u8 cellCnt, u16 attrKey；若 cellCnt>0 每格 {u8 instId, u8 col, u8 row}（col 在前！））",
      "stages": [
       "CGameStage"
      ],
@@ -18974,7 +19150,17 @@
        ],
        "entry": "0x437FB8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F24A6",
+      "fields": [
+       "u16 a",
+       "u16 b",
+       "u8 groups",
+       "groups * {u8 cellCnt, u16 attrKey, [if cellCnt>0: cellCnt * {u8 instId, u8 col, u8 row}]}"
+      ],
+      "note": "Batch item drop; NOTE per-cell order is instId, col, row (col BEFORE row)."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19137,8 +19323,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_154",
-     "desc": "",
+     "name": "Game_TileValue3",
+     "desc": "對局格點數值更新（sub_4ECD11：u8 a, u8 b, u8 slot<<4|val → 3B）",
      "stages": [
       "CGameStage"
      ],
@@ -19166,7 +19352,15 @@
        ],
        "entry": "0x4ECD11"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4ECD11",
+      "fields": [
+       "u8 a",
+       "u8 b",
+       "u8 slotVal (hi4=slot, low4=val)"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19234,8 +19428,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_156",
-     "desc": "",
+     "name": "Game_TeamFlagSync",
+     "desc": "對局隊伍/旗標同步（sub_4ECDDB：u8 v3, u8 team|flags [若 bit7: +u8 x,u8 y] → 2B/4B）",
      "stages": [
       "CGameStage"
      ],
@@ -19258,7 +19452,15 @@
        ],
        "entry": "0x437FB8"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4ECDDB",
+      "fields": [
+       "u8 v3",
+       "u8 teamFlags (b7=hasPos)",
+       "if b7: u8 x, u8 y"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19399,8 +19601,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_165",
-     "desc": "",
+     "name": "Game_PlayerWarp",
+     "desc": "對局角色座標強制同步（sub_4EAC12：u8 slot, u16 x, u16 y → 5B）",
      "stages": [
       "CGameStage",
       "CPrepareStage"
@@ -19430,7 +19632,15 @@
        ],
        "entry": "0x4D2C53"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EAC12",
+      "fields": [
+       "u8 slot",
+       "u16 x",
+       "u16 y"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19492,8 +19702,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_167",
-     "desc": "",
+     "name": "Game_BonusSlots",
+     "desc": "對局獎勵槽位通知（sub_4EE4DF：u32 val, u8 n, n×u8 slots）",
      "stages": [
       "CGameStage"
      ],
@@ -19511,7 +19721,15 @@
        ],
        "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EE4DF",
+      "fields": [
+       "u32 val",
+       "u8 count",
+       "count * u8 slot"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19651,8 +19869,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_170",
-     "desc": "",
+     "name": "Game_ObjectSpawn12",
+     "desc": "生成地面物件實例（sub_4EAA9C：u8 typeId, u8 instId, u32 a, u32 b, u8 x, u8 y → 12B）",
      "stages": [
       "CGameStage"
      ],
@@ -19695,7 +19913,18 @@
        ],
        "entry": "0x585655"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EAA9C",
+      "fields": [
+       "u8 typeId",
+       "u8 instId",
+       "u32 a",
+       "u32 b",
+       "u8 x",
+       "u8 y"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19832,8 +20061,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_173",
-     "desc": "",
+     "name": "Game_DropTable",
+     "desc": "對局道具掉落機率表（sub_4EE764：u32 a, u32 b, u8 dropRate, u8 n, n×{u8 typeId, u8 weightCnt} → 100 格掉落池 sub_4EB37A / sub_585FF0）",
      "stages": [
       "CGameStage"
      ],
@@ -19876,7 +20105,18 @@
        ],
        "entry": "0x4EE764"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EE764/0x4EB37A",
+      "fields": [
+       "u32 a",
+       "u32 b",
+       "u8 dropRate",
+       "u8 count",
+       "count * {u8 typeId, u8 weightCnt}"
+      ],
+      "note": "Fills 100-entry drop table rolled by sub_585FF0."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19890,8 +20130,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_174",
-     "desc": "",
+     "name": "Game_TimerOrCounter16",
+     "desc": "對局 16 位元計時/計數（sub_4EA592：u16 val → 2B）",
      "stages": [
       "CGameStage"
      ],
@@ -19909,7 +20149,13 @@
        ],
        "entry": "0x437C2E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EA592",
+      "fields": [
+       "u16 val"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19923,8 +20169,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_180",
-     "desc": "",
+     "name": "Game_ObjectSpawn4",
+     "desc": "生成地面物件（sub_4EAC86：u8 instId, u8 typeId, u8 x, u8 y → 4B，sub_4E49E2 + sub_4E2338）",
      "stages": [
       "CGameStage"
      ],
@@ -19957,7 +20203,16 @@
        ],
        "entry": "0x462D8A"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EAC86",
+      "fields": [
+       "u8 instId",
+       "u8 typeId",
+       "u8 x",
+       "u8 y"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19971,8 +20226,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_181",
-     "desc": "",
+     "name": "Game_ItemPickup",
+     "desc": "道具拾取同步（sub_4EEC85：u8 slot, u8 instId(0..249), u8 row(≤12), u8 col(≤14) → 4B；呼叫 sub_4E2234 套用道具效果，typeId 1=速度,2=水球數,3=水柱,4/5=特殊）",
      "stages": [
       "CGameStage"
      ],
@@ -20005,7 +20260,17 @@
        ],
        "entry": "0x458500"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EEC85/0x4E2234",
+      "fields": [
+       "u8 slot",
+       "u8 instId (0..249)",
+       "u8 row (<=12)",
+       "u8 col (<=14)"
+      ],
+      "note": "4B item pickup. typeId 1=speed, 2=maxBombs, 3=power, 4/5=special."
+     }
     }
    ],
    "s2c_handler_classes": [
