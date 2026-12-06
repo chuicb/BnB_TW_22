@@ -2,16 +2,16 @@
 
 > **分析標的**：`CA.exe`（5,591,040 bytes，PE ImageBase `0x400000`）與 Hex-Rays 反編譯檔 `CA.exe.c`（commit `7ce85f0`）
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
-> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、MTUDP 封框與 P2P 前綴、兩階段握手、登入／頻道清單／導向重連／大廳資源同步／準備室槽位，以及 **298 個有效 opcode**（C→S 178 個、S→C 229 個、雙向共用 109 個）的逐欄位追蹤結果。
+> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與伺服器中繼前綴、兩階段握手、登入／頻道清單／導向重連／大廳資源同步／準備室槽位／開局載圖與回合開始（93/86/145 → 112/109/113/182/135），以及 **298 個有效 opcode**（C→S 179 個、S→C 232 個、雙向共用 113 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 50 / S→C 76** 個）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 58 / S→C 90** 個條目）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
-> - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap`）與 Stage B 封包產生器
-> - `server/emu_server.py`：可啟動的雙埠 `asyncio` 參考伺服器（登入 `:8510` + 頻道／大廳／準備室 `:8520`；涵蓋 Stage A/B、登入、頻道清單、導向重連、三項大廳資源表、聊天／密語／位置查詢、建房／進房／準備同步；含 `--self-test`）
-> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步與登入後已驗證封包的精確欄位解碼）
-> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**7/7**）、`test_bnb_inspect.py`（**6/6**）、`test_emu_server.py`（**4/4**），共 **33/33** 全部通過
+> - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap` / `esfn`）、`Fx.idx` v15 鏈式 XOR 解碼與地圖表（319 張 `mapId` → 名稱）與 Stage B 封包產生器
+> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入、頻道清單、導向重連、三項大廳資源表、聊天／密語／位置查詢、建房／進房／換隊／準備、112 開局檢查、109+113+182 載圖、145→135 回合開始、UDP 打洞補發／遊戲轉發／keepalive pong；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步、S→C 113/135 精確解碼與 `Fx.idx` 地圖名交叉驗證、MTUDP 8B 中繼前綴雙路試解）
+> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_inspect.py`（**7/7**）、`test_emu_server.py`（**6/6**），共 **37/37** 全部通過
 
 ## 可信度標記說明
 
@@ -289,35 +289,49 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 - 單一 frame 線路總長 = `payloadLen + 2` bytes（`len` 最大值 `0xFF`，即 payload ≤ 254B）。
 - 若 payload 超過 254B，`sub_693100` 印出 `"Request to send too long udp packet"` 並回傳錯誤碼 2。
 
-### 5.3 CUDPPeerMan 前綴與內層遊戲封包
+### 5.3 CUDPPeerMan 前綴、伺服器中繼 8B 前綴與內層遊戲封包
 
 進入 `CUDPPeerManBase`（`0x5EC943` 接收、`0x5ECA87` 廣播、`0x5ECB1E` 單播）的 payload 帶有 **2-byte 前綴**：
 
 ```text
-[type: u8] [slot: u8 (0..12)] [內層資料...]
+[type: u8] [slot: u8] [內層資料...]
 ```
 
 | `type` | 用途 |
 |---:|---|
-| `0` | NAT 穿透 / Peer 註冊 |
-| `1` | **遊戲封包**：剝除前 2 bytes 後交給 `sub_5AA5BF` → Stage `vft+232` |
-| `4` | Peer 斷線通知 |
+| `0` | NAT 穿透打洞包（`00 slot`，共 2B；閒置 / 未連通時每 ~500ms 重送） |
+| `1` | **遊戲封包**：`01 senderSlot` + `BE16(opcode)` + Mode 0 欄位；剝除前 2 bytes 後交給 `sub_5AA5BF` → Stage `vft+232` |
+| `4` | Keepalive / Ping（`04 xx`）：`sub_5EC943` 收到 type 4 呼叫 `vtbl+36`（`sub_5ECA51`）立即回送 `04`（1B payload pong）以維持 NAT 映射 |
 
-內層遊戲封包為 **Normal Mode 0（純 Big-Endian、無外層 TCP 標頭、無滾動 XOR、無純量 XOR）**：`BE16(opcode)` 後直接接 plain BE 欄位。
+**伺服器中繼模式（Relay）**：當客戶端尚未建立直連 P2P（或依 S→C 135 指定走中繼）時，`CUDPPeer::sub_5EC374` 在 2-byte 前綴**之外**再前置 8 bytes（兩個 u32 皆由 `sub_669030` 寫為 **Big-Endian**）：
+
+```text
+[sender_uid: u32 BE] [target_token: u32 BE] [type: u8] [slot: u8] [...]
+```
+
+- `sender_uid` 與 `sub_5D92B6` 內保存的本地 UID 同源（來自 **S→C op 4 / op 16** 的 `u32 uid`）；`target_token` 為對端 UID 或廣播 token（`0`）。
+- **解析陷阱**：小 UID（如 `1001 = 0x000003E9`）的首 byte 為 `0x00`，若只看 `inner[0] in (0,1,4)` 會把帶前綴的包誤判為 type 0 打洞包。正確做法是**先比對已知房間成員 UID**，或檢查 `len >= 10 && inner[8] in (0,1,4)` 且直連解碼不成立（`emu_server.py` 與 `bnb_inspect.py` 皆已處理）。
+- **候選位址白名單**：`sub_5EC595` 只接受來自 S→C 135 各 peer 3 組候選 `(ip, port)` 的 UDP 封包；因此 S→C 135 的每個佔用槽位都應填入 `(serverIp, udpPort)` 才能走伺服器中繼。
+
+內層遊戲封包為 **Normal Mode 0（純 Big-Endian、無外層 TCP 標頭、無滾動 XOR、無純量 XOR）**：`BE16(opcode)` 後直接接 plain 欄位。
 
 ### 5.4 UDP Opcode 欄位（`[已驗證]` C→S writer 追蹤）
 
-| Op | 方向 | 發送／處理函式 | 欄位（Mode 0 plain BE，不含 u16 opcode） |
-|---:|---|---|---|
-| 0 | C→S | `sub_4E9554` | `u8`, `raw[4]`, `[loop: u8 *u8(byte_96EDC4)]`（輸入按鍵／佇列狀態） |
-| 1 | C→S | `sub_4E9554` | `u8 localSlot([g_Game+64032])`, `u8`, `u8`, `u8`, `u16`, `u16`, `u8`, `u8`, `u8`（角色移動／方向／座標同步） |
-| 2 | C→S | `sub_4E8FDD` | `u8 localSlot`, `u8`, `u8`, `u16`, `u16`（放水球／座標動作） |
-| 3 | C→S | `sub_4E9554` | `u8`, `raw[4]`, `raw[16]`, `u8`, `u8`, `u8` |
-| 4 | C→S | `sub_57928D`, `sub_579AA2` | `u8 localSlot`, `u16`（計時／同步值） |
-| 0..3 | S→C | `CGameStage::sub_4ECF93 → sub_57A288 / sub_579EA0` | 依 `slot != localSlot` 更新其他玩家位置／狀態；基底含 `u8 slot` 與後續同步欄位 |
-| 4 | S→C | `CGameStage::sub_4ECF93` | `u8 slot`, `u16 value` |
-| 2 | S→C | `CLoginStage::sub_565CC6` | 登入階段 UDP 測試回覆 |
-| 5 | S→C | `CStage::sub_4B9743` | 通用 UDP 控制 |
+以下「總長」包含 `BE16(opcode)`（不含 `[type, slot]` 與 UDP 封框）：
+
+| Op | 方向 | 發送／處理函式 | 總長 | 欄位（不含 u16 opcode） |
+|---:|---|---|---:|---|
+| 0 | C→S / S→C | `sub_4E9554` / `sub_4ECF93` | **8 B** | `u8 (localSlot ^ peerByte(n))`（S→C 首 byte 為 srcCheck）, `raw[4] packedState`（**LE** u32：`slot\|x<<4\|y<<14\|act<<24`）, `u8 seq`（S→C 防重放：`seq<=last && last-seq<10` 丟棄） |
+| 1 | C→S | `sub_4E9554` | **13 B** | `u8 localSlot`, `u8 slot`, `u8 peerByte(slot)`, `u8 act`, `u16 x`, `u16 y`, `u8 f28`, `u8 f32`, `u8 f36` |
+| 1 | S→C | `sub_4ECF93` | **13 B** | `u8 srcSlot(==localSlot)` 後接同上 10B |
+| 2 | C→S / S→C | `sub_4E8FDD` / `sub_4ECF93` | **9 B** | `u8 localSlot/srcSlot`, `u8 ((slot<<4)\|(attr&0xF))`, `u8 attr`, `u16 x`, `u16 y`（放水球／地格同步） |
+| 3 | C→S / S→C | `sub_4E9554` / `sub_4ECF93` | **26 B** | `u8 srcCheck`, `raw[4] packedState LE`, `raw[16] extra`, `u8 f64`, `u8 f68`, `u8 seq` |
+| 4 | C→S | `sub_57928D`, `sub_579AA2` | 變動 | `u8 localSlot`, `u16 objId`, `vtbl+136` 虛擬負載 |
+| 4 | S→C | `sub_57A288 / sub_579EA0` | 變動 | `u8 senderSlot(==localSlot)`, `u16 objId`, `vtbl+132` 虛擬負載 |
+| 2 | S→C | `CLoginStage::sub_565CC6` | — | 登入階段 UDP 測試回覆（與遊戲 op 2 不同 Stage） |
+| 5 | S→C | `CStage::sub_4B9743` | — | 通用 UDP 控制 |
+
+> 發送節流：UDP 佇列超過 **200 ms** 未 flush 會強制送出；keepalive 間隔 **≥ 1000 ms**。
 
 ---
 
@@ -628,5 +642,122 @@ S→C 193 / 200 / 210 (回應 C→S 276 / 278 / 281):
 C→S 40 (sub_4A29A1): u8(0)
   → 伺服器可回 S→C 50（地圖解鎖表：讀至 EOF，每筆 u32 + 15×u8）、S→C 20（Top10）、S→C 21（歡迎訊息）
 ```
+
+### 7.4 準備室 → 遊戲載入與開局（Prepare → Loading → RoundStart）[已驗證]
+
+#### (1) 頻道模式值（S→C 12 低 byte）——開局前的隱藏前置條件
+
+`sub_5D4139` 將 S→C 12 的每個 `u16` 取低 byte 存入頻道表，之後 `sub_59DBD9(v)` 決定大廳與準備室行為：
+
+| 低 byte 範圍 / 值 | 客戶端行為 |
+|---|---|
+| **43..71** | `sub_59DC29()` 回傳 **True**：啟用標準 **8 槽**準備室 UI，且 **S→C 113 會讀取 8 個槽位迴圈** |
+| 44..70 | 大廳 S→C 83（`CRoomDetailInfoDialog`）改讀 **3** 個槽位（否則 8 個） |
+| 50..65 | 頻道段位／等級進場檢查 |
+| 60, 66, 76 | 頻道圖示 `LB_Img` index = 3；78 → index = 2 |
+
+> **實作陷阱**：S→C 12 **絕對不可填 `0`**！`0` 會使 `sub_59DC29()` 為 False，導致準備室槽位異常，且 S→C 113 會**跳過整個 8 槽迴圈**而從錯誤位移讀取 `mapId`，隨即觸發 `InvalidMapReturnToLobby` 被踢回大廳。`emu_server.py` 一律下發 **`CHANNEL_MODE_NORMAL = 43`**。
+
+#### (2) 開局時序與狀態轉移
+
+```text
+[非房長] 按主按鈕 → C→S 86 (u8 flag, u32 mapGroupCookie)   ──► 房內廣播 S→C 107 ((slot<<4)|ready)
+         或 C→S 90 (u8 (slot<<4)|ready)                    ──► 房內廣播 S→C 107
+[換隊/角色] C→S 88 ((slot<<4)|color) / C→S 89 (slot, val)  ──► S→C 105 / S→C 106
+[選地圖]   C→S 87 (u16 mapId, u32 mapGroup)
+
+[房長] 按「遊戲開始」(0xDAC) → C→S 93:
+         [if mapGroupIdx != -1: u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup, u8 teamFlag
+                                [, if j[1959]: u8 mapCrcKind (+ if kind==0: u32 mapAdler32)]]
+         u32 mapGroupCookie
+           │
+           ├─ 檢查失敗 ──► S→C 112 (u8 code != 0) → 彈出 csysstr 對話框（見下表），留在 stage 12
+           └─ 檢查通過 ──► 房內廣播 S→C 109 (u16 mapId, u32 mapGroup)
+                         房內廣播 S→C 113 (Game_LoadMap：8 槽 + 地圖 + 出生點 + esfn.ssd)
+                         房內廣播 S→C 182 (空負載；切 stage 13 CGameStage 並開始載圖)
+                                     │
+         每位客戶端載圖完成 ──► C→S 145 (u8 ack=1)
+                                     ├─► 房內廣播 S→C 136 (u8 slot；sub_4EA206 標記該槽載入完成)
+                                     │
+         伺服器收齊全員 145 ──► 房內廣播 S→C 135 (Game_RoundStart：seed, localSlot, 計時, MTUDP 位址)
+                                     │
+                                     ▼  CGOStartGlyph 開場動畫 → TCP 遊戲控制 + UDP op 0..4 即時同步
+
+[對局中斷線] TCP 斷開 / 離房 ──► 房內其餘成員收 S→C 157 (u8 slot；sub_4ECEF0 設斷線態 17 並清 UDP peer 表)
+         【切勿在 stage 13 發送準備室專用的 S→C 103/104（同號 op 在遊戲中語意不同）】
+```
+
+#### (3) S→C 112 `Room_GameStartFail` 錯誤碼（`sub_4D9F26` → `sub_4D47D5`）
+
+| code | 對話框 / 語意 |
+|---:|---|
+| `0` | 接受／停用開始按鈕（不彈錯誤） |
+| `1` | `CantDecideMap`（無法開啟此地圖） |
+| `2` | `AllMustReady`（請等候所有玩家準備完成） |
+| `3` | `SmallPlayerNo`（人數不足，至少 2 人） |
+| `4` | `SmallMapPlayer`（地圖人數限制） |
+| `5` | `SmallTeamNo`（隊伍人數不足） |
+| `6` | `TeamDoesntMatch`（隊伍分配不符） |
+| `7` | `PremiumOnly`（僅限付費／特定頻道） |
+| `8` | `IsNotLadderMap`（非天梯地圖） |
+| `9` | 綜合檢查（`IsNotGradeOK` / `InvalidTMItem` 等段位或裝備限制） |
+
+#### (4) S→C 113 `Game_LoadMap`（`sub_4D9F8A`，台版 `Feat(15)=True`）的兩道客戶端硬門檻
+
+完整欄位順序（第 9.2 章 op 113 `verified_layout` 亦收錄）：
+
+```text
+if sub_59DC29():  ; 頻道模式 43..71
+  8 × {
+    u8 empty
+    if empty != 0: raw[3] slotBits
+    else:
+      u32 uid
+      CUser(sub_4A42E8): str nick, u8 grade, u8 f48, u32 exp, u16 f84,
+                         u32 lucci, u32 f120, u32 f108, u32 f72, u8 f144,
+                         u16 win, u16 f192, u16 f204, u16 f216   ; 【注意：沒有 op 102 的尾端 u32 f43F7！】
+      raw[3] slotBits          ; b0 bit0=ready, bit2=chief; b1&0x3F=char; b2&0x1F=team
+      u8 f40
+      str guildOrBuddy, u32 f252
+      CSlotAccessoryPacket     ; 全空為 7 個 0x00 byte
+  }
+u32 f1746
+u16 mapId
+str mapName
+u32 mapGroup
+u8 f2002, u8 f2041
+u8 spawnCount
+spawnCount × { u8 slot, u8 f561, u8 f489, u8 f525, u8 discard, u32 val }
+u8 hasEsfn
+if hasEsfn != 0: smartstream(esfn.ssd 內層 25B)
+```
+
+1. **地圖名稱前綴門檻（`strncmp`）**：客戶端以 `mapId` 查 `sub_4E7DCE(mapId)`（對應 `Fx.idx` 中 `Map/<Name>.i16`），執行 `strncmp(rxMapName, localName, strlen(rxMapName)) == 0`。**`rxMapName` 必須是本地地圖名的前綴且不可為空**（例如 `mapId=298 → "Village00"`、`18 → "Camp01"`、`318 → "Xmas19"`）；若填錯或填 `"Map/Village00"`，客戶端彈出 `InvalidMapReturnToLobby` 退回大廳。
+2. **出生點槽位門檻（`sub_4D2A35(k)==1`，k=0..7）**：客戶端對 8 個槽位逐一檢查 `j[489 + 3*k] != -1` 恰好對應槽位是否佔用。**最安全的送法是 `spawnCount = 8`**：佔用槽送 `(s, s, s, s, 0, u32(0))`，空槽送 `(s, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF)`。空槽的 `val` 必須為 `-1`（`0xFFFFFFFF`），否則會以 `NULL` 進入 `sub_4A43EF`。
+
+#### (5) S→C 135 `Game_RoundStart`（`sub_4F2065`）——同封包內兩種 IP 位元組序
+
+```text
+u32 mapSeed
+u32 localSlot                    ; 寫入 g_Game+64032（各客戶端不同！）
+u32 timer1Sec, u32 timer2Sec     ; 客戶端 ×1000 轉毫秒
+u32 f16188
+u8 flag                          ; !=0 → 30 ticks
+u32 relayIpLE                    ; 【inet_aton 的 LE u32！】先經 htonl 再交 sub_693B50（同 S→C 7）
+u16 relayPort                    ; BE u16（預設 8521）
+u8 udpMode
+10 × { u8 present, [if present!=0: 3 × { u32 ipNet, u16 port }] }
+                                 ; 【候選 ipNet 是網路序 BE u32，沒有 htonl！】不可與 relayIpLE 混用
+```
+
+- 收到 135 會生成 `CGOStartGlyph`、設定 `localSlot`，並將各槽 UDP 序號重置為 **255**。
+- 若 `relayIpLE == 0`（伺服器以 `--no-udp` 關閉中繼），`emu_server.py` 將 10 個 peer 全部標為 `present=0`、`udpMode=0`。
+
+#### (6) `Fx.idx` v15 歸檔索引解密（`server/bnb_resources.py`）
+
+`Fx.idx`（對應 `Fx.idd`）為 Nexon 鏈式 XOR 加密索引：
+- 首 `u32` 為版本 **`15`**；前 4 bytes 明文為 `0`，故鏈式初值 **`IV = cipher_u32[0] = 0x719CAB30`**（並非舊版常數 `0x05B201FC`）。
+- 每個 u32 以 `plain[i] = cipher[i] ^ prev_cipher` 還原；檔尾有 **4 bytes 終止標記**，總長必為 4 的倍數。
+- 解出 `u32 entryCount = 3,948`；每筆為 `str path`（如 `Map/Village00.i16`）+ **16 bytes（4×u32）** 尾部屬性。`load_map_table()` 從中提取 **319 張地圖**（`mapId` 0..318 → `name` / `file`）。
 
 ---

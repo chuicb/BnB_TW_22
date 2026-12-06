@@ -22,6 +22,7 @@ class RunningServer:
         kwargs.setdefault("login_ip", HOST)
         kwargs.setdefault("login_port", 0)
         kwargs.setdefault("redirect_port", 0)
+        kwargs.setdefault("udp_port", 0)
         self.server = emu.BnBServer(**kwargs)
         self.login_srv = None
         self.game_srv = None
@@ -31,6 +32,7 @@ class RunningServer:
         return self.server
 
     async def __aexit__(self, exc_type, exc, tb):
+        self.server.close_udp()
         self.login_srv.close()
         self.game_srv.close()
         await self.login_srv.wait_closed()
@@ -195,6 +197,191 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(0.01)
             self.assertEqual(srv.rooms, {})
+
+
+    async def _create_two_player_room(self, srv, auto_ready: bool = False):
+        _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "hostp", expect_ip=HOST)
+        _, a2 = await emu.client_login_and_redirect(HOST, srv.login_port, "guestp", expect_ip=HOST)
+        g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
+        g2 = await emu.client_enter_lobby(HOST, srv.redirect_port, a2)
+        g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
+        _, r79 = await g1.expect(79)
+        self.assertEqual(r79.u8(), 0)
+        r79.u16()
+        room_id = r79.u32()
+        await g1.expect(93); await g1.expect(102); await g1.expect(104)
+        g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+        _, r80 = await g2.expect(80)
+        self.assertEqual(r80.u8(), 0)
+        await g2.expect(93)
+        for _ in range(2):
+            await g2.expect(102)
+        for _ in range(2):
+            await g2.expect(104)
+        await g1.expect(102); await g1.expect(104)
+        if auto_ready:
+            # Non-chief main button C->S 86 (u8 flag=1, u32 cookie) -> S->C 107 on both
+            g2.send(bc.PacketWriter(86, 2).u8(1).u32(0))
+            for g in (g1, g2):
+                _, r107 = await g.expect(107)
+                self.assertEqual((r107.u8(), r107.remaining), (0x11, 0))
+        return g1, g2, room_id
+
+    async def test_game_start_chain_and_mtudp_relay(self):
+        async with RunningServer() as srv:
+            self.assertEqual(srv.channel_statuses, [emu.CHANNEL_MODE_NORMAL] * len(srv.channels))
+            g1, g2, room_id = await self._create_two_player_room(srv)
+            try:
+                start_req = bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0)
+                # Not all ready -> S->C 112 code 2 (AllMustReady)
+                g1.send(start_req)
+                _, r112 = await g1.expect(112)
+                self.assertEqual((r112.u8(), r112.remaining), (2, 0))
+
+                # Joining a started room is rejected once started; first toggle ready via C->S 86
+                g2.send(bc.PacketWriter(86, 2).u8(1).u32(0x1234))
+                for g in (g1, g2):
+                    _, r107 = await g.expect(107)
+                    self.assertEqual((r107.u8(), r107.remaining), (0x11, 0))
+
+                g1.send(start_req)
+                for g in (g1, g2):
+                    _, r109 = await g.expect(109)
+                    self.assertEqual((r109.u16(), r109.u32(), r109.remaining), (298, 0, 0))
+                    _, r113 = await g.expect(113)
+                    lm = emu.read_game_load_map(r113)
+                    self.assertEqual(r113.remaining, 0)
+                    self.assertEqual((lm["map_id"], lm["map_name"]), (298, "Village00"))
+                    self.assertEqual([s.get("user", {}).get("nick") for s in lm["slots"][:2]],
+                                     ["hostp", "guestp"])
+                    self.assertEqual(lm["slots"][0]["acc"]["list1"], [])
+                    self.assertEqual(len(lm["spawns"]), 8)
+                    self.assertEqual([sp[2] for sp in lm["spawns"]],
+                                     [0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+                    self.assertEqual(lm["esfn"], br.load_local_payload("esfn.ssd"))
+                    _, r182 = await g.expect(182)
+                    self.assertEqual(r182.remaining, 0)
+
+                # Late joiner cannot enter an in-progress room (S->C 80 code 2)
+                _, a3 = await emu.client_login_and_redirect(HOST, srv.login_port, "latep", expect_ip=HOST)
+                g3 = await emu.client_enter_lobby(HOST, srv.redirect_port, a3)
+                g3.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+                _, r80late = await g3.expect(80)
+                self.assertEqual((r80late.u8(), r80late.remaining), (2, 0))
+                await g3.close()
+
+                # Partial load ack must not emit 135 yet
+                g1.send(bc.PacketWriter(145, 2).u8(1))
+                for _ in range(20):
+                    if srv.rooms[room_id].members[0].load_ack:
+                        break
+                    await asyncio.sleep(0.005)
+                self.assertFalse(srv.rooms[room_id].round_started)
+                for g in (g1, g2):
+                    _, r136 = await g.expect(136)
+                    self.assertEqual((r136.u8(), r136.remaining), (0, 0))
+                g2.send(bc.PacketWriter(145, 2).u8(1))
+
+                for g, my_slot in ((g1, 0), (g2, 1)):
+                    _, r136 = await g.expect(136)
+                    self.assertEqual((r136.u8(), r136.remaining), (1, 0))
+                    _, r135 = await g.expect(135)
+                    rs = emu.read_round_start(r135)
+                    self.assertEqual(r135.remaining, 0)
+                    self.assertEqual(rs["local_slot"], my_slot)
+                    self.assertEqual(rs["relay_port"], srv.udp_port)
+                    self.assertEqual(struct.pack("<I", rs["relay_ip_le"]), socket.inet_aton(HOST))
+                    self.assertEqual([p[0] for p in rs["peers"]], [1, 1] + [0] * 8)
+                    net_ip = struct.unpack(">I", socket.inet_aton(HOST))[0]
+                    self.assertEqual(rs["peers"][1][1], [(net_ip, srv.udp_port)] * 3)
+
+                room = srv.rooms[room_id]
+                uid1, uid2 = room.members[0].uid, room.members[1].uid
+                u1, u2 = emu.UdpTestClient(), emu.UdpTestClient()
+                try:
+                    await u1.bind(HOST); await u2.bind(HOST)
+                    relay = (HOST, srv.udp_port)
+                    # Direct (no 8B prefix) hole punches are also accepted via candidate addrs.
+                    u1.send_inner(b"\x00\x00", relay)
+                    u2.send_inner(b"\x00\x01", relay)
+                    self.assertEqual((await u1.recv_inner())[0], b"\x00\x01")
+                    self.assertEqual((await u2.recv_inner())[0], b"\x00\x00")
+
+                    # Native relay prefix + UDP op 1 (13B) forwarded verbatim, unicast to uid2.
+                    op1 = bc.PacketWriter(1, 0).u8(0).u8(1).u8(0).u8(10).u16(12).u16(34) \
+                        .u8(0).u8(0).u8(0).body()
+                    self.assertEqual(len(op1), 13)
+                    u1.send_inner(struct.pack(">II", uid1, uid2) + b"\x01\x00" + op1, relay)
+                    fwd, _ = await u2.recv_inner()
+                    self.assertEqual(fwd, b"\x01\x00" + op1)
+                    self.assertTrue(u1.queue.empty())
+
+                    # Reverse direction: slot 1 -> slot 0, UDP op 0 (8B total).
+                    op0 = bc.PacketWriter(0, 0).u8(0x11).raw(b"\x34\x12\x00\x00").u8(5).body()
+                    self.assertEqual(len(op0), 8)
+                    u2.send_inner(struct.pack(">II", uid2, 0) + b"\x01\x01" + op0, relay)
+                    fwd0, _ = await u1.recv_inner()
+                    self.assertEqual(fwd0, b"\x01\x01" + op0)
+
+                    # Unknown unicast target token must be DROPPED, never fall back to broadcast.
+                    u1.send_inner(struct.pack(">II", uid1, 0xDEADBEEF) + b"\x01\x00" + op0, relay)
+                    u1.send_inner(b"\x04\x00", relay)
+                    self.assertEqual((await u1.recv_inner())[0], b"\x04")
+                    self.assertTrue(u2.queue.empty())
+
+                    # Keepalive type 4 -> immediate pong; bad CRC frame before valid ping dropped.
+                    bad = bytearray(bc.udp_encode_frame(b"\x01\x00" + op0))
+                    bad[-1] ^= 0x80
+                    u1.transport.sendto(bytes(bad) + bc.udp_encode_frame(b"\x04\x00"), relay)
+                    # Whole datagram rejected on bad CRC residue (matches sub_693D70 break).
+                    self.assertTrue(u1.queue.empty() and u2.queue.empty())
+                    u1.send_inner(b"\x04\x00", relay)
+                    self.assertEqual((await u1.recv_inner())[0], b"\x04")
+                finally:
+                    u1.close(); u2.close()
+
+                # Mid-game disconnect: remaining player gets S->C 157 (u8 slot), NEVER 103/104.
+                await g2.close()
+                _, r157 = await g1.expect(157)
+                self.assertEqual((r157.u8(), r157.remaining), (1, 0))
+                self.assertNotIn(uid2, srv.udp_transport.get_protocol().last_punch)
+            finally:
+                await g1.close(); await g2.close()
+
+    async def test_solo_reject_auto_start_and_no_udp(self):
+        async with RunningServer() as srv:
+            _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "solo", expect_ip=HOST)
+            g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
+            g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
+            await g1.expect(79); await g1.expect(93); await g1.expect(102); await g1.expect(104)
+            g1.send(bc.PacketWriter(93, 2).u32(0))
+            _, r112 = await g1.expect(112)
+            self.assertEqual((r112.u8(), r112.remaining), (3, 0))  # SmallPlayerNo
+            await g1.close()
+
+        async with RunningServer(auto_start=True, allow_solo=True, udp_port=None, map_id=18) as srv:
+            g1, g2, room_id = await self._create_two_player_room(srv, auto_ready=True)
+            try:
+                for g in (g1, g2):
+                    _, r109 = await g.expect(109)
+                    self.assertEqual(r109.u16(), 18)
+                    _, r113 = await g.expect(113)
+                    lm = emu.read_game_load_map(r113)
+                    self.assertEqual((r113.remaining, lm["map_name"]), (0, "Camp01"))
+                    await g.expect(182)
+                for g in (g1, g2):
+                    g.send(bc.PacketWriter(145, 2).u8(1))
+                for g in (g1, g2):
+                    for expected_slot in (0, 1):
+                        _, r136 = await g.expect(136)
+                        self.assertEqual((r136.u8(), r136.remaining), (expected_slot, 0))
+                    _, r135 = await g.expect(135)
+                    rs = emu.read_round_start(r135)
+                    self.assertEqual((r135.remaining, rs["relay_ip_le"], rs["relay_port"], rs["udp_mode"]),
+                                     (0, 0, 0, 0))
+                    self.assertEqual([p[0] for p in rs["peers"]], [0] * 10)
+            finally:
+                await g1.close(); await g2.close()
 
 
 if __name__ == "__main__":

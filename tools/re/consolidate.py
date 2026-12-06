@@ -8,7 +8,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 CACHE_DIR = os.environ.get('BNB_RE_CACHE', os.path.join(REPO_ROOT, '.re_cache'))
 os.makedirs(CACHE_DIR, exist_ok=True)
 sys.path.insert(0, HERE)
-from core import funcs, func_code, md, read_bytes
+from core import funcs, func_code, md, read_bytes, natural_loops, find_func
 
 OUT_DIR = os.path.join(REPO_ROOT, 'protocol')
 
@@ -57,6 +57,9 @@ NAMES = {
         145: ('Game_LoadReadyAck', '回覆 S→C 182 遊戲載入/開局確認（u8=1，sub_4EA141）'),
         146: ('PTimebombClient', '時間炸彈活動（C→S，u8 cmd...）'),
         147: ('Game_UdpFallbackSync', 'UDP 對等節點逾時回退 TCP（u8 peerInfo, u32 elapsedMs, u8 flag，CUDPPeerMan::sub_57BEF6）'),
+        86: ('Room_ReadyOrStartReq', '非房長在準備室按主按鈕 0xDAC（sub_4DBB9B → sub_4D5B2F：u8 flag, u32 mapGroupCookie；CChattingStage::sub_4B2350 為單 u8 變體）'),
+        93: ('Room_GameStart', '房長按「遊戲開始」按鈕 0xDAC（sub_4DBB9B → sub_4D5DB1 → sub_4DF2EC + u32 mapGroupCookie；經 sub_5D8174 節流發送，客戶端進入等待態 3 並停用按鈕；失敗回 S→C 112(code!=0)，成功回 S→C 109 + 113 載圖）'),
+        96: ('Practice_StartOrSlotCfg', '練習模式準備室設定/開始（CPrepareStagePractice::sub_4D0627：u8 idx(按鈕 3600/3700 系列), u8 isRandom；僅在場 ≤2 人時發送）'),
         148: ('Game_PlayerStateEvent', '角色受困/死亡/復活等狀態事件（u8 slot(-1=自己), u32 uid, u8 code(0/5/7…)，sub_4EAB99）'),
         150: ('Room_GameStartAck', '準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3）'),
         265: ('Challenge265_Internal', '內部觸發'),
@@ -78,7 +81,7 @@ NAMES = {
         9: ('Channel_PingChallenge', '頻道/大廳挑戰心跳（u32 val，CStage::sub_4B8D42 → sub_5D06FA 回 C→S 8）'),
         10: ('Channel_ListPush', '主動下發頻道清單（CStage::sub_5D42CF：u8 hasUpdate；為 1 續讀 smartstream(channel2_%03d%s.ssd)，為 0 讀本地快取；隨後 sub_5D82C4）'),
         11: ('Login_WorldServerList', '世界/伺服器群組清單'),
-        12: ('Channel_StatusList', '頻道狀態陣列（CStage::sub_5D4139 / CSelectServerStage::sub_56AB92：u16 count 須等於頻道數，count × u16 BE 取低 8 位元存狀態；注意 sub_697510 是 2 bytes 非 u8；CLoginStage 覆寫為註冊/提示）'),
+        12: ('Channel_StatusList', '頻道模式/狀態陣列（CStage::sub_5D4139 / CSelectServerStage::sub_56AB92 → sub_5D4025：u16 count 須等於頻道數，count × u16 BE 取低 8 位元存入混淆欄位 +0xC014，由 sub_59DBD9 讀出。非「0=開放」！填 0 會使 sub_59DC29() 為假、破壞 8 人準備室 UI 並跳過 S→C 113 槽位迴圈。43..71=標準 8 人頻道(sub_59DC29，一般可進填 43)；44..70=房間詳細資訊只讀 3 槽(sub_59DC63)；50..65=需檢查段位限制(sub_56A20C → sub_56ADD6)；60/66/76=LB_Img 3；78=LB_Img 2；77、108、128 為特殊模式；CLoginStage 覆寫為註冊/提示）'),
         13: ('Stage_Virt192', 'Stage 虛擬槽 +192'),
         14: ('Stage_Virt200', 'Stage 虛擬槽 +200'),
         15: ('Stage_Common_15', '通用狀態封包 15'),
@@ -108,7 +111,7 @@ NAMES = {
         79: ('Room_CreateResult', '建立房間結果（CLobbyStage::sub_4C3F09：u8 code；0=成功→CNormalLobbyStrategy::sub_4CCE53 讀 u16 slot, u32 roomId, u8 f93, u8 f2002, u8 f2014 並切 stage=12；1..8 錯誤無額外負載：SameRoomExist/NoEmptySlot/CantCreateRoom/NoAuthority/InvalidGradeCreate/InvalidLucciCreate/DontHaveTMItemCreate）'),
         80: ('Room_JoinResult', '加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載；非 0=WrongPassword / CantJoinRoom / InvalidGrade / InvalidLucci 等）'),
         81: ('Room_EnterCheckResult', '進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）'),
-        83: ('Room_DetailInfoResult', '房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → 8×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32）'),
+        83: ('Room_DetailInfoResult', '房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → N×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32，其中 N = sub_59DC63() ? 3 : 8，即頻道模式 44..70 為 3 槽，其餘（如 43/71）為 8 槽）'),
         93: ('Room_InfoChanged', '準備室房名/密碼/模式變更（CPrepareStage::sub_4DA6E0 → sub_4D6BC2：str title, str pwd, u8 mode, u8 f2002；RoomInfoChanged）'),
         102: ('Session_SlotFullState', '槽位成員完整狀態（CSlotStage::sub_4B89E4 = CSetPlayerOnPreparePacket；CChatStage 覆寫為好友名單 Buddy_List；CLobbyStage 覆寫 vtbl+328）'),
         103: ('Session_MemberDelta', '成員進出/更新（CPrepareStage::sub_4D4154 ← CSessionStage::sub_4B789B 讀 i8 slot(<0 離開), u32 uid, u8 banFlag，再讀 u16, u8 slot|0x80；CChatStage 覆寫為好友狀態更新 Buddy_Update）'),
@@ -118,7 +121,15 @@ NAMES = {
         107: ('Room_ReadyResult', '回覆 C→S 90（CPrepareStage::sub_4D2888：u8 (slot<<4)|ready，清除等待態 2）'),
         110: ('Room_BanVotePrompt', '彈出強制退場投票（u32, str，sub_4D54B1；BanAgree）'),
         111: ('Room_BanVoteResult', '強制退場投票結果（u8 code，sub_4DCA51；SendBanMsg / ProcessBanMsg / BanUser / CannotBan / BanReflect）'),
-        113: ('Room_GameStartFail', '開局失敗/地圖無效返回大廳（無負載，sub_4D9F8A；InvalidMapReturnToLobby）'),
+        109: ('Room_MapInfo', '準備室目前地圖/地圖群組（CPrepareStage::sub_4D27E4：u16 mapId, u32 mapGroup；更新 j+96 / i_4 並依等待態恢復房長按鈕）'),
+        112: ('Room_GameStartFail', '房長開局請求(C→S 93)結果（CPrepareStage::sub_4D9F26：若等待態==3 先清為 0；u8 code：0=通過並保持按鈕停用；1..7,9,13..15,18=失敗→sub_4D47D5 彈出對應原因並重新啟用按鈕）'),
+        113: ('Game_LoadMap', '準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 f1746, u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 "Map/"，如 mapId=298 → "Village00"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002, u8 f2041, u8 n, n×{u8 slot, u8 f561(sub_4D1F8F), u8 f489(sub_4D1F55), u8 f525(sub_4D1F72), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 f489!=-1、空槽 f489==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage）'),
+        114: ('Room_NoticeString', '準備室提示字串（sub_4D56AA：str，超過 22 bytes 截斷至 21，寫入 j+99）'),
+        115: ('Room_SlotExtraState', '準備室槽位額外狀態（sub_4D2190：u8 slot, u8, u8, u8, u16, u8）'),
+        135: ('Game_RoundStart', '回合開始與 UDP 中繼/Peer 表（CGameStage::sub_4F2065：u32 mapSeed, u32 localSlot, u32 timer1Sec, u32 timer2Sec, u32 f16188, u8 flag, u32 relayIpLE(經 htonl 後為 in_addr，同 S→C 7 位元組序), u16 relayPort, u8 udpMode, 固定 10×{u8 present [+ 3×{u32 ipNet(直接傳 sub_693B50，不再 htonl，即網路位元組序 u32), u16 port}]}；生成 CGOStartGlyph START 動畫、重設 UDP 序號表為 255）'),
+        136: ('Game_PlayerLoadDone', '標記槽位完成載入（sub_4EA206：u8 slot → this[16024+slot]=1）'),
+        157: ('Game_PlayerDisconnect', '遊戲中玩家斷線（CGameStage::sub_4ECEF0：u8 slot → vtbl+88(state 17)，音效事件 35，清除 UDP peer 映射 this+3*v7+16058=-1）'),
+        158: ('Game_RebirthToGhost', '角色變幽靈復活（CGameStage::sub_4F13F5：u8 slot，觸發 RebirthToGhost UI 事件）'),
         116: ('Room_ChiefAbuseWarning', '濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay）'),
         117: ('Room_KickNoChief', '無房主導致離開房間（無負載；BanCauseNoChief）'),
         118: ('Ladder_MatchWait', '天梯配對等待（無負載，sub_4D62E7；LadderWait）'),
@@ -129,6 +140,7 @@ NAMES = {
         183: ('PTimebombServer', '時間炸彈活動（S→C 模板封包：u32 type, [u32 val]）'),
         185: ('Stage_Virt296', 'Stage 虛擬槽 +296'),
         189: ('Sync_fxdynimginfo', 'Stage B 資源同步：fxdynimginfo.ssd 動態圖片資源（u8 hasUpdate；TW 無此檔故為 0）'),
+        190: ('Game_BadNetworkDialog', '對局網路異常提示並離開（CGameStage::sub_4F054D：無負載，彈 BadNetwork → sub_4EAFC2）'),
         191: ('AntiHack_Kick', '外掛偵測斷線通知（u8 code，sub_4AD3CA；BannedByHack / BannedByHack2）'),
         193: ('Sync_Fxstock', '下發 fxstock.ini 商城道具表（CStage::sub_4B95B0 → sub_593FF6：直接為 smartstream，無 hasUpdate byte；內層 u16 count × ShopItem，0=空表）'),
         200: ('Sync_Stringtable', '下發 stringtable.ini 道具說明表（CStage::sub_4B95F7 → sub_594136：直接為 smartstream，無 hasUpdate byte；內層 u16 n × {u32 id, str text}；CShopStageNew 另有不同 op 200）'),
@@ -163,29 +175,73 @@ def clean_conds(conds):
     return list(dict.fromkeys(out))
 
 
+def _containing_loops(fa, pc):
+    nl = natural_loops(fa)
+    ld = nl['leader'].get(pc)
+    if ld is None:
+        return []
+    found = [(len(body), hdr, body) for (bpc, hdr), body in nl['backedges'].items() if ld in body]
+    # Outermost (largest block set) first; deterministic tie-break by header address.
+    found.sort(key=lambda x: (-x[0], x[1]))
+    return found
+
+
 def extract_c2s_layout(p):
-    """Turn raw event/write trace into compact field list with loop markers."""
+    """Turn raw event/write trace into compact field list with dominator-verified loop markers.
+
+    Loop begin/end markers bracket the actual natural-loop basic blocks (so pre-loop
+    headers and post-loop tails stay outside), and per-(pc,name,args) dedup collapses
+    branch reconvergence at shared epilogues without inventing false loops.
+    """
     evs = p.get('events') or []
     fields = []
-    loop_start = None
-    seen_pc_counts = defaultdict(int)
+    loop_stack = []  # [{'fa': fa, 'header': hdr, 'body': frozenset(leaders)}]
+    fa_stack = []
+    seen_exact = set()
+    seen_in_loop = set()
     for ev in evs:
         pc, name, args = ev[0], ev[1], (ev[2] if len(ev) > 2 else [])
         conds = clean_conds(ev[3] if len(ev) > 3 else [])
-        if name.startswith('LOOP->'):
-            loop_start = len(fields)
-            fields.append({'type': 'loop_begin', 'target': name[6:], 'conds': conds})
-            seen_pc_counts.clear()
-            continue
         if name.startswith('SEND') or 'queueSend' in name or name.startswith('send_'):
             break
-        if name.startswith('w_') or name.startswith('at_') or name.startswith('ctor') or name.startswith('reset'):
-            seen_pc_counts[(pc, name)] += 1
-            if seen_pc_counts[(pc, name)] > 1 and loop_start is not None:
-                continue
-            if name.startswith('w_') or name.startswith('at_'):
-                fields.append({'type': name, 'args': [str(a) for a in args], 'pc': f'0x{pc:X}', 'conds': conds})
-    if loop_start is not None:
+        if not (name.startswith('w_') or name.startswith('at_')):
+            continue
+        sargs = tuple(str(a) for a in args)
+        if len(ev) > 4 and isinstance(ev[4], int):
+            fa = ev[4]
+        else:
+            fobj = find_func(pc)
+            fa = fobj['addr'] if fobj else None
+        if fa is not None:
+            if not fa_stack:
+                fa_stack.append(fa)
+            elif fa != fa_stack[-1]:
+                if fa in fa_stack:
+                    while fa_stack and fa_stack[-1] != fa:
+                        popped = fa_stack.pop()
+                        while loop_stack and loop_stack[-1]['fa'] == popped:
+                            loop_stack.pop()
+                            fields.append({'type': 'loop_end'})
+                else:
+                    fa_stack.append(fa)
+            ld = natural_loops(fa)['leader'].get(pc)
+            while loop_stack and loop_stack[-1]['fa'] == fa and ld not in loop_stack[-1]['body']:
+                loop_stack.pop()
+                fields.append({'type': 'loop_end'})
+            open_hdrs = {x['header'] for x in loop_stack if x['fa'] == fa}
+            for _sz, hdr, body in _containing_loops(fa, pc):
+                if hdr not in open_hdrs:
+                    loop_stack.append({'fa': fa, 'header': hdr, 'body': body})
+                    fields.append({'type': 'loop_begin', 'target': f'{hdr:X}', 'conds': conds})
+                    open_hdrs.add(hdr)
+        if (pc, name, sargs) in seen_exact or (loop_stack and (pc, name) in seen_in_loop):
+            continue
+        seen_exact.add((pc, name, sargs))
+        if loop_stack:
+            seen_in_loop.add((pc, name))
+        fields.append({'type': name, 'args': list(sargs), 'pc': f'0x{pc:X}', 'conds': conds})
+    while loop_stack:
+        loop_stack.pop()
         fields.append({'type': 'loop_end'})
     if not fields:
         # fallback to writes list dedup by pc
@@ -315,6 +371,13 @@ def main():
                 dynamic_c2s.append({'func': fa_hex, 'sig': fobj['sig'][:100], 'op_expr': str(op),
                                     'writes': len(p['writes']), 'sent': p['sent']})
 
+        UDP_C2S_NAMES = {
+        0: ('GameUdp_MoveState0', 'CGameStage UDP 上行 0（sub_4E9554，總長 8B 含 u16 op）：u8(localSlot^peerByte(slot)), raw[4] packedState(LE), u8 seq(byte_96EDC4++)'),
+        1: ('GameUdp_ActionSync1', 'CGameStage UDP 上行 1（sub_4E9554，總長 13B）：u8 localSlot, u8 slot, u8 peerByte(slot), u8 act, u16 x, u16 y, u8, u8, u8'),
+        2: ('GameUdp_TileSync2', 'CGameStage UDP 上行 2（sub_4E8FDD，總長 9B）：u8 localSlot, u8((slot<<4)|(f4&0xF)), u8 f8, u16 x, u16 y'),
+        3: ('GameUdp_MoveStateEx3', 'CGameStage UDP 上行 3（sub_4E9554，總長 26B）：u8 srcCheck, raw[4] packedState, raw[16], u8, u8, u8 seq'),
+        4: ('GameUdp_MsgCache4', 'CGameStage UDP 上行 4（sub_57928D ≥50ms）：u8 localSlot, u16(obj+104)&0xFFFF + vtbl+136 虛擬編碼'),
+    }
     for (proto, op), items in sorted(c2s_groups.items(), key=lambda x: (x[0][0], x[0][1])):
         # group distinct layouts
         variants = {}
@@ -337,7 +400,7 @@ def main():
                 variants[sig]['sent_count'] += 1
             if isinstance(p.get('mode'), int):
                 variants[sig]['modes'].add(p['mode'])
-        name, desc = (f'UDP_C2S_{op}', '遊戲 UDP 上行（Mode 0 plain BE）') if proto == 'UDP' else NAMES['C2S'].get(op, (f'{proto}_C2S_{op}', ''))
+        name, desc = UDP_C2S_NAMES.get(op, (f'UDP_C2S_{op}', '遊戲 UDP 上行（Mode 0 plain BE）')) if proto == 'UDP' else NAMES['C2S'].get(op, (f'{proto}_C2S_{op}', ''))
         entry = {
             'proto': proto, 'name': name, 'desc': desc,
             'default_mode': 0 if proto == 'UDP' else (2 if proto in ('TCP', 'BASE') else None),
@@ -366,6 +429,13 @@ def main():
         ops[op]['c2s'].append(entry)
 
     # S2C
+    UDP_S2C_NAMES = {
+        0: ('GameUdp_MoveState0', 'CGameStage UDP 0（sub_4ECF93，總長 8B 含 u16 op）：u8 srcCheck(localSlot^peerByte(slot)), raw[4] packedState(LE u32: slot|x<<4|y<<14|act<<24), u8 seq → sub_448A7C/sub_4449A5；CLoginStage 無此 op'),
+        1: ('GameUdp_ActionSync1', 'CGameStage UDP 1（總長 13B）：u8 srcSlot(==sender localSlot), u8 slot, u8 peerByte(slot), u8 act, u16 x, u16 y, u8 f28, u8 f32, u8 f36'),
+        2: ('GameUdp_TileSync2', 'CGameStage UDP 2（總長 9B）：u8 srcSlot, u8 slotNibble, u8 attr, u16 x, u16 y → sub_457A5B；注意 CLoginStage UDP 2（sub_565CC6）為登入階段 UDP 檢查'),
+        3: ('GameUdp_MoveStateEx3', 'CGameStage UDP 3（總長 26B）：u8 srcCheck, raw[4] packedState, raw[16] extra(v3+48), u8 f64, u8 f68, u8 seq → sub_448D9A'),
+        4: ('GameUdp_MsgCache4', 'CGameStage UDP 4（sub_57A288 → CGameMsgCache / sub_579EA0）：u8 senderSlot(==localSlot), u16 objId + vtbl+132 虛擬編解碼'),
+    }
     s2c_by_op = defaultdict(list)
     for stage_key, opmap in s2c_raw.items():
         if stage_key.endswith('_UDP') and 'CStage_UDP' in stage_key:
@@ -395,7 +465,7 @@ def main():
             if sig not in variants:
                 variants[sig] = {'fields': lay, 'stages': [], 'entry': ent}
             variants[sig]['stages'].append(stage_key)
-        name, desc = (f'UDP_S2C_{op}', '遊戲 UDP 下行（Mode 0 plain BE）') if proto == 'UDP' else NAMES['S2C'].get(op, (f'{proto}_S2C_{op}', ''))
+        name, desc = UDP_S2C_NAMES.get(op, (f'UDP_S2C_{op}', '遊戲 UDP 下行（Mode 0 plain BE）')) if proto == 'UDP' else NAMES['S2C'].get(op, (f'{proto}_S2C_{op}', ''))
         entry = {
             'proto': proto, 'name': name, 'desc': desc,
             'stages': sorted(stage_cov.get((proto, op), set())),
@@ -403,14 +473,17 @@ def main():
         }
         ops[op]['s2c'].append(entry)
 
-    # Empty-payload S2C opcodes (handled in switches but read 0 fields)
+    # Empty-payload S2C opcodes (handled in switches but read 0 fields, or comparison-chain
+    # UDP dispatchers like CGameStage::sub_4ECF93 that switch_resolver maps to a shared tail).
     for (proto, op), stgs in sorted(stage_cov.items()):
-        if proto == 'UDP':
-            continue
-        if not any(e['proto'] == 'TCP' for e in ops[op]['s2c']):
-            name, desc = NAMES['S2C'].get(op, (f'TCP_S2C_{op}_NoPayload', ''))
+        if not any(e['proto'] == proto for e in ops[op]['s2c']):
+            if proto == 'UDP':
+                name, desc = UDP_S2C_NAMES.get(op, (f'UDP_S2C_{op}', f'UDP 下行（stage={"/".join(sorted(stgs))}）'))
+            else:
+                name, desc = NAMES['S2C'].get(op, (f'TCP_S2C_{op}_NoPayload', ''))
+                desc = desc or '僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送'
             ops[op]['s2c'].append({
-                'proto': 'TCP', 'name': name, 'desc': desc or '僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送',
+                'proto': proto, 'name': name, 'desc': desc,
                 'stages': sorted(stgs), 'variants': [{'fields': [], 'stages': sorted(stgs)}]
             })
 
@@ -497,7 +570,19 @@ def main():
             'u8 code', 'if code not in {0,2,4,5,11}: u8 world, u32 channel, u32 ipLE(inet_aton), u16 port']},
         ('S2C', 9): {'func': '0x4B8D42', 'fields': ['u32 challenge']},
         ('S2C', 10): {'func': '0x5D42CF/0x5D3E91', 'fields': ['u8 hasUpdate', 'if hasUpdate==1: smartstream(channel2 LE payload)']},
-        ('S2C', 12): {'func': '0x5D4139/0x56AB92', 'fields': ['u16 count (== channelCount)', 'count * u16 status (BE, low byte stored)']},
+        ('C2S', 86): {'func': '0x4D5B2F', 'fields': ['u8 flag', 'u32 mapGroupCookie ([*dword_96EB20 + 136])']},
+        ('C2S', 87): {'func': '0x4DC78C', 'fields': ['u16 mapId', 'u32 mapGroup']},
+        ('C2S', 88): {'func': '0x4D2A67', 'fields': ['u8 (slot<<4)|(color&0xF)']},
+        ('C2S', 89): {'func': '0x4D2AFD', 'fields': ['u8 slot', 'u8 charOrValue']},
+        ('C2S', 90): {'func': '0x4D2BB8', 'fields': ['u8 (slot<<4)|(ready&1)']},
+        ('C2S', 93): {'func': '0x4D5DB1/0x4DF2EC', 'fields': [
+            'if mapGroupIdx(n8) != -1: {u32 mapGroupIdx, u32 mapSubIdx(sub_4DDB1E), u8 zero, u32 curMapGroup(this+15), u8 teamFlag(!sub_4DEAF7)',
+            '  [if j[1959]!=0: u8 mapCrcKind (1=none/event; 0=custom map) + if mapCrcKind==0: u32 mapAdler32(sub_668E80)]}',
+            'u32 mapGroupCookie ([*dword_96EB20 + 136])'],
+            'note': 'Sent via sub_5D8174 (200ms throttle) when chief clicks button 0xDAC; client enters wait-state 3.'},
+        ('C2S', 96): {'func': '0x4D0627', 'fields': ['u8 idx (btn 3700+i → i,0 or 3600+i → i,1)', 'u8 isRandomOrPractice']},
+        ('S2C', 12): {'func': '0x5D4139/0x56AB92', 'fields': ['u16 count (== channelCount)', 'count * u16 mode (BE, low byte stored: 43 = normal 8-slot open)'],
+                      'note': 'NOT 0=open! Low byte feeds sub_59DBD9(); 43..71 enables sub_59DC29() (8-slot prepare UI + S2C 113 slot loop).'},
         ('S2C', 16): {'func': '0x4BB82A', 'fields': [
             'u8 w1', 'u8 w2', 'u32 a', 'u32 b',
             'u32 fxstockVer', 'u32 stringtableVer', 'u32 packagemapVer', 'str channelName',
@@ -517,7 +602,7 @@ def main():
             'u8 code', 'if code==0: u16 slot, u32 roomId, u8 mode, u8 f2002, u8 f2014']},
         ('S2C', 80): {'func': '0x4C77C2', 'fields': ['u8 code (0 = enter stage 12)']},
         ('S2C', 83): {'func': '0x4C3DEB/0x4CD139', 'fields': [
-            'u8 ok', 'if ok==1: 8 * {u8 present, [u8 slot, str nick, u16 level, u8 team, u8 char]}, u32 roomInfo']},
+            'u8 ok', 'if ok==1: N * {u8 present, [if present!=0: u8 slot, str nick, u16 level, u8 team, u8 char]}, u32 roomInfo  (N = 3 if channelMode in 44..70 else 8)']},
         ('S2C', 93): {'func': '0x4D6BC2', 'fields': ['str title', 'str password', 'u8 mode', 'u8 f2002']},
         ('S2C', 102): {'func': '0x4376E4/0x437337/0x437484/0x4A42E8', 'fields': [
             'u8 slot', 'u32 uid', 'u8 f16', 'u8 f20', 'u8 f36', 'u8 fUnused', 'if f16!=0: u8 f32',
@@ -531,14 +616,53 @@ def main():
         ('S2C', 105): {'func': '0x4D4434', 'fields': ['u8 (slot<<4)|color', 'u8 chief', 'u8 (slot2<<4)|color2 (hi=15 none)']},
         ('S2C', 106): {'func': '0x4D35DA', 'fields': ['u8 slot', 'u8 charOrTeam', 'u8 extra']},
         ('S2C', 107): {'func': '0x4D2888', 'fields': ['u8 (slot<<4)|ready']},
+        ('S2C', 109): {'func': '0x4D27E4', 'fields': ['u16 mapId', 'u32 mapGroup']},
+        ('S2C', 112): {'func': '0x4D9F26', 'fields': ['u8 code (0=accept/disable start btn; 1..7,9,13..15,18=fail dialog sub_4D47D5)']},
+        ('S2C', 113): {'func': '0x4D9F8A', 'fields': [
+            'if sub_59DC29() [channelMode 43..71]: 8 * {u8 empty; if empty!=0: raw[3] slotBits; else: u32 uid, CUser(sub_4A42E8: str nick,u8,u8,u32,u16,u32,u32,u32,u32,u8,u16,u16,u16,u16), raw[3] slotBits, u8 f40, [Feat15=T: str,u32], CSlotAccessoryPacket(0x437484)}',
+            'u32 f1746', 'u16 mapId', 'str mapName (prefix of Fx.idx Map/<name> without "Map/", e.g. mapId=298 -> "Village00")',
+            'u32 mapGroup (sub_4DD5CF()==1 -> j[2040])', 'u8 f2002', 'u8 f2041',
+            'u8 spawnCount', 'spawnCount * {u8 slot, u8 f561, u8 f489 (!=-1 iff occupied), u8 f525, u8 discarded, u32 val (use -1 on empty slots to skip sub_4A43EF)}',
+            '[gate: sub_4D2A35(k)==1 for all k=0..7]', 'u8 hasEsfn', 'if hasEsfn!=0: smartstream(esfn.ssd)'],
+            'note': 'Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8 (occupied: f561=f489=f525=slot, val=0; empty: all -1, val=-1) to satisfy sub_4D2A35 unconditionally.'},
+        ('S2C', 114): {'func': '0x4D56AA', 'fields': ['str notice (truncated to 21 bytes if >22)']},
+        ('S2C', 115): {'func': '0x4D2190', 'fields': ['u8 slot', 'u8 f1', 'u8 f2', 'u8 f3', 'u16 f4', 'u8 f5']},
+        ('S2C', 135): {'func': '0x4F2065', 'fields': [
+            'u32 mapSeed', 'u32 localSlot', 'u32 timer1Sec (*1000)', 'u32 timer2Sec (*1000)', 'u32 f16188', 'u8 flag (!=0 -> 30 ticks)',
+            'u32 relayIpLE (htonl before sub_693B50, same byte order as S2C 7)', 'u16 relayPort', 'u8 udpMode',
+            '10 * {u8 present, [if present!=0: 3 * {u32 ipNet (network-order u32, NO htonl), u16 port}]}'],
+            'note': 'Spawns CGOStartGlyph, sets localSlot (this+64032), resets per-slot UDP seq to 255. Include server ip:udpPort in candidate addrs so sub_5EC595 accepts relayed datagrams.'},
+        ('S2C', 136): {'func': '0x4EA206', 'fields': ['u8 slot']},
+        ('S2C', 157): {'func': '0x4ECEF0', 'fields': ['u8 slot']},
+        ('S2C', 158): {'func': '0x4F13F5', 'fields': ['u8 slot']},
+        ('C2S', 145): {'func': '0x4EA141', 'fields': ['u8 ack (==1, reply to S2C 182)']},
+        ('S2C', 182): {'func': '0x4F672F', 'fields': [], 'note': 'Empty payload; client switches to stage 13 (CGameStage), loads map, then auto-replies C2S 145(u8=1).'},
+        ('S2C', 190): {'func': '0x4F054D', 'fields': []},
         ('S2C', 193): {'func': '0x4B95B0', 'fields': ['smartstream(fxstock.ini LE payload) — NO hasUpdate byte']},
         ('S2C', 200): {'func': '0x4B95F7', 'fields': ['smartstream(stringtable.ini LE payload) — NO hasUpdate byte']},
         ('S2C', 210): {'func': '0x4B966A', 'fields': ['smartstream(packagemap.ini LE payload) — NO hasUpdate byte']},
+    }
+    UDP_VERIFIED_LAYOUTS = {
+        ('C2S', 0): {'func': '0x4E9554', 'fields': ['u8 (localSlot ^ peerByte(slot))', 'raw[4] packedState LE (slot|x<<4|y<<14|act<<24)', 'u8 seq']},
+        ('C2S', 1): {'func': '0x4E9554', 'fields': ['u8 localSlot', 'u8 slot', 'u8 peerByte(slot)', 'u8 act', 'u16 x', 'u16 y', 'u8 f28', 'u8 f32', 'u8 f36']},
+        ('C2S', 2): {'func': '0x4E8FDD', 'fields': ['u8 localSlot', 'u8 ((slot<<4)|(attr&0xF))', 'u8 f8', 'u16 x', 'u16 y']},
+        ('C2S', 3): {'func': '0x4E9554', 'fields': ['u8 srcCheck', 'raw[4] packedState LE', 'raw[16] extra', 'u8 f64', 'u8 f68', 'u8 seq']},
+        ('C2S', 4): {'func': '0x57928D', 'fields': ['u8 localSlot', 'u16 objId', 'vtbl+136 virtual payload']},
+        ('S2C', 0): {'func': '0x4ECF93', 'fields': ['u8 srcCheck', 'raw[4] packedState LE', 'u8 seq'], 'note': 'total inner UDP len incl op = 8; anti-replay drop if seq<=last && last-seq<10'},
+        ('S2C', 1): {'func': '0x4ECF93', 'fields': ['u8 srcSlot (==sender localSlot)', 'u8 slot', 'u8 peerByte(slot)', 'u8 act', 'u16 x', 'u16 y', 'u8 f28', 'u8 f32', 'u8 f36'], 'note': 'total len = 13'},
+        ('S2C', 2): {'func': '0x4ECF93', 'fields': ['u8 srcSlot (==sender localSlot)', 'u8 slotNibble', 'u8 attr', 'u16 x', 'u16 y'], 'note': 'total len = 9; CGameStage only (CLoginStage UDP 2 is unrelated)'},
+        ('S2C', 3): {'func': '0x4ECF93', 'fields': ['u8 srcCheck', 'raw[4] packedState LE', 'raw[16] extra', 'u8 f64', 'u8 f68', 'u8 seq'], 'note': 'total len = 26'},
+        ('S2C', 4): {'func': '0x57A288/0x579EA0', 'fields': ['u8 senderSlot (==localSlot)', 'u16 objId', 'vtbl+132 virtual payload']},
     }
     for (direction, op_num), vlay in VERIFIED_LAYOUTS.items():
         key = 'c2s' if direction == 'C2S' else 's2c'
         for ent in ops[op_num][key]:
             if ent['proto'] == 'TCP':
+                ent['verified_layout'] = vlay
+    for (direction, op_num), vlay in UDP_VERIFIED_LAYOUTS.items():
+        key = 'c2s' if direction == 'C2S' else 's2c'
+        for ent in ops[op_num][key]:
+            if ent['proto'] == 'UDP':
                 ent['verified_layout'] = vlay
 
     # TW build: Region(4)=CN is False -> remove CN-only member this+0x134 from op 70

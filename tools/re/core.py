@@ -150,6 +150,120 @@ def disasm_func(fa, max_size=0x8000):
         end = fa + max_size
     return disasm_range(fa, end), end
 
+
+_loop_cache = {}
+
+def natural_loops(fa):
+    """Compute basic-block dominators and natural loops for function `fa`.
+
+    Returns dict with:
+      - 'leader': {pc: block_leader_pc}
+      - 'backedges': {(from_pc, header_pc): frozenset(loop_block_leaders)}
+    A backward jump `pc -> t` (t <= pc) is a true loop backedge iff `t` dominates
+    `pc`. Backward jumps to shared if/else epilogues do NOT satisfy this and are
+    excluded, avoiding false LOOP markers on diamond control flow.
+    """
+    if fa in _loop_cache:
+        return _loop_cache[fa]
+    insns, fend = disasm_func(fa)
+    if not insns or len(insns) > 6000:
+        res = {'leader': {}, 'backedges': {}}
+        _loop_cache[fa] = res
+        return res
+    addrs = {x.address for x in insns}
+    next_pc = {x.address: x.address + x.size for x in insns}
+    leaders = {fa}
+    edges = {}
+    for x in insns:
+        pc = x.address
+        nx = next_pc[pc]
+        mn = x.mnemonic
+        succs = []
+        if mn.startswith('j'):
+            if nx in addrs:
+                leaders.add(nx)
+            if mn == 'jmp':
+                if x.operands and x.operands[0].type == X86_OP_IMM:
+                    t = x.operands[0].imm
+                    if t in addrs:
+                        leaders.add(t)
+                        succs.append(t)
+            else:
+                if x.operands and x.operands[0].type == X86_OP_IMM:
+                    t = x.operands[0].imm
+                    if t in addrs:
+                        leaders.add(t)
+                        succs.append(t)
+                if nx in addrs:
+                    succs.append(nx)
+        elif mn in ('ret', 'retn', 'retf', 'ud2', 'int3', 'hlt'):
+            pass
+        else:
+            if nx in addrs:
+                succs.append(nx)
+        edges[pc] = succs
+    sorted_leaders = sorted(leaders)
+    leader_of = {}
+    blast = {}
+    for x in insns:
+        idx = bisect.bisect_right(sorted_leaders, x.address) - 1
+        ld = sorted_leaders[idx]
+        leader_of[x.address] = ld
+        blast[ld] = x.address
+
+    # Block-level CFG
+    bsucc = {ld: set() for ld in sorted_leaders}
+    bpred = {ld: set() for ld in sorted_leaders}
+    for ld, last_pc in blast.items():
+        for s in edges.get(last_pc, []):
+            sl = leader_of[s]
+            bsucc[ld].add(sl)
+            bpred[sl].add(ld)
+
+    all_b = set(sorted_leaders)
+    dom = {ld: (set(all_b) if ld != fa else {fa}) for ld in sorted_leaders}
+    changed = True
+    while changed:
+        changed = False
+        for ld in sorted_leaders:
+            if ld == fa:
+                continue
+            ps = bpred[ld]
+            if ps:
+                new_d = {ld} | set.intersection(*(dom[p] for p in ps))
+            else:
+                new_d = {ld}
+            if new_d != dom[ld]:
+                dom[ld] = new_d
+                changed = True
+
+    backedges = {}
+    for x in insns:
+        pc = x.address
+        if not x.mnemonic.startswith('j') or not x.operands or x.operands[0].type != X86_OP_IMM:
+            continue
+        t = x.operands[0].imm
+        if t not in addrs or t > pc:
+            continue
+        hb = leader_of[t]
+        lb = leader_of[pc]
+        if hb == t and hb in dom[lb]:
+            # Natural loop body: hb plus all blocks that can reach lb without passing hb,
+            # restricted to blocks dominated by hb.
+            body = {hb, lb}
+            work = [lb] if lb != hb else []
+            while work:
+                n = work.pop()
+                for p in bpred[n]:
+                    if p not in body and hb in dom[p]:
+                        body.add(p)
+                        work.append(p)
+            backedges[(pc, t)] = frozenset(body)
+
+    res = {'leader': leader_of, 'backedges': backedges, 'dom': dom}
+    _loop_cache[fa] = res
+    return res
+
 if __name__ == '__main__':
     print("Functions indexed:", len(uniq_addrs))
     print("Global names:", len(global_names))

@@ -28,7 +28,7 @@ def fmt_expr(e):
     return str(e)
 
 class State:
-    __slots__ = ('regs', 'stack', 'esp_args', 'mem', 'packets', 'next_pid', 'esp_delta', 'ebp_based', 'esp_base', 'flags')
+    __slots__ = ('regs', 'stack', 'esp_args', 'mem', 'packets', 'next_pid', 'esp_delta', 'ebp_based', 'esp_base', 'flags', 'loops')
     def __init__(self):
         self.regs = {r: None for r in ('eax','ebx','ecx','edx','esi','edi','ebp','esp')}
         self.stack = []
@@ -40,6 +40,7 @@ class State:
         self.ebp_based = False
         self.esp_base = 0
         self.flags = None
+        self.loops = {}
     def clone(self):
         s = State.__new__(State)
         s.regs = dict(self.regs)
@@ -52,6 +53,7 @@ class State:
         s.ebp_based = self.ebp_based
         s.esp_base = self.esp_base
         s.flags = self.flags
+        s.loops = dict(self.loops)
         return s
 
 def mem_key(ins, mem, st):
@@ -274,7 +276,7 @@ def find_packet(v, st, all_packets):
 class Ctx:
     def __init__(self, all_packets):
         self.all_packets = all_packets
-        self.budget = [500]
+        self.budget = [1500]
         self.backedges = {}
         self.visited = {}
         self.send_wrappers = set(SENDERS)
@@ -334,6 +336,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                             wargs = fmt_wargs(vname, cargs)
                             if mem.disp in (96, 100):
                                 tp['sent'] = True
+                                ctx.all_packets[tp['id']]['sent'] = True
                                 tp['send_calls'].append((pc, vname, wargs, list(conds)))
                             elif 32 <= mem.disp <= 92:
                                 tp['writes'].append((pc, vname, wargs, list(conds)))
@@ -349,7 +352,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                                         if vv['id'] == tp['id']:
                                             st.packets[kk] = npk
                                     tp = npk
-                            tp['events'].append((pc, vname, wargs, list(conds)))
+                            tp['events'].append((pc, vname, wargs, list(conds), fa))
                             clear_cargs(st, len(cargs))
                             st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                             pc += ins.size; continue
@@ -385,7 +388,7 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                         wname = WRITERS[t]
                         wargs = fmt_wargs(wname, cargs)
                         p2['writes'].append((pc, wname, wargs, list(conds)))
-                        p2['events'].append((pc, wname, wargs, list(conds)))
+                        p2['events'].append((pc, wname, wargs, list(conds), fa))
                         clear_cargs(st, len(cargs))
                         st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                         pc += ins.size; continue
@@ -397,13 +400,14 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                                 targets.append(ap)
                         for tp in targets:
                             tp['sent'] = True
+                            ctx.all_packets[tp['id']]['sent'] = True
                             tp['send_calls'].append((pc, SENDERS.get(t, f'sendwrap_{t:X}'), [fmt_expr(x) for x in reversed(cargs)], list(conds)))
-                            tp['events'].append((pc, 'SEND', [], list(conds)))
+                            tp['events'].append((pc, 'SEND', [], list(conds), fa))
                         clear_cargs(st, len(cargs))
                         st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                         pc += ins.size; continue
                     elif t in DTORS and p2 is not None:
-                        p2['events'].append((pc, 'dtor', [], list(conds)))
+                        p2['events'].append((pc, 'dtor', [], list(conds), fa))
                         st.packets = {k: v for k, v in st.packets.items() if v['id'] != p2['id']}
                         st.regs['eax'] = None; st.regs['ecx'] = None; st.regs['edx'] = None
                         pc += ins.size; continue
@@ -453,12 +457,15 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                             break
                         if fa <= t < fend:
                             if t <= pc:
-                                bk = (pc, t)
-                                ctx.backedges[bk] = ctx.backedges.get(bk, 0) + 1
-                                if ctx.backedges[bk] > 1:
+                                is_loop = (pc, t) in natural_loops(fa)['backedges']
+                                bk = (fa, pc, t)
+                                cnt = st.loops.get(bk, 0) + 1
+                                st.loops[bk] = cnt
+                                if cnt > 2:
                                     break
-                                for p in st.packets.values():
-                                    p['events'].append((pc, f'LOOP->{t:X}', [], list(conds)))
+                                if is_loop and cnt == 1:
+                                    for p in st.packets.values():
+                                        p['events'].append((pc, f'LOOP->{t:X}', [], list(conds), fa))
                             pc = t; continue
                     break
                 else:
@@ -466,11 +473,14 @@ def run_cfg(fa, start_pc, st0, conds0, ctx, depth=0, inline_target=None):
                     if not (fa <= t < fend):
                         pc += ins.size; continue
                     if t <= pc:
-                        bk = (pc, t)
-                        ctx.backedges[bk] = ctx.backedges.get(bk, 0) + 1
-                        if ctx.backedges[bk] <= 1:
-                            for p in st.packets.values():
-                                p['events'].append((pc, f'LOOP->{t:X}', [], list(conds)))
+                        is_loop = (pc, t) in natural_loops(fa)['backedges']
+                        bk = (fa, pc, t)
+                        cnt = st.loops.get(bk, 0) + 1
+                        st.loops[bk] = cnt
+                        if cnt <= 2:
+                            if is_loop and cnt == 1:
+                                for p in st.packets.values():
+                                    p['events'].append((pc, f'LOOP->{t:X}', [], list(conds), fa))
                             pc = t; continue
                         pc += ins.size; continue
                     else:
@@ -561,13 +571,19 @@ if __name__ == '__main__':
         insns, fend = disasm_func(fa)
         pc_to_idx = {x.address: i for i, x in enumerate(insns)}
         f_packs = {}
-        for call_hex, t_hex in sites[fa_hex]:
+        ordered = sorted(sites[fa_hex], key=lambda ct: (1 if CTOR_RESET.get(int(ct[1], 16), ('', ''))[1].startswith('reset') else 0, int(ct[0], 16)))
+        covered_pcs = set()
+        for call_hex, t_hex in ordered:
             cpc = int(call_hex, 16); t = int(t_hex, 16)
             if t not in CTOR_RESET: continue
+            if CTOR_RESET[t][1].startswith('reset') and cpc in covered_pcs:
+                continue
             idx = pc_to_idx.get(cpc)
             if idx is None: continue
             pks = trace_from_ctor(fa, insns, idx, fend)
             for pid, p in pks.items():
+                if p['writes'] or p['sent']:
+                    covered_pcs.add(p['ctor_pc'])
                 f_packs[f'{cpc:X}_{pid}'] = p
                 total += 1
                 op_summary.setdefault((p['proto'], fmt_expr(p['op'])), []).append((fa, cpc, len(p['writes']), p['sent']))

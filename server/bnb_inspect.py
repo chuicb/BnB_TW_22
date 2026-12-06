@@ -443,7 +443,22 @@ class PayloadDecoder:
                 if n > 64 or r.remaining != 2 * n:
                     return None  # CLoginStage overrides op 12 with a different layout
                 stats = [r.u16() & 0xFF for _ in range(n)]
-                add("statuses", "u16[]", stats)
+
+                def _mode_desc(v: int) -> str:
+                    tags = []
+                    if 43 <= v <= 71:
+                        tags.append("std8")
+                    if 44 <= v <= 70:
+                        tags.append("detail3")
+                    if 50 <= v <= 65:
+                        tags.append("gradeCheck")
+                    if v in (60, 66, 76):
+                        tags.append("LB_Img3")
+                    if v == 78:
+                        tags.append("LB_Img2")
+                    return f"{v}({','.join(tags)})" if tags else str(v)
+
+                add("channelModes", "u16[]", [_mode_desc(v) for v in stats], stats)
                 return self._finish("Channel_StatusList (sub_5D4139/56AB92)", out, r, payload)
 
             if direction == "s2c" and op == 16:
@@ -571,6 +586,146 @@ class PayloadDecoder:
                 v = r.u32(); add("createFlags", "u32", f"0x{v:08X}", v)
                 return self._finish("Room_CreateNormal (sub_4CCCE2)", out, r, payload)
 
+            if direction == "c2s" and op == 86:
+                add("flag", "u8", r.u8())
+                v = r.u32(); add("mapGroupCookie", "u32", f"0x{v:08X}", v)
+                return self._finish("Room_ReadyOrStartReq (sub_4D5B2F)", out, r, payload)
+
+            if direction == "c2s" and op == 88:
+                b = r.u8()
+                add("slot", "u8(hi)", b >> 4)
+                add("colorOrTeam", "u8(lo)", b & 0xF)
+                return self._finish("Room_SetTeamColor (sub_4D2A67)", out, r, payload)
+
+            if direction == "c2s" and op == 89:
+                add("slot", "u8", r.u8())
+                add("charOrValue", "u8", r.u8())
+                return self._finish("Room_SetSlotOrChar (sub_4D0813)", out, r, payload)
+
+            if direction == "c2s" and op == 90:
+                b = r.u8()
+                add("slot", "u8(hi)", b >> 4)
+                add("ready", "u8(bit0)", b & 1)
+                return self._finish("Room_ReadyToggle (sub_4D2BB8)", out, r, payload)
+
+            if direction == "c2s" and op == 93:
+                if r.remaining >= 18:
+                    add("mapGroupIdx", "u32", r.u32())
+                    add("mapSubIdx", "u32", r.u32())
+                    add("zero", "u8", r.u8())
+                    add("curMapGroup", "u32", r.u32())
+                    add("teamFlag", "u8", r.u8())
+                    v = r.u32(); add("mapGroupCookie", "u32", f"0x{v:08X}", v)
+                else:
+                    v = r.u32(); add("mapGroupCookie", "u32", f"0x{v:08X}", v)
+                return self._finish("Room_GameStart (sub_4D5DB1/4DF2EC)", out, r, payload)
+
+            if direction == "c2s" and op == 145:
+                add("ack", "u8", r.u8())
+                return self._finish("Game_LoadReadyAck (sub_4EA141 reply)", out, r, payload)
+
+            if direction == "s2c" and op == 109:
+                mid = r.u16()
+                local = self._map_name(mid)
+                add("mapId", "u16", f"{mid} ({local})" if local else mid, mid)
+                add("mapGroup", "u32", r.u32())
+                return self._finish("Room_MapInfo (sub_4D27E4)", out, r, payload)
+
+            if direction == "s2c" and op == 112:
+                code = r.u8()
+                errs = {0: "Accept/DisableStart", 1: "CantDecideMap", 2: "AllMustReady",
+                        3: "SmallPlayerNo", 4: "SmallMapPlayer", 5: "SmallTeamNo",
+                        6: "TeamDoesntMatch", 7: "PremiumOnly", 9: "GradeOrItemCheck"}
+                add("code", "u8", f"{code} ({errs[code]})" if code in errs else code, code)
+                return self._finish("Room_GameStartFail (sub_4D9F26)", out, r, payload)
+
+            if direction == "s2c" and op == 113:
+                for s in range(8):
+                    empty = r.u8()
+                    p = f"slot[{s}]"
+                    add(p + ".empty", "u8", empty)
+                    if empty:
+                        add(p + ".slotBits", "raw[3]", r.raw(3).hex())
+                    else:
+                        add(p + ".uid", "u32", r.u32())
+                        add(p + ".nick", "str", r.string())
+                        for nm, fn in (("grade", r.u8), ("f48", r.u8), ("exp", r.u32), ("f84", r.u16),
+                                       ("lucci", r.u32), ("f120", r.u32), ("f108", r.u32), ("f72", r.u32),
+                                       ("f144", r.u8), ("win", r.u16), ("f192", r.u16),
+                                       ("f204", r.u16), ("f216", r.u16)):
+                            add(p + "." + nm, fn.__name__, fn())
+                        bits = r.raw(3)
+                        add(p + ".slotBits", "raw[3]",
+                            f"{bits.hex()} (ready={bits[0]&1}, chief={(bits[0]>>2)&1}, char={bits[1]&0x3F}, team={bits[2]&0x1F})")
+                        add(p + ".f40", "u8", r.u8())
+                        add(p + ".Feat15.str", "str", r.string())
+                        add(p + ".Feat15.u32", "u32", r.u32())
+                        n1 = r.u8()
+                        if n1:
+                            r.u8()
+                            for j in range(n1):
+                                r.u8(); r.u16()
+                        n2 = r.u8()
+                        if n2:
+                            r.u8()
+                            for j in range(n2):
+                                r.u32(); r.u32(); r.u32()
+                        r.u8(); r.u8(); r.u8(); r.u32()
+                        n3 = r.u8()
+                        for _ in range(n3):
+                            r.u32(); r.u32(); r.u32()
+                        add(p + ".accessories", "CSlotAccessoryPacket", f"n1={n1}, n2={n2}, n3={n3}", 0)
+                add("f1746", "u32", r.u32())
+                mid = r.u16()
+                local = self._map_name(mid)
+                add("mapId", "u16", f"{mid} ({local})" if local else mid, mid)
+                mname = r.string()
+                add("mapName", "str", mname)
+                if local is not None:
+                    ok = local.startswith(mname)
+                    add("mapNameValid", "check(sub_4E7DCE)",
+                        f"{'OK' if ok else 'MISMATCH -> InvalidMapReturnToLobby'} ({mname!r} vs {local!r})",
+                        int(ok))
+                add("mapGroup", "u32", r.u32())
+                add("f2002", "u8", r.u8())
+                add("f2041", "u8", r.u8())
+                nspawn = r.u8(); add("spawnCount", "u8", nspawn)
+                if nspawn > 64:
+                    return None
+                for j in range(nspawn):
+                    sl, f561, f489, f525, disc, val = r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u32()
+                    add(f"spawn[{j}]", "9B",
+                        f"slot={sl} f561={f561} f489={f489} f525={f525} val={val:#x}", sl)
+                has_esfn = r.u8(); add("hasEsfn", "u8", has_esfn)
+                if has_esfn:
+                    raw = r.smartstream()
+                    add("esfnSmartstream", "smartstream", f"<{len(raw)}B esfn.ssd>", len(raw))
+                return self._finish("Game_LoadMap (sub_4D9F8A)", out, r, payload)
+
+            if direction == "s2c" and op == 135:
+                add("mapSeed", "u32", f"0x{r.u32():08X}")
+                add("localSlot", "u32", r.u32())
+                add("timer1Sec", "u32", r.u32())
+                add("timer2Sec", "u32", r.u32())
+                add("f16188", "u32", r.u32())
+                add("flag", "u8", r.u8())
+                rip = r.u32()
+                add("relayIp", "u32(inet_aton)",
+                    socket.inet_ntoa(struct.pack("<I", rip)) if rip else "0.0.0.0 (disabled)", rip)
+                add("relayPort", "u16", r.u16())
+                add("udpMode", "u8", r.u8())
+                for k in range(10):
+                    present = r.u8()
+                    add(f"peer[{k}].present", "u8", present)
+                    if present:
+                        cands = []
+                        for c in range(3):
+                            ipn = r.u32()
+                            port = r.u16()
+                            cands.append(f"{socket.inet_ntoa(struct.pack('>I', ipn))}:{port}")
+                        add(f"peer[{k}].candidates", "3x(ipNet,u16)", cands)
+                return self._finish("Game_RoundStart (sub_4F2065)", out, r, payload)
+
             if direction == "s2c" and op in (5, 6):
                 add("code", "u8", r.u8())
                 return self._finish("CheckId_Result" if op == 5 else "Register_Result", out, r, payload)
@@ -605,6 +760,14 @@ class PayloadDecoder:
         except (bc.PacketCodecError, struct.error, OSError):
             return None
         return None
+
+    def _map_name(self, map_id: int) -> Optional[str]:
+        if not hasattr(self, "_maps"):
+            try:
+                self._maps = {int(m["map_id"]): str(m["name"]) for m in br.load_map_table()}
+            except Exception:
+                self._maps = {}
+        return self._maps.get(map_id)
 
     @staticmethod
     def _finish(name: str, fields: List[Dict[str, Any]], r: bc.PacketReader,
@@ -795,7 +958,40 @@ def decode_udp_datagram(decoder: PayloadDecoder, data: bytes, ts: Optional[float
     for fr in frames:
         rec: Dict[str, Any] = {"ts": ts, "label": label, "transport": "UDP", "direction": direction,
                                "wire_len": len(fr) + 2}
-        if len(fr) >= 4 and fr[0] in (0, 1, 4):
+        # Native server-relay prefix (CUDPPeer::sub_5EC374): [u32 BE sender_uid][u32 BE target_token]
+        suid = tuid = None
+        decoded: Optional[Dict[str, Any]] = None
+        if len(fr) >= 10 and fr[8] in (0, 1, 4):
+            inner = fr[8:]
+            if fr[0] in (0, 4):
+                # A direct NAT punch is only 2 bytes; 10+ bytes with type at offset 8 is a relay prefix.
+                suid, tuid = struct.unpack_from(">II", fr, 0)
+                fr = inner
+            elif fr[0] == 1:
+                # Ambiguous with direct Game packet: prefer prefixed form if its inner packet is
+                # punch/keepalive or decodes byte-exact while direct does not.
+                exact_pref = False
+                if inner[0] in (0, 4):
+                    exact_pref = True
+                elif inner[0] == 1 and len(inner) >= 4:
+                    pop = struct.unpack_from(">H", inner, 2)[0]
+                    pd = decoder.decode(pop, inner[4:], 0, direction, False)
+                    exact_pref = pd["consumed"] == pd["total"] and "error" not in pd
+                exact_direct = False
+                if len(fr) >= 4:
+                    dop = struct.unpack_from(">H", fr, 2)[0]
+                    dd = decoder.decode(dop, fr[4:], 0, direction, False)
+                    exact_direct = dd["consumed"] == dd["total"] and "error" not in dd
+                if exact_pref or not exact_direct:
+                    suid, tuid = struct.unpack_from(">II", fr, 0)
+                    fr = inner
+            else:
+                suid, tuid = struct.unpack_from(">II", fr, 0)
+                fr = inner
+        if suid is not None:
+            rec["relay_sender_uid"] = suid
+            rec["relay_target_token"] = tuid
+        if len(fr) >= 2 and fr[0] in (0, 1, 4):
             ptype, slot = fr[0], fr[1]
             rec["peer_type"] = {0: "NAT", 1: "Game", 4: "PeerDC"}.get(ptype, str(ptype))
             rec["peer_slot"] = slot

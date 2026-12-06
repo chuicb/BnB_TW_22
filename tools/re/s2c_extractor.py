@@ -372,11 +372,14 @@ def trace_recv(cls, proto, op, fa, entry_pc):
                             continue
                         if fa <= t < fend:
                             if t <= pc:
-                                bk = (pc, t)
-                                ctx.backedges[bk] = ctx.backedges.get(bk, 0) + 1
-                                if ctx.backedges[bk] > 1:
+                                is_loop = (pc, t) in natural_loops(fa)['backedges']
+                                bk = (fa, pc, t)
+                                cnt = st.loops.get(bk, 0) + 1
+                                st.loops[bk] = cnt
+                                if cnt > 2:
                                     break
-                                ctx.events.append((pc, f'LOOP->{t:X}', list(conds)))
+                                if is_loop and cnt == 1:
+                                    ctx.events.append((pc, f'LOOP->{t:X}', list(conds)))
                             pc = t; continue
                     break
                 else:
@@ -384,10 +387,13 @@ def trace_recv(cls, proto, op, fa, entry_pc):
                     if not (fa <= t < fend):
                         pc += ins.size; continue
                     if t <= pc:
-                        bk = (pc, t)
-                        ctx.backedges[bk] = ctx.backedges.get(bk, 0) + 1
-                        if ctx.backedges[bk] <= 1:
-                            ctx.events.append((pc, f'LOOP->{t:X}', list(conds)))
+                        is_loop = (pc, t) in natural_loops(fa)['backedges']
+                        bk = (fa, pc, t)
+                        cnt = st.loops.get(bk, 0) + 1
+                        st.loops[bk] = cnt
+                        if cnt <= 2:
+                            if is_loop and cnt == 1:
+                                ctx.events.append((pc, f'LOOP->{t:X}', list(conds)))
                             pc = t; continue
                         pc += ins.size; continue
                     else:

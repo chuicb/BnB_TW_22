@@ -94,6 +94,33 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(br.decode_packagemap(br.empty_u16_table()), [])
         self.assertEqual(br.empty_u16_table(), b"\x00\x00")
 
+    def test_esfn_and_fx_idx_map_table(self):
+        esfn = br.load_local_payload("esfn.ssd")
+        self.assertIsNotNone(esfn)
+        self.assertEqual(len(esfn), 25)
+        self.assertIn(b"Basket00", esfn)
+
+        idx_path = os.path.join(br.REPO_ROOT, "Fx.idx")
+        with open(idx_path, "rb") as fp:
+            blob = fp.read()
+        entries = br.decode_nx_idx(blob)
+        self.assertEqual(len(entries), 3948)
+        self.assertEqual(entries[0]["name"], "AIaider/RedZone")
+        with self.assertRaises(br.ResourceFormatError):
+            br.decode_nx_idx(blob, iv=0x12345678)
+        with self.assertRaises(br.ResourceFormatError):
+            br.decode_nx_idx(blob[:-3])
+
+        maps = br.load_map_table()
+        self.assertEqual(len(maps), 319)
+        self.assertEqual([m["map_id"] for m in maps], list(range(319)))
+        self.assertEqual((maps[18]["name"], maps[18]["file"]), ("Camp01", "Camp01.i16"))
+        self.assertEqual((maps[298]["name"], maps[298]["file"]), ("Village00", "Village00.i16"))
+        names = [m["name"] for m in maps]
+        self.assertTrue(all(names))
+        self.assertEqual(len(set(names)), len(names))
+        self.assertTrue(os.path.exists(os.path.join(br.REPO_ROOT, "extracted", "Fx", "Map", "Village00.i16")))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -88,14 +88,15 @@
     },
     {
      "proto": "UDP",
-     "name": "UDP_C2S_0",
-     "desc": "遊戲 UDP 上行（Mode 0 plain BE）",
+     "name": "GameUdp_MoveState0",
+     "desc": "CGameStage UDP 上行 0（sub_4E9554，總長 8B 含 u16 op）：u8(localSlot^peerByte(slot)), raw[4] packedState(LE), u8 seq(byte_96EDC4++)",
      "default_mode": 0,
      "site_count": 2,
      "variants": [
       {
        "modes": [],
        "sites": [
+        "0x4E9554",
         "0x4E9554"
        ],
        "callers": [
@@ -117,11 +118,6 @@
           "4"
          ],
          "pc": "0x4E96B8",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4E9634",
          "conds": []
         },
         {
@@ -131,41 +127,18 @@
          ],
          "pc": "0x4E974F",
          "conds": []
-        },
-        {
-         "type": "loop_end"
-        }
-       ]
-      },
-      {
-       "modes": [],
-       "sites": [
-        "0x4E9554"
-       ],
-       "callers": [
-        "void __thiscall sub_4E9554@0x4E9554"
-       ],
-       "fields": [
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E96AA",
-         "conds": []
-        },
-        {
-         "type": "w_raw",
-         "args": [
-          "&pkt[frame-16]",
-          "4"
-         ],
-         "pc": "0x4E96B8",
-         "conds": []
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E9554",
+      "fields": [
+       "u8 (localSlot ^ peerByte(slot))",
+       "raw[4] packedState LE (slot|x<<4|y<<14|act<<24)",
+       "u8 seq"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -209,9 +182,34 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x69EA90"
+       "entry": "0x69E5F0"
       }
      ]
+    },
+    {
+     "proto": "UDP",
+     "name": "GameUdp_MoveState0",
+     "desc": "CGameStage UDP 0（sub_4ECF93，總長 8B 含 u16 op）：u8 srcCheck(localSlot^peerByte(slot)), raw[4] packedState(LE u32: slot|x<<4|y<<14|act<<24), u8 seq → sub_448A7C/sub_4449A5；CLoginStage 無此 op",
+     "stages": [
+      "CGameStage"
+     ],
+     "variants": [
+      {
+       "fields": [],
+       "stages": [
+        "CGameStage"
+       ]
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4ECF93",
+      "fields": [
+       "u8 srcCheck",
+       "raw[4] packedState LE",
+       "u8 seq"
+      ],
+      "note": "total inner UDP len incl op = 8; anti-replay drop if seq<=last && last-seq<10"
+     }
     }
    ]
   },
@@ -221,15 +219,14 @@
    "c2s": [
     {
      "proto": "UDP",
-     "name": "UDP_C2S_1",
-     "desc": "遊戲 UDP 上行（Mode 0 plain BE）",
+     "name": "GameUdp_ActionSync1",
+     "desc": "CGameStage UDP 上行 1（sub_4E9554，總長 13B）：u8 localSlot, u8 slot, u8 peerByte(slot), u8 act, u16 x, u16 y, u8, u8, u8",
      "default_mode": 0,
-     "site_count": 2,
+     "site_count": 1,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x4E9554",
         "0x4E9554"
        ],
        "callers": [
@@ -310,10 +307,56 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E9554",
+      "fields": [
+       "u8 localSlot",
+       "u8 slot",
+       "u8 peerByte(slot)",
+       "u8 act",
+       "u16 x",
+       "u16 y",
+       "u8 f28",
+       "u8 f32",
+       "u8 f36"
+      ]
+     }
     }
    ],
-   "s2c": []
+   "s2c": [
+    {
+     "proto": "UDP",
+     "name": "GameUdp_ActionSync1",
+     "desc": "CGameStage UDP 1（總長 13B）：u8 srcSlot(==sender localSlot), u8 slot, u8 peerByte(slot), u8 act, u16 x, u16 y, u8 f28, u8 f32, u8 f36",
+     "stages": [
+      "CGameStage"
+     ],
+     "variants": [
+      {
+       "fields": [],
+       "stages": [
+        "CGameStage"
+       ]
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4ECF93",
+      "fields": [
+       "u8 srcSlot (==sender localSlot)",
+       "u8 slot",
+       "u8 peerByte(slot)",
+       "u8 act",
+       "u16 x",
+       "u16 y",
+       "u8 f28",
+       "u8 f32",
+       "u8 f36"
+      ],
+      "note": "total len = 13"
+     }
+    }
+   ]
   },
   "2": {
    "opcode": 2,
@@ -346,24 +389,6 @@
          "conds": []
         },
         {
-         "type": "w_encstr",
-         "args": [
-          "&pkt[frame-60]",
-          "0x11223344"
-         ],
-         "pc": "0x5D8CDD",
-         "conds": []
-        },
-        {
-         "type": "w_encstr",
-         "args": [
-          "&pkt[frame+0]",
-          "0x44332211"
-         ],
-         "pc": "0x5D8D11",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "5D8C79",
          "conds": []
@@ -387,6 +412,9 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_raw",
          "args": [
           "var(frame+60)",
@@ -402,9 +430,6 @@
          ],
          "pc": "0x5D8DD7",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -415,8 +440,8 @@
     },
     {
      "proto": "UDP",
-     "name": "UDP_C2S_2",
-     "desc": "遊戲 UDP 上行（Mode 0 plain BE）",
+     "name": "GameUdp_TileSync2",
+     "desc": "CGameStage UDP 上行 2（sub_4E8FDD，總長 9B）：u8 localSlot, u8((slot<<4)|(f4&0xF)), u8 f8, u16 x, u16 y",
      "default_mode": 0,
      "site_count": 1,
      "variants": [
@@ -474,10 +499,50 @@
      ],
      "owner_classes": [
       "CGOGhost"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8FDD",
+      "fields": [
+       "u8 localSlot",
+       "u8 ((slot<<4)|(attr&0xF))",
+       "u8 f8",
+       "u16 x",
+       "u16 y"
+      ]
+     }
     }
    ],
-   "s2c": []
+   "s2c": [
+    {
+     "proto": "UDP",
+     "name": "GameUdp_TileSync2",
+     "desc": "CGameStage UDP 2（總長 9B）：u8 srcSlot, u8 slotNibble, u8 attr, u16 x, u16 y → sub_457A5B；注意 CLoginStage UDP 2（sub_565CC6）為登入階段 UDP 檢查",
+     "stages": [
+      "CGameStage",
+      "CLoginStage"
+     ],
+     "variants": [
+      {
+       "fields": [],
+       "stages": [
+        "CGameStage",
+        "CLoginStage"
+       ]
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4ECF93",
+      "fields": [
+       "u8 srcSlot (==sender localSlot)",
+       "u8 slotNibble",
+       "u8 attr",
+       "u16 x",
+       "u16 y"
+      ],
+      "note": "total len = 9; CGameStage only (CLoginStage UDP 2 is unrelated)"
+     }
+    }
+   ]
   },
   "3": {
    "opcode": 3,
@@ -558,15 +623,14 @@
     },
     {
      "proto": "UDP",
-     "name": "UDP_C2S_3",
-     "desc": "遊戲 UDP 上行（Mode 0 plain BE）",
+     "name": "GameUdp_MoveStateEx3",
+     "desc": "CGameStage UDP 上行 3（sub_4E9554，總長 26B）：u8 srcCheck, raw[4] packedState, raw[16], u8, u8, u8 seq",
      "default_mode": 0,
-     "site_count": 3,
+     "site_count": 2,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x4E9554",
         "0x4E9554",
         "0x4E9554"
        ],
@@ -626,10 +690,50 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E9554",
+      "fields": [
+       "u8 srcCheck",
+       "raw[4] packedState LE",
+       "raw[16] extra",
+       "u8 f64",
+       "u8 f68",
+       "u8 seq"
+      ]
+     }
     }
    ],
-   "s2c": []
+   "s2c": [
+    {
+     "proto": "UDP",
+     "name": "GameUdp_MoveStateEx3",
+     "desc": "CGameStage UDP 3（總長 26B）：u8 srcCheck, raw[4] packedState, raw[16] extra(v3+48), u8 f64, u8 f68, u8 seq → sub_448D9A",
+     "stages": [
+      "CGameStage"
+     ],
+     "variants": [
+      {
+       "fields": [],
+       "stages": [
+        "CGameStage"
+       ]
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4ECF93",
+      "fields": [
+       "u8 srcCheck",
+       "raw[4] packedState LE",
+       "raw[16] extra",
+       "u8 f64",
+       "u8 f68",
+       "u8 seq"
+      ],
+      "note": "total len = 26"
+     }
+    }
+   ]
   },
   "4": {
    "opcode": 4,
@@ -684,20 +788,12 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "496FD7",
-         "conds": []
-        },
-        {
          "type": "w_u8",
          "args": [
           "?"
          ],
          "pc": "0x4970FA",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -786,10 +882,10 @@
     },
     {
      "proto": "UDP",
-     "name": "UDP_C2S_4",
-     "desc": "遊戲 UDP 上行（Mode 0 plain BE）",
+     "name": "GameUdp_MsgCache4",
+     "desc": "CGameStage UDP 上行 4（sub_57928D ≥50ms）：u8 localSlot, u16(obj+104)&0xFFFF + vtbl+136 虛擬編碼",
      "default_mode": 0,
-     "site_count": 3,
+     "site_count": 4,
      "variants": [
       {
        "modes": [],
@@ -823,6 +919,7 @@
       {
        "modes": [],
        "sites": [
+        "0x579AA2",
         "0x579AA2"
        ],
        "callers": [
@@ -847,7 +944,15 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x57928D",
+      "fields": [
+       "u8 localSlot",
+       "u16 objId",
+       "vtbl+136 virtual payload"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -883,14 +988,14 @@
        "stages": [
         "CLoginStage_TCP"
        ],
-       "entry": "0x4A4BB2"
+       "entry": "0x437FB8"
       }
      ]
     },
     {
      "proto": "UDP",
-     "name": "UDP_S2C_4",
-     "desc": "遊戲 UDP 下行（Mode 0 plain BE）",
+     "name": "GameUdp_MsgCache4",
+     "desc": "CGameStage UDP 4（sub_57A288 → CGameMsgCache / sub_579EA0）：u8 senderSlot(==localSlot), u16 objId + vtbl+132 虛擬編解碼",
      "stages": [
       "CGameStage"
      ],
@@ -925,7 +1030,15 @@
        ],
        "entry": "0x57A288"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x57A288/0x579EA0",
+      "fields": [
+       "u8 senderSlot (==localSlot)",
+       "u16 objId",
+       "vtbl+132 virtual payload"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -1076,6 +1189,22 @@
        "entry": "0x46EF40"
       }
      ]
+    },
+    {
+     "proto": "UDP",
+     "name": "UDP_S2C_5",
+     "desc": "UDP 下行（stage=CChatStage）",
+     "stages": [
+      "CChatStage"
+     ],
+     "variants": [
+      {
+       "fields": [],
+       "stages": [
+        "CChatStage"
+       ]
+      }
+     ]
     }
    ],
    "s2c_handler_classes": [
@@ -1126,22 +1255,6 @@
          "conds": []
         },
         {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-48]"
-         ],
-         "pc": "0x4C5759",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x4C577A",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4C5735",
          "conds": []
@@ -1184,22 +1297,6 @@
           "ret(sub_5D949D)"
          ],
          "pc": "0x5D88B0",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-40]"
-         ],
-         "pc": "0x5D88EA",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x5D890B",
          "conds": []
         },
         {
@@ -1248,30 +1345,6 @@
          "conds": []
         },
         {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-36]"
-         ],
-         "pc": "0x5D89AE",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x5D89CF",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92F2)"
-         ],
-         "pc": "0x5D89E4",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "5D898A",
          "conds": []
@@ -1301,6 +1374,9 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
@@ -1323,9 +1399,6 @@
          ],
          "pc": "0x5D8A17",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -1346,22 +1419,6 @@
           "ret(sub_5D949D)"
          ],
          "pc": "0x5D8A76",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-36]"
-         ],
-         "pc": "0x5D8AB0",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x5D8AD1",
          "conds": []
         },
         {
@@ -1386,15 +1443,15 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u8",
          "args": [
           "arg1"
          ],
          "pc": "0x5D8AEC",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -1566,7 +1623,7 @@
         "CExchangeStage_TCP",
         "CSlotStage_TCP"
        ],
-       "entry": "0x46EF40"
+       "entry": "0x4411A7"
       }
      ],
      "verified_layout": {
@@ -1818,7 +1875,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x69F5D0"
+       "entry": "0x69EA90"
       }
      ],
      "verified_layout": {
@@ -1842,11 +1899,12 @@
      "name": "Login_CheckIdOrKick",
      "desc": "帶 str：檢查帳號可用性（對應 S→C 5）；空負載：確認踢除重複登入（sub_567400 code 2）",
      "default_mode": 2,
-     "site_count": 5,
+     "site_count": 7,
      "variants": [
       {
        "modes": [],
        "sites": [
+        "0x563721",
         "0x563721",
         "0x563721"
        ],
@@ -1855,18 +1913,27 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "563C90",
+         "conds": []
+        },
+        {
          "type": "w_str",
          "args": [
           "&pkt[frame-184]"
          ],
          "pc": "0x563CD3",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
       {
        "modes": [],
        "sites": [
+        "0x5B2878",
         "0x5B2878",
         "0x5B2878"
        ],
@@ -1875,12 +1942,20 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "5B28BA",
+         "conds": []
+        },
+        {
          "type": "w_str",
          "args": [
           "&pkt[frame-40]"
          ],
          "pc": "0x5B28EC",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -1959,7 +2034,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x5D3D3F"
       }
      ],
      "verified_layout": {
@@ -2279,7 +2354,7 @@
     {
      "proto": "TCP",
      "name": "Channel_StatusList",
-     "desc": "頻道狀態陣列（CStage::sub_5D4139 / CSelectServerStage::sub_56AB92：u16 count 須等於頻道數，count × u16 BE 取低 8 位元存狀態；注意 sub_697510 是 2 bytes 非 u8；CLoginStage 覆寫為註冊/提示）",
+     "desc": "頻道模式/狀態陣列（CStage::sub_5D4139 / CSelectServerStage::sub_56AB92 → sub_5D4025：u16 count 須等於頻道數，count × u16 BE 取低 8 位元存入混淆欄位 +0xC014，由 sub_59DBD9 讀出。非「0=開放」！填 0 會使 sub_59DC29() 為假、破壞 8 人準備室 UI 並跳過 S→C 113 槽位迴圈。43..71=標準 8 人頻道(sub_59DC29，一般可進填 43)；44..70=房間詳細資訊只讀 3 槽(sub_59DC63)；50..65=需檢查段位限制(sub_56A20C → sub_56ADD6)；60/66/76=LB_Img 3；78=LB_Img 2；77、108、128 為特殊模式；CLoginStage 覆寫為註冊/提示）",
      "stages": [
       "CLoginStage",
       "CSelectServerStage",
@@ -2324,15 +2399,16 @@
        "stages": [
         "CSelectServerStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x437FB8"
       }
      ],
      "verified_layout": {
       "func": "0x5D4139/0x56AB92",
       "fields": [
        "u16 count (== channelCount)",
-       "count * u16 status (BE, low byte stored)"
-      ]
+       "count * u16 mode (BE, low byte stored: 43 = normal 8-slot open)"
+      ],
+      "note": "NOT 0=open! Low byte feeds sub_59DBD9(); 43..71 enables sub_59DC29() (8-slot prepare UI + S2C 113 slot loop)."
      }
     }
    ],
@@ -2426,7 +2502,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x4B96B1"
       }
      ]
     }
@@ -2571,12 +2647,11 @@
      "name": "Chat_Public",
      "desc": "公開聊天/一般喇叭（str msg，經 filterstr 過濾；防洗頻累計 6 次禁言 30 秒 CantChat30Sec，sub_4AD598）",
      "default_mode": 2,
-     "site_count": 3,
+     "site_count": 2,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x4A3E36",
         "0x4A3E36"
        ],
        "callers": [
@@ -2691,7 +2766,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x699410"
+       "entry": "0x658610"
       }
      ],
      "verified_layout": {
@@ -2838,14 +2913,6 @@
          ],
          "pc": "0x4ADC1E",
          "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4ADB07",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -3152,31 +3219,6 @@
         {
          "idx": 1,
          "type": "str",
-         "pc": "0x4B073A",
-         "detail": " args=['&pkt[frame-40]']"
-        },
-        {
-         "idx": 2,
-         "type": "str",
-         "pc": "0x4B07A3",
-         "detail": " args=['&pkt[frame-40]']"
-        },
-        {
-         "idx": 3,
-         "type": "u8",
-         "pc": "0x4B07AA"
-        }
-       ],
-       "stages": [
-        "CChatStage_TCP"
-       ],
-       "entry": "0x4B070C"
-      },
-      {
-       "fields": [
-        {
-         "idx": 1,
-         "type": "str",
          "pc": "0x4F4DB1",
          "detail": " args=['&pkt[frame+72]']"
         },
@@ -3189,7 +3231,21 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x4A5B63"
+       "entry": "0x59E6A9"
+      },
+      {
+       "fields": [
+        {
+         "idx": 1,
+         "type": "str",
+         "pc": "0x4B073A",
+         "detail": " args=['&pkt[frame-40]']"
+        }
+       ],
+       "stages": [
+        "CChatStage_TCP"
+       ],
+       "entry": "0x437FB8"
       }
      ],
      "verified_layout": {
@@ -3268,6 +3324,11 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "44E8F8",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "ret(sub_43827E)"
@@ -3282,6 +3343,9 @@
          ],
          "pc": "0x44EADF",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -3481,7 +3545,7 @@
         "CStage_TCP",
         "CChatStage_TCP"
        ],
-       "entry": "0x43712C"
+       "entry": "0x6666F0"
       }
      ]
     }
@@ -3550,7 +3614,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x59E6A9"
       }
      ]
     }
@@ -3590,7 +3654,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x40277A"
+       "entry": "0x4AE106"
       }
      ],
      "verified_layout": {
@@ -3659,18 +3723,12 @@
          "idx": 6,
          "type": "u8",
          "pc": "0x4C7DEC"
-        },
-        {
-         "idx": 7,
-         "type": "str",
-         "pc": "0x4C7DD9",
-         "detail": " args=['&pkt[frame+48]']"
         }
        ],
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -3828,7 +3886,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x40277A"
+       "entry": "0x4AC9BE"
       }
      ]
     }
@@ -4042,24 +4100,6 @@
          "conds": []
         },
         {
-         "type": "w_encstr",
-         "args": [
-          "&pkt[frame-44]",
-          "0x11223344"
-         ],
-         "pc": "0x5D8532",
-         "conds": []
-        },
-        {
-         "type": "w_encstr",
-         "args": [
-          "&pkt[frame-68]",
-          "0x44332211"
-         ],
-         "pc": "0x5D856C",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "5D8509",
          "conds": []
@@ -4116,7 +4156,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x401E6F"
+       "entry": "0x4020B1"
       }
      ]
     }
@@ -4151,30 +4191,6 @@
           "?"
          ],
          "pc": "0x55FC0F",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "ret(sub_494D55)"
-         ],
-         "pc": "0x55FC4D",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x55FC96",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "?"
-         ],
-         "pc": "0x55FCA2",
          "conds": []
         },
         {
@@ -4260,7 +4276,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x40245A"
+       "entry": "0x6A2CE0"
       },
       {
        "fields": [
@@ -4279,7 +4295,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x4411A7"
+       "entry": "0x69FDF0"
       }
      ]
     }
@@ -4321,40 +4337,6 @@
           "?"
          ],
          "pc": "0x56150E",
-         "conds": []
-        },
-        {
-         "type": "w_encstr",
-         "args": [
-          "&pkt[frame-104]",
-          "0x11223344"
-         ],
-         "pc": "0x561549",
-         "conds": []
-        },
-        {
-         "type": "w_encstr",
-         "args": [
-          "&pkt[frame-176]",
-          "0x44332211"
-         ],
-         "pc": "0x561589",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-152]"
-         ],
-         "pc": "0x5615DB",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x561624",
          "conds": []
         },
         {
@@ -4449,7 +4431,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x59CB38"
+       "entry": "0x59CE53"
       }
      ]
     }
@@ -4536,7 +4518,7 @@
         "CExchangeStage_TCP",
         "Dialog_0x46C2AD_TCP"
        ],
-       "entry": "0x4411A7"
+       "entry": "0x46EF40"
       }
      ]
     }
@@ -4825,22 +4807,6 @@
          "conds": []
         },
         {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-40]"
-         ],
-         "pc": "0x529DF6",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x529E17",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "529DD2",
          "conds": []
@@ -4862,6 +4828,9 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
@@ -4876,9 +4845,6 @@
          ],
          "pc": "0x529E39",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -4899,12 +4865,11 @@
      "name": "Lobby_EnterRequest",
      "desc": "切入 stage 14 大廳後自動送出（u8(0)，CSelectServerStage::sub_56DBA5 → sub_4A29A1；先清空地圖解鎖表 sub_4A2776 → 伺服器回 S→C 50 等）",
      "default_mode": 2,
-     "site_count": 2,
+     "site_count": 1,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x4A29A1",
         "0x4A29A1"
        ],
        "callers": [
@@ -5241,7 +5206,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x401480"
+       "entry": "0x4A2443"
       }
      ],
      "verified_layout": {
@@ -5285,7 +5250,7 @@
        "stages": [
         "CSelectServerStage_TCP"
        ],
-       "entry": "0x5ED3F2"
+       "entry": "0x56D2FB"
       }
      ]
     }
@@ -5403,7 +5368,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x43712C"
+       "entry": "0x6666F0"
       }
      ]
     }
@@ -5453,7 +5418,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x43827E"
       }
      ]
     }
@@ -5492,7 +5457,7 @@
        "stages": [
         "CLoginStage_TCP"
        ],
-       "entry": "0x565F02"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -5538,7 +5503,7 @@
         "CStage_TCP",
         "CLoginStage_TCP"
        ],
-       "entry": "0x5F48E0"
+       "entry": "0x5C566E"
       }
      ]
     }
@@ -5662,7 +5627,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x438210"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -5905,7 +5870,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x43712C"
+       "entry": "0x401E6F"
       }
      ]
     }
@@ -6097,25 +6062,15 @@
          "pc": "0x4A5004"
         },
         {
-         "idx": 5,
+         "idx": 6,
          "type": "u8",
          "pc": "0x4A5017"
-        },
-        {
-         "idx": 6,
-         "type": "u32",
-         "pc": "0x4A502A"
-        },
-        {
-         "idx": 7,
-         "type": "u16",
-         "pc": "0x4A503A"
         }
        ],
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x4A4FBD"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -6250,12 +6205,11 @@
      "name": "TCP_C2S_68",
      "desc": "",
      "default_mode": 2,
-     "site_count": 5,
+     "site_count": 4,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x53DEEA",
         "0x53DEEA",
         "0x53DF86",
         "0x54ABB7"
@@ -6373,16 +6327,6 @@
          "idx": 4,
          "type": "u8",
          "pc": "0x4A5004"
-        },
-        {
-         "idx": 5,
-         "type": "u8",
-         "pc": "0x4A5017"
-        },
-        {
-         "idx": 6,
-         "type": "u32",
-         "pc": "0x4A502A"
         }
        ],
        "stages": [
@@ -6408,6 +6352,33 @@
      "default_mode": 2,
      "site_count": 4,
      "variants": [
+      {
+       "modes": [],
+       "sites": [
+        "0x4ABBDE"
+       ],
+       "callers": [
+        "void __thiscall CChatStage::sub_4ABBDE@0x4ABBDE"
+       ],
+       "fields": [
+        {
+         "type": "w_u8",
+         "args": [
+          "0"
+         ],
+         "pc": "0x4ABC05",
+         "conds": []
+        },
+        {
+         "type": "w_str",
+         "args": [
+          "arg1"
+         ],
+         "pc": "0x4ABC0E",
+         "conds": []
+        }
+       ]
+      },
       {
        "modes": [],
        "sites": [
@@ -6485,33 +6456,6 @@
           "&pkt[frame-164]"
          ],
          "pc": "0x4AFCA9",
-         "conds": []
-        }
-       ]
-      },
-      {
-       "modes": [],
-       "sites": [
-        "0x4ABBDE"
-       ],
-       "callers": [
-        "void __thiscall CChatStage::sub_4ABBDE@0x4ABBDE"
-       ],
-       "fields": [
-        {
-         "type": "w_u8",
-         "args": [
-          "0"
-         ],
-         "pc": "0x4ABC05",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "arg1"
-         ],
-         "pc": "0x4ABC0E",
          "conds": []
         }
        ]
@@ -6843,7 +6787,7 @@
          ]
         },
         {
-         "idx": 34,
+         "idx": 37,
          "type": "u32",
          "pc": "0x436AC3",
          "detail": " -> this0x9c",
@@ -6853,7 +6797,7 @@
          ]
         },
         {
-         "idx": 35,
+         "idx": 38,
          "type": "u32",
          "pc": "0x436AD2",
          "detail": " -> this0xa0",
@@ -6863,7 +6807,7 @@
          ]
         },
         {
-         "idx": 36,
+         "idx": 39,
          "type": "str",
          "pc": "0x436AE0",
          "detail": " -> this0x1c4",
@@ -6873,7 +6817,7 @@
          ]
         },
         {
-         "idx": 37,
+         "idx": 40,
          "type": "u16",
          "pc": "0x436AF0",
          "detail": " -> this0x1dc",
@@ -6883,7 +6827,7 @@
          ]
         },
         {
-         "idx": 38,
+         "idx": 41,
          "type": "str",
          "pc": "0x436AFB",
          "detail": " -> this0x2c",
@@ -6893,7 +6837,7 @@
          ]
         },
         {
-         "idx": 39,
+         "idx": 42,
          "type": "str",
          "pc": "0x436B06",
          "detail": " -> this0x5c",
@@ -6903,7 +6847,7 @@
          ]
         },
         {
-         "idx": 40,
+         "idx": 43,
          "type": "str",
          "pc": "0x436B11",
          "detail": " -> this0x74",
@@ -6913,7 +6857,7 @@
          ]
         },
         {
-         "idx": 41,
+         "idx": 44,
          "type": "u32",
          "pc": "0x436B20",
          "detail": " -> this0xac",
@@ -6923,7 +6867,7 @@
          ]
         },
         {
-         "idx": 42,
+         "idx": 86,
          "type": "u32",
          "pc": "0x436B2F",
          "detail": " -> this0xb0",
@@ -6933,7 +6877,7 @@
          ]
         },
         {
-         "idx": 43,
+         "idx": 87,
          "type": "u32",
          "pc": "0x436B3E",
          "detail": " -> this0x14c",
@@ -6943,7 +6887,7 @@
          ]
         },
         {
-         "idx": 44,
+         "idx": 88,
          "type": "u32",
          "pc": "0x436B4D",
          "detail": " -> this0x150",
@@ -6953,7 +6897,7 @@
          ]
         },
         {
-         "idx": 45,
+         "idx": 89,
          "type": "u8",
          "pc": "0x436B5C",
          "detail": " -> this0x154",
@@ -6963,7 +6907,7 @@
          ]
         },
         {
-         "idx": 85,
+         "idx": 90,
          "type": "u32",
          "pc": "0x436B6B",
          "detail": " -> this0x1e0",
@@ -6973,47 +6917,7 @@
          ]
         },
         {
-         "idx": 86,
-         "type": "u32",
-         "pc": "0x436B7F",
-         "detail": " -> this0x1e4",
-         "conds": [
-          "Region(4)=F",
-          "Feat(9)=T"
-         ]
-        },
-        {
-         "idx": 87,
-         "type": "u32",
-         "pc": "0x436B8E",
-         "detail": " -> this0x1e8",
-         "conds": [
-          "Region(4)=F",
-          "Feat(9)=T"
-         ]
-        },
-        {
-         "idx": 88,
-         "type": "u32",
-         "pc": "0x436B9D",
-         "detail": " -> this0x1ec",
-         "conds": [
-          "Region(4)=F",
-          "Feat(9)=T"
-         ]
-        },
-        {
-         "idx": 89,
-         "type": "u32",
-         "pc": "0x436BAC",
-         "detail": " -> this0x1f0",
-         "conds": [
-          "Region(4)=F",
-          "Feat(9)=T"
-         ]
-        },
-        {
-         "idx": 90,
+         "idx": 91,
          "type": "u32",
          "pc": "0x436BB8",
          "detail": " -> this0x28",
@@ -7023,7 +6927,7 @@
          ]
         },
         {
-         "idx": 91,
+         "idx": 92,
          "type": "u32",
          "pc": "0x436BC7",
          "detail": " -> this0x1f4",
@@ -7033,7 +6937,7 @@
          ]
         },
         {
-         "idx": 92,
+         "idx": 93,
          "type": "u8",
          "pc": "0x436BD6",
          "detail": " -> this0x1f8",
@@ -7043,7 +6947,7 @@
          ]
         },
         {
-         "idx": 93,
+         "idx": 94,
          "type": "str",
          "pc": "0x436BE4",
          "detail": " -> this0x1fc",
@@ -7053,7 +6957,7 @@
          ]
         },
         {
-         "idx": 98,
+         "idx": 95,
          "type": "u32",
          "pc": "0x436BF3",
          "detail": " -> this0x214",
@@ -7063,7 +6967,7 @@
          ]
         },
         {
-         "idx": 99,
+         "idx": 96,
          "type": "str",
          "pc": "0x436C01",
          "detail": " -> this0x218",
@@ -7073,7 +6977,7 @@
          ]
         },
         {
-         "idx": 100,
+         "idx": 97,
          "type": "str",
          "pc": "0x436C0F",
          "detail": " -> this0x230",
@@ -7298,14 +7202,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_4879BC)"
-         ],
-         "pc": "0x4BAC57",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4BAC47",
          "conds": []
@@ -7338,14 +7234,6 @@
           "ret(sub_5D949D)"
          ],
          "pc": "0x5472EB",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_4879BC)"
-         ],
-         "pc": "0x547306",
          "conds": []
         },
         {
@@ -7487,14 +7375,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4CAD8A",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4CAD5A",
          "conds": []
@@ -7508,15 +7388,15 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
          ],
          "pc": "0x4CAD9C",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -7551,14 +7431,6 @@
           "ret(sub_5D949D)"
          ],
          "pc": "0x4CADD8",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4CAE13",
          "conds": []
         },
         {
@@ -7621,14 +7493,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4CB6F1",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4CB6BD",
          "conds": []
@@ -7642,15 +7506,15 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u32",
          "args": [
           "ret(sub_4DF1D3)"
          ],
          "pc": "0x4CB72A",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -7696,14 +7560,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4CC372",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4CC33E",
          "conds": []
@@ -7715,6 +7571,9 @@
          ],
          "pc": "0x4CC372",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         },
         {
          "type": "w_u8",
@@ -7731,9 +7590,6 @@
          ],
          "pc": "0x4CC38E",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -7779,14 +7635,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4CD45A",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4CD44F",
          "conds": []
@@ -7798,6 +7646,9 @@
          ],
          "pc": "0x4CD45A",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         },
         {
          "type": "w_u8",
@@ -7814,9 +7665,6 @@
          ],
          "pc": "0x4CD481",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -7860,7 +7708,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x5F48E0"
+       "entry": "0x4411A7"
       }
      ]
     }
@@ -7930,14 +7778,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4C5074",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4C5047",
          "conds": []
@@ -7994,14 +7834,6 @@
           "?"
          ],
          "pc": "0x4C82D4",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4C830F",
          "conds": []
         },
         {
@@ -8119,14 +7951,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4C850C",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4C8501",
          "conds": []
@@ -8140,15 +7964,15 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
          ],
          "pc": "0x4C8520",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -8191,7 +8015,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x4A2501"
+       "entry": "0x4A5B63"
       }
      ]
     }
@@ -8295,7 +8119,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x4020B1"
+       "entry": "0x4017B1"
       }
      ]
     }
@@ -8349,14 +8173,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4C07C4",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4C0794",
          "conds": []
@@ -8368,6 +8184,9 @@
          ],
          "pc": "0x4C07C4",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         },
         {
          "type": "w_u8",
@@ -8384,9 +8203,6 @@
          ],
          "pc": "0x4C0811",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -8528,7 +8344,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x5A77C7"
+       "entry": "0x437FB8"
       }
      ],
      "verified_layout": {
@@ -8615,14 +8431,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "0xC"
-         ],
-         "pc": "0x4CCD65",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4CCD35",
          "conds": []
@@ -8636,15 +8444,15 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u32",
          "args": [
           "ret(sub_4DF1D3)"
          ],
          "pc": "0x4CCD90",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -8674,7 +8482,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x4528BD"
+       "entry": "0x6A0780"
       }
      ]
     }
@@ -8834,6 +8642,11 @@
          "idx": 10,
          "type": "u8",
          "pc": "0x4C1BC8"
+        },
+        {
+         "idx": 11,
+         "type": "u32",
+         "pc": "0x4C1BDB"
         }
        ],
        "stages": [
@@ -8914,7 +8727,7 @@
     {
      "proto": "TCP",
      "name": "Room_DetailInfoResult",
-     "desc": "房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → 8×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32）",
+     "desc": "房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → N×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32，其中 N = sub_59DC63() ? 3 : 8，即頻道模式 44..70 為 3 槽，其餘（如 43/71）為 8 槽）",
      "stages": [
       "CLobbyStage"
      ],
@@ -8937,7 +8750,7 @@
       "func": "0x4C3DEB/0x4CD139",
       "fields": [
        "u8 ok",
-       "if ok==1: 8 * {u8 present, [u8 slot, str nick, u16 level, u8 team, u8 char]}, u32 roomInfo"
+       "if ok==1: N * {u8 present, [if present!=0: u8 slot, str nick, u16 level, u8 team, u8 char]}, u32 roomInfo  (N = 3 if channelMode in 44..70 else 8)"
       ]
      }
     }
@@ -9123,11 +8936,6 @@
          "idx": 8,
          "type": "u8",
          "pc": "0x4C1CA6"
-        },
-        {
-         "idx": 9,
-         "type": "u32",
-         "pc": "0x4C1CB9"
         }
        ],
        "stages": [
@@ -9205,7 +9013,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -9254,8 +9062,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_86",
-     "desc": "",
+     "name": "Room_ReadyOrStartReq",
+     "desc": "非房長在準備室按主按鈕 0xDAC（sub_4DBB9B → sub_4D5B2F：u8 flag, u32 mapGroupCookie；CChattingStage::sub_4B2350 為單 u8 變體）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -9275,14 +9083,6 @@
          ],
          "pc": "0x4B2429",
          "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4B1BB8",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -9326,7 +9126,14 @@
        "key": "InvalidGradeToGame",
        "text": " ?? ??? ?? ??? ??? ? ????. ??? ??? ?? ?? ???? ??? ??? ????.\r\r\n"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D5B2F",
+      "fields": [
+       "u8 flag",
+       "u32 mapGroupCookie ([*dword_96EB20 + 136])"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -9425,14 +9232,6 @@
          ],
          "pc": "0x4B24B7",
          "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4B1BB8",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -9463,7 +9262,14 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4DC78C",
+      "fields": [
+       "u16 mapId",
+       "u32 mapGroup"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -9487,6 +9293,16 @@
          "idx": 2,
          "type": "u32",
          "pc": "0x4CFA0C"
+        },
+        {
+         "idx": 3,
+         "type": "u32",
+         "pc": "0x4CFA1C"
+        },
+        {
+         "idx": 4,
+         "type": "u32",
+         "pc": "0x4CFA2B"
         }
        ],
        "stages": [
@@ -9568,7 +9384,13 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D2A67",
+      "fields": [
+       "u8 (slot<<4)|(color&0xF)"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -9591,7 +9413,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x5A77C7"
+       "entry": "0x6A0780"
       }
      ]
     }
@@ -9715,7 +9537,14 @@
       "CChattingStage",
       "CPrepareStageGuild",
       "CPrepareStagePractice"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D2AFD",
+      "fields": [
+       "u8 slot",
+       "u8 charOrValue"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -9743,7 +9572,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x444B7A"
       }
      ]
     }
@@ -9787,7 +9616,13 @@
      ],
      "owner_classes": [
       "CChattingStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D2BB8",
+      "fields": [
+       "u8 (slot<<4)|(ready&1)"
+      ]
+     }
     }
    ],
    "s2c": []
@@ -9917,7 +9752,79 @@
   "93": {
    "opcode": 93,
    "hex": "0x5D",
-   "c2s": [],
+   "c2s": [
+    {
+     "proto": "TCP",
+     "name": "Room_GameStart",
+     "desc": "房長按「遊戲開始」按鈕 0xDAC（sub_4DBB9B → sub_4D5DB1 → sub_4DF2EC + u32 mapGroupCookie；經 sub_5D8174 節流發送，客戶端進入等待態 3 並停用按鈕；失敗回 S→C 112(code!=0)，成功回 S→C 109 + 113 載圖）",
+     "default_mode": 2,
+     "site_count": 1,
+     "variants": [
+      {
+       "modes": [],
+       "sites": [
+        "0x4D5DB1"
+       ],
+       "callers": [
+        "void __thiscall sub_4D5DB1@0x4D5DB1"
+       ],
+       "fields": [
+        {
+         "type": "w_u32",
+         "args": [
+          "[*u32(dword_96EB20)+136]"
+         ],
+         "pc": "0x4D5ED3",
+         "conds": []
+        }
+       ]
+      }
+     ],
+     "csys_hints": [
+      {
+       "key": "InvalidGradeToStart",
+       "text": "由於您段位已超過3段，故無法開啟地圖，請返回段位頻道選擇適合您的頻道唷~"
+      },
+      {
+       "key": "CantDecideMap",
+       "text": "無法開啟此地圖，請選擇其他地圖"
+      },
+      {
+       "key": "AllMustReady",
+       "text": "請等候所有玩家準備完成"
+      },
+      {
+       "key": "SmallPlayerNo",
+       "text": "玩家人數不足無法開始遊戲"
+      },
+      {
+       "key": "SmallMapPlayer",
+       "text": "玩家人數已超過地圖限制，所以無法開始遊戲"
+      },
+      {
+       "key": "SmallTeamNo",
+       "text": "隊伍數量過少無法開始遊戲"
+      },
+      {
+       "key": "TeamDoesntMatch",
+       "text": "隊伍不合規定無法開始，所有隊伍人數必須相同"
+      },
+      {
+       "key": "PremiumOnly",
+       "text": "僅限通行証頻道可以使用的地圖，請選擇其他地圖"
+      }
+     ],
+     "verified_layout": {
+      "func": "0x4D5DB1/0x4DF2EC",
+      "fields": [
+       "if mapGroupIdx(n8) != -1: {u32 mapGroupIdx, u32 mapSubIdx(sub_4DDB1E), u8 zero, u32 curMapGroup(this+15), u8 teamFlag(!sub_4DEAF7)",
+       "  [if j[1959]!=0: u8 mapCrcKind (1=none/event; 0=custom map) + if mapCrcKind==0: u32 mapAdler32(sub_668E80)]}",
+       "u32 mapGroupCookie ([*dword_96EB20 + 136])"
+      ],
+      "note": "Sent via sub_5D8174 (200ms throttle) when chief clicks button 0xDAC; client enters wait-state 3."
+     }
+    }
+   ],
    "s2c": [
     {
      "proto": "TCP",
@@ -10275,8 +10182,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_96",
-     "desc": "",
+     "name": "Practice_StartOrSlotCfg",
+     "desc": "練習模式準備室設定/開始（CPrepareStagePractice::sub_4D0627：u8 idx(按鈕 3600/3700 系列), u8 isRandom；僅在場 ≤2 人時發送）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -10310,7 +10217,14 @@
      ],
      "owner_classes": [
       "CPrepareStagePractice"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D0627",
+      "fields": [
+       "u8 idx (btn 3700+i → i,0 or 3600+i → i,1)",
+       "u8 isRandomOrPractice"
+      ]
+     }
     }
    ],
    "s2c": []
@@ -10342,14 +10256,6 @@
          ],
          "pc": "0x4ADB9A",
          "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4ADB04",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -10455,11 +10361,6 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "4B25FF",
-         "conds": []
-        },
-        {
          "type": "w_u32",
          "args": [
           "[var(frame-36)]"
@@ -10484,7 +10385,28 @@
          "conds": []
         },
         {
-         "type": "loop_end"
+         "type": "w_u32",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4B2601",
+         "conds": []
+        },
+        {
+         "type": "w_u32",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4B260C",
+         "conds": []
+        },
+        {
+         "type": "w_u32",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4B2617",
+         "conds": []
         }
        ]
       }
@@ -10558,11 +10480,6 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "4382A8",
-         "conds": []
-        },
-        {
          "type": "w_u32",
          "args": [
           "[this_arg+20]"
@@ -10577,48 +10494,6 @@
          ],
          "pc": "0x55CF91",
          "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "[this_arg+8]"
-         ],
-         "pc": "0x5C7EC2",
-         "conds": []
-        },
-        {
-         "type": "w_raw",
-         "args": [
-          "&pkt[frame-16]",
-          "0x10"
-         ],
-         "pc": "0x5C7EDB",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "55CF9B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "[this_arg+8]"
-         ],
-         "pc": "0x5C7EC2",
-         "conds": []
-        },
-        {
-         "type": "w_raw",
-         "args": [
-          "&pkt[frame-16]",
-          "0x10"
-         ],
-         "pc": "0x5C7EDB",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -10904,46 +10779,11 @@
          ]
         },
         {
-         "idx": 46,
+         "idx": 48,
          "type": "u8",
          "pc": "0x43759E",
          "conds": [
           "(f#40(u8)<=0"
-         ]
-        },
-        {
-         "idx": 47,
-         "type": "u8",
-         "pc": "0x4375AF",
-         "conds": [
-          "(f#40(u8)<=0"
-         ]
-        },
-        {
-         "idx": 48,
-         "type": "u32",
-         "pc": "0x4375BD",
-         "conds": [
-          "(f#40(u8)<=0",
-          "(f#46(u8)<=0"
-         ]
-        },
-        {
-         "idx": 49,
-         "type": "u32",
-         "pc": "0x4375C7",
-         "conds": [
-          "(f#40(u8)<=0",
-          "(f#46(u8)<=0"
-         ]
-        },
-        {
-         "idx": 50,
-         "type": "u32",
-         "pc": "0x4375D1",
-         "conds": [
-          "(f#40(u8)<=0",
-          "(f#46(u8)<=0"
          ]
         }
        ],
@@ -10952,7 +10792,7 @@
         "CExchangeStage_TCP",
         "CSlotStage_TCP"
        ],
-       "entry": "0x4372FB"
+       "entry": "0x437484"
       },
       {
        "fields": [
@@ -11196,11 +11036,9 @@
        ],
        "stages": [
         "CSessionStage_TCP",
-        "CChattingStage_TCP",
-        "CExchangeStage_TCP",
         "CSlotStage_TCP"
        ],
-       "entry": "0x45B2D6"
+       "entry": "0x40277A"
       },
       {
        "fields": [
@@ -11218,7 +11056,7 @@
        "stages": [
         "CShopStageNew_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x43827E"
       }
      ],
      "verified_layout": {
@@ -11420,7 +11258,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x4B1398"
+       "entry": "0x4F672F"
       }
      ],
      "verified_layout": {
@@ -11581,7 +11419,7 @@
         "CPrepareStage_TCP",
         "CPrepareStagePractice_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x598E21"
       },
       {
        "fields": [
@@ -11595,7 +11433,7 @@
         "CChattingStage_TCP",
         "CExchangeStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x598D7D"
       }
      ],
      "verified_layout": {
@@ -11735,7 +11573,7 @@
         "CChattingStage_TCP",
         "CExchangeStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x598E21"
       }
      ],
      "verified_layout": {
@@ -11796,17 +11634,30 @@
      "name": "TCP_C2S_107",
      "desc": "",
      "default_mode": 2,
-     "site_count": 2,
+     "site_count": 11,
      "variants": [
       {
        "modes": [],
        "sites": [
+        "0x4E8AEF",
+        "0x4E8AEF",
+        "0x4E8AEF",
+        "0x4E8AEF",
+        "0x4E8AEF",
+        "0x4E8AEF",
+        "0x4E8AEF",
+        "0x4E8AEF",
         "0x4E8AEF"
        ],
        "callers": [
         "int __userpurge sub_4E8AEF@<eax>@0x4E8AEF"
        ],
        "fields": [
+        {
+         "type": "loop_begin",
+         "target": "4E8B21",
+         "conds": []
+        },
         {
          "type": "w_u8",
          "args": [
@@ -11888,6 +11739,28 @@
          "conds": []
         },
         {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4E8BC5",
+         "conds": []
+        },
+        {
+         "type": "loop_end"
+        }
+       ]
+      },
+      {
+       "modes": [],
+       "sites": [
+        "0x4E8AEF"
+       ],
+       "callers": [
+        "int __userpurge sub_4E8AEF@<eax>@0x4E8AEF"
+       ],
+       "fields": [
+        {
          "type": "loop_begin",
          "target": "4E8B21",
          "conds": []
@@ -11895,9 +11768,41 @@
         {
          "type": "w_u8",
          "args": [
+          "arg1"
+         ],
+         "pc": "0x4E8B31",
+         "conds": []
+        },
+        {
+         "type": "w_u32",
+         "args": [
           "?"
          ],
-         "pc": "0x4E8BC5",
+         "pc": "0x4E8B3B",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4E8B46",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4E8B52",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4E8B5E",
          "conds": []
         },
         {
@@ -11922,6 +11827,14 @@
           "?"
          ],
          "pc": "0x4E8BA3",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4E8BC5",
          "conds": []
         },
         {
@@ -11955,6 +11868,11 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "4E8B21",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "arg1"
@@ -12003,92 +11921,7 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8B97",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BA3",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BAF",
-         "conds": []
-        },
-        {
-         "type": "w_u16",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BBB",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BC5",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8B8B",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8B97",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BA3",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BAF",
-         "conds": []
-        },
-        {
-         "type": "w_u16",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BBB",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E8BC5",
-         "conds": []
+         "type": "loop_end"
         }
        ]
       }
@@ -12122,7 +11955,7 @@
        "stages": [
         "CPrepareStagePractice_TCP"
        ],
-       "entry": "0x6B22A0"
+       "entry": "0x4B18B5"
       },
       {
        "fields": [
@@ -12136,7 +11969,7 @@
         "CChattingStage_TCP",
         "CPrepareStage_TCP"
        ],
-       "entry": "0x66A4D0"
+       "entry": "0x4B1B8B"
       }
      ],
      "verified_layout": {
@@ -12354,13 +12187,63 @@
       {
        "modes": [],
        "sites": [
-        "0x443339",
+        "0x44846F",
         "0x44846F",
         "0x44846F"
        ],
        "callers": [
-        "int __thiscall CGOBomb::sub_443339@0x443339",
         "CGOBomber::int __thiscall sub_44846F@0x44846F"
+       ],
+       "fields": [
+        {
+         "type": "loop_begin",
+         "target": "448485",
+         "conds": []
+        },
+        {
+         "type": "w_u16",
+         "args": [
+          "ret(sub_438168)"
+         ],
+         "pc": "0x448508",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "ret(sub_43827E)"
+         ],
+         "pc": "0x448521",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "ret(sub_43827E)"
+         ],
+         "pc": "0x44853D",
+         "conds": []
+        },
+        {
+         "type": "w_u16",
+         "args": [
+          "0"
+         ],
+         "pc": "0x448546",
+         "conds": []
+        },
+        {
+         "type": "loop_end"
+        }
+       ]
+      },
+      {
+       "modes": [],
+       "sites": [
+        "0x443339"
+       ],
+       "callers": [
+        "int __thiscall CGOBomb::sub_443339@0x443339"
        ],
        "fields": [
         {
@@ -12393,51 +12276,6 @@
           "0"
          ],
          "pc": "0x44355A",
-         "conds": []
-        }
-       ]
-      },
-      {
-       "modes": [],
-       "sites": [
-        "0x44846F",
-        "0x4F0C84"
-       ],
-       "callers": [
-        "CGOBomber::int __thiscall sub_44846F@0x44846F",
-        "CMapActionBomberBomb::int *__thiscall sub_4F0C84@0x4F0C84"
-       ],
-       "fields": [
-        {
-         "type": "w_u16",
-         "args": [
-          "ret(sub_438168)"
-         ],
-         "pc": "0x448508",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x448521",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x44853D",
-         "conds": []
-        },
-        {
-         "type": "w_u16",
-         "args": [
-          "?"
-         ],
-         "pc": "0x448546",
          "conds": []
         }
        ]
@@ -12527,6 +12365,49 @@
          "conds": []
         }
        ]
+      },
+      {
+       "modes": [],
+       "sites": [
+        "0x4F0C84"
+       ],
+       "callers": [
+        "CMapActionBomberBomb::int *__thiscall sub_4F0C84@0x4F0C84"
+       ],
+       "fields": [
+        {
+         "type": "w_u16",
+         "args": [
+          "ret(sub_438168)"
+         ],
+         "pc": "0x4F0F30",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "ret(sub_43827E)"
+         ],
+         "pc": "0x4F0F43",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "ret(sub_43827E)"
+         ],
+         "pc": "0x4F0F57",
+         "conds": []
+        },
+        {
+         "type": "w_u16",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4F0F60",
+         "conds": []
+        }
+       ]
       }
      ],
      "owner_classes": [
@@ -12545,8 +12426,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_109",
-     "desc": "",
+     "name": "Room_MapInfo",
+     "desc": "準備室目前地圖/地圖群組（CPrepareStage::sub_4D27E4：u16 mapId, u32 mapGroup；更新 j+96 / i_4 並依等待態恢復房長按鈕）",
      "stages": [
       "CChattingStage",
       "CPrepareStage"
@@ -12564,9 +12445,16 @@
         "CChattingStage_TCP",
         "CPrepareStage_TCP"
        ],
-       "entry": "0x6B22A0"
+       "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D27E4",
+      "fields": [
+       "u16 mapId",
+       "u32 mapGroup"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -12711,7 +12599,7 @@
         "CChattingStage_TCP",
         "CPrepareStage_TCP"
        ],
-       "entry": "0x6A16C0"
+       "entry": "0x4B3310"
       }
      ]
     }
@@ -12787,7 +12675,7 @@
         "CChattingStage_TCP",
         "CPrepareStage_TCP"
        ],
-       "entry": "0x4AB796"
+       "entry": "0x4A9B50"
       }
      ]
     }
@@ -12848,8 +12736,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_112",
-     "desc": "",
+     "name": "Room_GameStartFail",
+     "desc": "房長開局請求(C→S 93)結果（CPrepareStage::sub_4D9F26：若等待態==3 先清為 0；u8 code：0=通過並保持按鈕停用；1..7,9,13..15,18=失敗→sub_4D47D5 彈出對應原因並重新啟用按鈕）",
      "stages": [
       "CPrepareStage"
      ],
@@ -12867,7 +12755,13 @@
        ],
        "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D9F26",
+      "fields": [
+       "u8 code (0=accept/disable start btn; 1..7,9,13..15,18=fail dialog sub_4D47D5)"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -12909,6 +12803,11 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "44E8F8",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
@@ -12947,6 +12846,9 @@
          ],
          "pc": "0x44EA65",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -13349,6 +13251,11 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "44E8F8",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
@@ -13387,6 +13294,9 @@
          ],
          "pc": "0x44EA65",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -13515,45 +13425,11 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "4E1497",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4E1483",
-         "conds": []
-        },
-        {
          "type": "w_u8",
          "args": [
           "ret(sub_586BC9)"
          ],
          "pc": "0x4E150A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E1520",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E1530",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E153F",
          "conds": []
         },
         {
@@ -13683,45 +13559,11 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "4E1497",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4E1483",
-         "conds": []
-        },
-        {
          "type": "w_u8",
          "args": [
           "ret(sub_586BC9)"
          ],
          "pc": "0x4E150A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E1520",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E1530",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E153F",
          "conds": []
         },
         {
@@ -13800,45 +13642,11 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "4E1497",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4E1483",
-         "conds": []
-        },
-        {
          "type": "w_u8",
          "args": [
           "?"
          ],
          "pc": "0x4E150A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E1520",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E1530",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E153F",
          "conds": []
         },
         {
@@ -13945,19 +13753,55 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Room_GameStartFail",
-     "desc": "開局失敗/地圖無效返回大廳（無負載，sub_4D9F8A；InvalidMapReturnToLobby）",
+     "name": "Game_LoadMap",
+     "desc": "準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 f1746, u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 \"Map/\"，如 mapId=298 → \"Village00\"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002, u8 f2041, u8 n, n×{u8 slot, u8 f561(sub_4D1F8F), u8 f489(sub_4D1F55), u8 f525(sub_4D1F72), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 f489!=-1、空槽 f489==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage）",
      "stages": [
       "CPrepareStage"
      ],
      "variants": [
       {
-       "fields": [],
+       "fields": [
+        {
+         "idx": 1,
+         "type": "u32",
+         "pc": "0x4DA12C"
+        },
+        {
+         "idx": 2,
+         "type": "u16",
+         "pc": "0x4DA139"
+        },
+        {
+         "idx": 3,
+         "type": "str",
+         "pc": "0x4DA156",
+         "detail": " args=['&pkt[frame-40]']"
+        }
+       ],
        "stages": [
-        "CPrepareStage"
-       ]
+        "CPrepareStage_TCP"
+       ],
+       "entry": "0x5AA580"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D9F8A",
+      "fields": [
+       "if sub_59DC29() [channelMode 43..71]: 8 * {u8 empty; if empty!=0: raw[3] slotBits; else: u32 uid, CUser(sub_4A42E8: str nick,u8,u8,u32,u16,u32,u32,u32,u32,u8,u16,u16,u16,u16), raw[3] slotBits, u8 f40, [Feat15=T: str,u32], CSlotAccessoryPacket(0x437484)}",
+       "u32 f1746",
+       "u16 mapId",
+       "str mapName (prefix of Fx.idx Map/<name> without \"Map/\", e.g. mapId=298 -> \"Village00\")",
+       "u32 mapGroup (sub_4DD5CF()==1 -> j[2040])",
+       "u8 f2002",
+       "u8 f2041",
+       "u8 spawnCount",
+       "spawnCount * {u8 slot, u8 f561, u8 f489 (!=-1 iff occupied), u8 f525, u8 discarded, u32 val (use -1 on empty slots to skip sub_4A43EF)}",
+       "[gate: sub_4D2A35(k)==1 for all k=0..7]",
+       "u8 hasEsfn",
+       "if hasEsfn!=0: smartstream(esfn.ssd)"
+      ],
+      "note": "Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8 (occupied: f561=f489=f525=slot, val=0; empty: all -1, val=-1) to satisfy sub_4D2A35 unconditionally."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -14024,6 +13868,11 @@
          "conds": []
         },
         {
+         "type": "loop_begin",
+         "target": "50EAC6",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "[var(frame-28)]"
@@ -14035,27 +13884,6 @@
          "type": "w_u8",
          "args": [
           "[var(frame-28)+4]"
-         ],
-         "pc": "0x50EAD8",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "50EAC6",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x50EACF",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
          ],
          "pc": "0x50EAD8",
          "conds": []
@@ -14074,8 +13902,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_114",
-     "desc": "",
+     "name": "Room_NoticeString",
+     "desc": "準備室提示字串（sub_4D56AA：str，超過 22 bytes 截斷至 21，寫入 j+99）",
      "stages": [
       "CChattingStage",
       "CExchangeStage",
@@ -14096,9 +13924,15 @@
         "CPrepareStage_TCP",
         "CExchangeStage_TCP"
        ],
-       "entry": "0x5F33C0"
+       "entry": "0x43712C"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D56AA",
+      "fields": [
+       "str notice (truncated to 21 bytes if >22)"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -14224,8 +14058,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_115",
-     "desc": "",
+     "name": "Room_SlotExtraState",
+     "desc": "準備室槽位額外狀態（sub_4D2190：u8 slot, u8, u8, u8, u16, u8）",
      "stages": [
       "CChattingStage",
       "CExchangeStage",
@@ -14287,7 +14121,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x4630A8"
+       "entry": "0x5F4A90"
       },
       {
        "fields": [
@@ -14325,7 +14159,7 @@
        "stages": [
         "CPrepareStage_TCP"
        ],
-       "entry": "0x45366B"
+       "entry": "0x6666F0"
       },
       {
        "fields": [
@@ -14359,9 +14193,20 @@
         "CChattingStage_TCP",
         "CExchangeStage_TCP"
        ],
-       "entry": "0x453481"
+       "entry": "0x40277A"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4D2190",
+      "fields": [
+       "u8 slot",
+       "u8 f1",
+       "u8 f2",
+       "u8 f3",
+       "u16 f4",
+       "u8 f5"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -14469,32 +14314,15 @@
          "idx": 1,
          "type": "u8",
          "pc": "0x4B35C7"
-        },
-        {
-         "idx": 2,
-         "type": "u16",
-         "pc": "0x4B3843"
         }
        ],
        "stages": [
         "CChattingStage_TCP",
         "CPrepareStage_TCP",
+        "CShopStageNew_TCP",
         "CExchangeStage_TCP"
        ],
-       "entry": "0x6666F0"
-      },
-      {
-       "fields": [
-        {
-         "idx": 1,
-         "type": "u8",
-         "pc": "0x538960"
-        }
-       ],
-       "stages": [
-        "CShopStageNew_TCP"
-       ],
-       "entry": "0x40237F"
+       "entry": "0x4B359C"
       }
      ]
     }
@@ -15742,7 +15570,7 @@
        "stages": [
         "CChattingStage_TCP"
        ],
-       "entry": "0x4B4780"
+       "entry": "0x597B2B"
       }
      ]
     }
@@ -15858,7 +15686,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x536B57"
+       "entry": "0x4BDBF5"
       }
      ]
     }
@@ -16157,7 +15985,7 @@
        "stages": [
         "CExchangeStage_TCP"
        ],
-       "entry": "0x6B22A0"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -16510,7 +16338,7 @@
          ]
         },
         {
-         "idx": 7,
+         "idx": 9,
          "type": "u8",
          "pc": "0x43759E",
          "conds": [
@@ -16518,7 +16346,7 @@
          ]
         },
         {
-         "idx": 8,
+         "idx": 10,
          "type": "u8",
          "pc": "0x4375AF",
          "conds": [
@@ -16526,109 +16354,37 @@
          ]
         },
         {
-         "idx": 9,
+         "idx": 11,
          "type": "u32",
          "pc": "0x4375BD",
          "conds": [
           "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
+          "(f#9(u8)<=0"
          ]
         },
         {
-         "idx": 10,
+         "idx": 12,
          "type": "u32",
          "pc": "0x4375C7",
          "conds": [
           "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
+          "(f#9(u8)<=0"
          ]
         },
         {
-         "idx": 11,
+         "idx": 13,
          "type": "u32",
          "pc": "0x4375D1",
          "conds": [
           "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 15,
-         "type": "u8",
-         "pc": "0x437617",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 16,
-         "type": "u8",
-         "pc": "0x437624",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 17,
-         "type": "u8",
-         "pc": "0x437631",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 18,
-         "type": "u32",
-         "pc": "0x43763E",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 19,
-         "type": "u8",
-         "pc": "0x43764B",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 20,
-         "type": "u32",
-         "pc": "0x437662",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 21,
-         "type": "u32",
-         "pc": "0x43766C",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
-         ]
-        },
-        {
-         "idx": 22,
-         "type": "u32",
-         "pc": "0x437676",
-         "conds": [
-          "(f#1(u8)<=0",
-          "(f#7(u8)<=0"
+          "(f#9(u8)<=0"
          ]
         }
        ],
        "stages": [
         "CExchangeStage_TCP"
        ],
-       "entry": "0x437484"
+       "entry": "0x4372FB"
       }
      ]
     }
@@ -16704,7 +16460,7 @@
        "stages": [
         "CExchangeStage_TCP"
        ],
-       "entry": "0x6A02F0"
+       "entry": "0x4411A7"
       }
      ]
     }
@@ -16747,30 +16503,6 @@
           "?"
          ],
          "pc": "0x4F15EA",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4F1600",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4F1611",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4F1621",
          "conds": []
         },
         {
@@ -16877,22 +16609,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4F1760",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4F1770",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4F1754",
          "conds": []
@@ -16968,22 +16684,6 @@
           "?"
          ],
          "pc": "0x50CD34",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x50CD4B",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x50CD5B",
          "conds": []
         },
         {
@@ -17229,8 +16929,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_135",
-     "desc": "",
+     "name": "Game_RoundStart",
+     "desc": "回合開始與 UDP 中繼/Peer 表（CGameStage::sub_4F2065：u32 mapSeed, u32 localSlot, u32 timer1Sec, u32 timer2Sec, u32 f16188, u8 flag, u32 relayIpLE(經 htonl 後為 in_addr，同 S→C 7 位元組序), u16 relayPort, u8 udpMode, 固定 10×{u8 present [+ 3×{u32 ipNet(直接傳 sub_693B50，不再 htonl，即網路位元組序 u32), u16 port}]}；生成 CGOStartGlyph START 動畫、重設 UDP 序號表為 255）",
      "stages": [
       "CGameStage"
      ],
@@ -17266,58 +16966,30 @@
          "idx": 6,
          "type": "u8",
          "pc": "0x4F20B5"
-        },
-        {
-         "idx": 7,
-         "type": "u32",
-         "pc": "0x4F2297"
-        },
-        {
-         "idx": 8,
-         "type": "u16",
-         "pc": "0x4F22A2"
-        },
-        {
-         "idx": 9,
-         "type": "u8",
-         "pc": "0x4F22CE",
-         "conds": [
-          "(f#7(u32)==0"
-         ]
-        },
-        {
-         "idx": 10,
-         "type": "u8",
-         "pc": "0x4F2302",
-         "conds": [
-          "(f#7(u32)==0"
-         ]
-        },
-        {
-         "idx": 11,
-         "type": "u32",
-         "pc": "0x4F2354",
-         "conds": [
-          "(f#7(u32)==0",
-          "(f#10(u8)==0"
-         ]
-        },
-        {
-         "idx": 12,
-         "type": "u16",
-         "pc": "0x4F2362",
-         "conds": [
-          "(f#7(u32)==0",
-          "(f#10(u8)==0"
-         ]
         }
        ],
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x4F2065"
+       "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F2065",
+      "fields": [
+       "u32 mapSeed",
+       "u32 localSlot",
+       "u32 timer1Sec (*1000)",
+       "u32 timer2Sec (*1000)",
+       "u32 f16188",
+       "u8 flag (!=0 -> 30 ticks)",
+       "u32 relayIpLE (htonl before sub_693B50, same byte order as S2C 7)",
+       "u16 relayPort",
+       "u8 udpMode",
+       "10 * {u8 present, [if present!=0: 3 * {u32 ipNet (network-order u32, NO htonl), u16 port}]}"
+      ],
+      "note": "Spawns CGOStartGlyph, sets localSlot (this+64032), resets per-slot UDP seq to 255. Include server ip:udpPort in candidate addrs so sub_5EC595 accepts relayed datagrams."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17369,8 +17041,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_136",
-     "desc": "",
+     "name": "Game_PlayerLoadDone",
+     "desc": "標記槽位完成載入（sub_4EA206：u8 slot → this[16024+slot]=1）",
      "stages": [
       "CGameStage"
      ],
@@ -17388,7 +17060,13 @@
        ],
        "entry": "0x4F672F"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EA206",
+      "fields": [
+       "u8 slot"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17471,7 +17149,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x437EA7"
       }
      ]
     }
@@ -17514,22 +17192,6 @@
           "?"
          ],
          "pc": "0x4E9CE0",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E9CF4",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4E9D04",
          "conds": []
         },
         {
@@ -17697,22 +17359,6 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4FB16B",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
-         ],
-         "pc": "0x4FB17B",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "4FB15F",
          "conds": []
@@ -17734,16 +17380,14 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
          ],
          "pc": "0x4FB1B1",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4FB1BB",
          "conds": []
         },
         {
@@ -17771,7 +17415,28 @@
          "conds": []
         },
         {
-         "type": "loop_end"
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4FB1C0",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4FB1CC",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x4FB1D9",
+         "conds": []
         }
        ]
       }
@@ -17816,7 +17481,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x437EA7"
       }
      ]
     }
@@ -17906,7 +17571,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x69EA90"
+       "entry": "0x69E900"
       }
      ]
     }
@@ -18309,7 +17974,13 @@
      ],
      "owner_classes": [
       "CGameStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EA141",
+      "fields": [
+       "u8 ack (==1, reply to S2C 182)"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -18551,7 +18222,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x4EEB75"
       }
      ]
     }
@@ -18762,18 +18433,15 @@
          ]
         },
         {
-         "idx": 8,
+         "idx": 9,
          "type": "u8",
-         "pc": "0x4F35A5",
-         "conds": [
-          "(f#3(u8)!=1"
-         ]
+         "pc": "0x4F35A5"
         }
        ],
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x517AA4"
+       "entry": "0x4F2F8B"
       }
      ]
     }
@@ -18960,6 +18628,33 @@
          "idx": 5,
          "type": "u16",
          "pc": "0x4F2537"
+        },
+        {
+         "idx": 8,
+         "type": "u8",
+         "pc": "0x4F25B4",
+         "conds": [
+          "(f#7(u16)==?",
+          "(f#6(u8)<=0"
+         ]
+        },
+        {
+         "idx": 9,
+         "type": "u8",
+         "pc": "0x4F25C1",
+         "conds": [
+          "(f#7(u16)==?",
+          "(f#6(u8)<=0"
+         ]
+        },
+        {
+         "idx": 10,
+         "type": "u8",
+         "pc": "0x4F25CB",
+         "conds": [
+          "(f#7(u16)==?",
+          "(f#6(u8)<=0"
+         ]
         }
        ],
        "stages": [
@@ -19148,7 +18843,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x446258"
+       "entry": "0x4ECD11"
       }
      ]
     }
@@ -19256,8 +18951,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_157",
-     "desc": "",
+     "name": "Game_PlayerDisconnect",
+     "desc": "遊戲中玩家斷線（CGameStage::sub_4ECEF0：u8 slot → vtbl+88(state 17)，音效事件 35，清除 UDP peer 映射 this+3*v7+16058=-1）",
      "stages": [
       "CGameStage"
      ],
@@ -19273,9 +18968,15 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4ECEF0",
+      "fields": [
+       "u8 slot"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19289,8 +18990,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_158",
-     "desc": "",
+     "name": "Game_RebirthToGhost",
+     "desc": "角色變幽靈復活（CGameStage::sub_4F13F5：u8 slot，觸發 RebirthToGhost UI 事件）",
      "stages": [
       "CGameStage"
      ],
@@ -19306,9 +19007,15 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x6682F0"
+       "entry": "0x6002A0"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F13F5",
+      "fields": [
+       "u8 slot"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19355,7 +19062,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x446354"
+       "entry": "0x4EE5E6"
       }
      ]
     }
@@ -19428,29 +19135,17 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_166",
-     "desc": "",
+     "name": "TCP_S2C_166_NoPayload",
+     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
      "stages": [
       "CGameStage"
      ],
      "variants": [
       {
-       "fields": [
-        {
-         "idx": 1,
-         "type": "u8",
-         "pc": "0x4F5A01"
-        },
-        {
-         "idx": 2,
-         "type": "u32",
-         "pc": "0x4F5A0B"
-        }
-       ],
+       "fields": [],
        "stages": [
-        "CGameStage_TCP"
-       ],
-       "entry": "0x66AB70"
+        "CGameStage"
+       ]
       }
      ]
     }
@@ -19526,7 +19221,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x453481"
       }
      ]
     }
@@ -19609,7 +19304,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x4E2411"
+       "entry": "0x449B8E"
       }
      ]
     }
@@ -19667,7 +19362,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x585655"
       }
      ]
     }
@@ -19725,7 +19420,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x43827E"
       }
      ]
     }
@@ -19837,7 +19532,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x444C00"
+       "entry": "0x4EE764"
       }
      ]
     }
@@ -19918,7 +19613,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x4E2338"
+       "entry": "0x462D8A"
       }
      ]
     }
@@ -19966,7 +19661,7 @@
        "stages": [
         "CGameStage_TCP"
        ],
-       "entry": "0x66AF20"
+       "entry": "0x458500"
       }
      ]
     }
@@ -19994,7 +19689,12 @@
         "CGameStage"
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F672F",
+      "fields": [],
+      "note": "Empty payload; client switches to stage 13 (CGameStage), loads map, then auto-replies C2S 145(u8=1)."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -20103,7 +19803,7 @@
         "CPrepareStage_TCP",
         "CGameStage_TCP"
        ],
-       "entry": "0x45B2D6"
+       "entry": "0x6666F0"
       }
      ]
     }
@@ -20145,7 +19845,7 @@
         "CStage_TCP",
         "CChattingStage_TCP"
        ],
-       "entry": "0x45B2D6"
+       "entry": "0x6666F0"
       }
      ]
     }
@@ -20180,7 +19880,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x444C00"
+       "entry": "0x4BDBF5"
       }
      ]
     }
@@ -20215,7 +19915,7 @@
         "CSessionStage_TCP",
         "CSlotStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x4B7DF2"
       }
      ]
     }
@@ -20290,15 +19990,37 @@
          "pc": "0x594EDD"
         },
         {
-         "idx": 4,
+         "idx": 6,
          "type": "u8",
          "pc": "0x594EEF"
+        },
+        {
+         "idx": 7,
+         "type": "u32",
+         "pc": "0x594F04"
+        },
+        {
+         "idx": 8,
+         "type": "str",
+         "pc": "0x594F1F",
+         "detail": " args=['&pkt[frame+108]']"
+        },
+        {
+         "idx": 9,
+         "type": "raw",
+         "pc": "0x594F2C",
+         "detail": " args=['&pkt[frame-8]', '8']"
+        },
+        {
+         "idx": 10,
+         "type": "u32",
+         "pc": "0x594F54"
         }
        ],
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x444B7A"
+       "entry": "0x594ECF"
       }
      ]
     }
@@ -20337,7 +20059,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x6568C0"
+       "entry": "0x656630"
       }
      ]
     }
@@ -20353,8 +20075,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_190_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Game_BadNetworkDialog",
+     "desc": "對局網路異常提示並離開（CGameStage::sub_4F054D：無負載，彈 BadNetwork → sub_4EAFC2）",
      "stages": [
       "CGameStage"
      ],
@@ -20365,7 +20087,11 @@
         "CGameStage"
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F054D",
+      "fields": []
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -20404,7 +20130,7 @@
         "CChatStage_TCP",
         "CGameStage_TCP"
        ],
-       "entry": "0x43712C"
+       "entry": "0x6666F0"
       }
      ]
     }
@@ -20449,7 +20175,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x59262D"
+       "entry": "0x59393E"
       }
      ],
      "verified_layout": {
@@ -20495,26 +20221,32 @@
          "pc": "0x594EDD"
         },
         {
-         "idx": 4,
+         "idx": 6,
          "type": "u8",
          "pc": "0x594EEF"
         },
         {
-         "idx": 5,
+         "idx": 7,
          "type": "u32",
          "pc": "0x594F04"
         },
         {
-         "idx": 6,
+         "idx": 8,
          "type": "str",
          "pc": "0x594F1F",
          "detail": " args=['&pkt[frame+108]']"
+        },
+        {
+         "idx": 9,
+         "type": "raw",
+         "pc": "0x594F2C",
+         "detail": " args=['&pkt[frame-8]', '8']"
         }
        ],
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x597E6F"
+       "entry": "0x594ECF"
       }
      ]
     }
@@ -20602,12 +20334,29 @@
          "idx": 1,
          "type": "u8",
          "pc": "0x597054"
+        },
+        {
+         "idx": 2,
+         "type": "u32",
+         "pc": "0x5970B8",
+         "conds": [
+          "(f#1(u8)<=0"
+         ]
+        },
+        {
+         "idx": 3,
+         "type": "str",
+         "pc": "0x5970C7",
+         "detail": " args=['&pkt[frame-40]']",
+         "conds": [
+          "(f#1(u8)<=0"
+         ]
         }
        ],
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x43712C"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -20687,7 +20436,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x438210"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -20758,7 +20507,7 @@
        "stages": [
         "Dialog_0x549E03_TCP"
        ],
-       "entry": "0x6B22A0"
+       "entry": "0x551D3C"
       },
       {
        "fields": [
@@ -20779,7 +20528,7 @@
        "stages": [
         "CShopStageNew_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x69EA90"
       }
      ]
     }
@@ -20882,7 +20631,7 @@
        "stages": [
         "Dialog_0x549E03_TCP"
        ],
-       "entry": "0x54F135"
+       "entry": "0x6B22A0"
       },
       {
        "fields": [
@@ -20975,7 +20724,7 @@
        "stages": [
         "Dialog_0x549E03_TCP"
        ],
-       "entry": "0x46EF40"
+       "entry": "0x4411A7"
       }
      ]
     }
@@ -21071,7 +20820,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x5BE972"
+       "entry": "0x4E2411"
       }
      ]
     }
@@ -21188,7 +20937,7 @@
        "stages": [
         "CShopStageNew_TCP"
        ],
-       "entry": "0x666B30"
+       "entry": "0x53A6F1"
       }
      ]
     }
@@ -21362,7 +21111,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x402977"
+       "entry": "0x40237F"
       }
      ]
     }
@@ -21396,7 +21145,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x58B49F"
+       "entry": "0x699140"
       }
      ],
      "verified_layout": {
@@ -21490,7 +21239,7 @@
        "stages": [
         "Dialog_0x549E03_TCP"
        ],
-       "entry": "0x46EF40"
+       "entry": "0x4411A7"
       }
      ]
     }
@@ -21611,7 +21360,7 @@
        "stages": [
         "CShopStageNew_TCP"
        ],
-       "entry": "0x45B62F"
+       "entry": "0x5FD750"
       }
      ]
     }
@@ -21695,7 +21444,7 @@
        "stages": [
         "Dialog_0x5447F0_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x43827E"
       }
      ]
     }
@@ -21831,7 +21580,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x4023F8"
+       "entry": "0x6AFA10"
       }
      ]
     }
@@ -22017,7 +21766,7 @@
        "stages": [
         "CPrepareStage_TCP"
        ],
-       "entry": "0x6ACBD0"
+       "entry": "0x6AFA10"
       }
      ]
     }
@@ -22074,7 +21823,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x444C00"
+       "entry": "0x4BDBF5"
       }
      ]
     }
@@ -22115,7 +21864,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x45B2D6"
+       "entry": "0x4A8CBB"
       }
      ]
     }
@@ -22184,7 +21933,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x40237F"
+       "entry": "0x460316"
       }
      ]
     }
@@ -22222,7 +21971,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x5ED3F2"
+       "entry": "0x4BDBF5"
       }
      ]
     }
@@ -22382,7 +22131,7 @@
        "stages": [
         "CShopStageNew_TCP"
        ],
-       "entry": "0x46EF40"
+       "entry": "0x6A2CE0"
       }
      ]
     }
@@ -22485,19 +22234,9 @@
          "pc": "0x4A5004"
         },
         {
-         "idx": 4,
+         "idx": 5,
          "type": "u8",
          "pc": "0x4A5017"
-        },
-        {
-         "idx": 5,
-         "type": "u32",
-         "pc": "0x4A502A"
-        },
-        {
-         "idx": 6,
-         "type": "u16",
-         "pc": "0x4A503A"
         }
        ],
        "stages": [
@@ -22607,7 +22346,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x43712C"
+       "entry": "0x6666F0"
       }
      ]
     }
@@ -22720,7 +22459,7 @@
        "stages": [
         "Dialog_0x484668_TCP"
        ],
-       "entry": "0x5F48E0"
+       "entry": "0x69EE80"
       }
      ]
     }
@@ -22748,7 +22487,7 @@
        "stages": [
         "Dialog_0x484668_TCP"
        ],
-       "entry": "0x5F48E0"
+       "entry": "0x69EE80"
       }
      ]
     }
@@ -22776,7 +22515,7 @@
        "stages": [
         "Dialog_0x5E3AC9_TCP"
        ],
-       "entry": "0x5F5870"
+       "entry": "0x41895C"
       }
      ]
     }
@@ -22811,6 +22550,15 @@
          "idx": 3,
          "type": "u32",
          "pc": "0x5C64AB",
+         "conds": [
+          "(f#1(u8)>=?"
+         ]
+        },
+        {
+         "idx": 4,
+         "type": "raw",
+         "pc": "0x5C64CC",
+         "detail": " args=['?', '0x1C']",
          "conds": [
           "(f#1(u8)>=?"
          ]
@@ -22951,7 +22699,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x6666F0"
+       "entry": "0x45B62F"
       }
      ]
     }
@@ -23007,7 +22755,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x69E5F0"
+       "entry": "0x69EF70"
       }
      ]
     }
@@ -23065,7 +22813,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -23109,7 +22857,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x5F3010"
+       "entry": "0x401B9F"
       }
      ]
     }
@@ -23182,7 +22930,7 @@
        "stages": [
         "CShopStageNew_TCP"
        ],
-       "entry": "0x4411A7"
+       "entry": "0x46EF40"
       }
      ]
     }
@@ -23259,27 +23007,6 @@
          "idx": 4,
          "type": "u8",
          "pc": "0x4A52EA"
-        },
-        {
-         "idx": 5,
-         "type": "str",
-         "pc": "0x4A4FE4",
-         "detail": " args=['&pkt[frame-40]']"
-        },
-        {
-         "idx": 6,
-         "type": "u8",
-         "pc": "0x4A5004"
-        },
-        {
-         "idx": 7,
-         "type": "u8",
-         "pc": "0x4A5017"
-        },
-        {
-         "idx": 8,
-         "type": "u32",
-         "pc": "0x4A502A"
         }
        ],
        "stages": [
@@ -23316,7 +23043,7 @@
        "stages": [
         "Dialog_0x5C279C_TCP"
        ],
-       "entry": "0x46EF40"
+       "entry": "0x4411A7"
       }
      ]
     }
@@ -23382,7 +23109,7 @@
        "stages": [
         "Dialog_0x5C279C_TCP"
        ],
-       "entry": "0x5F3190"
+       "entry": "0x43827E"
       }
      ]
     }
@@ -23537,48 +23264,48 @@
          "detail": " args=['&pkt[frame-40]']"
         },
         {
-         "idx": 8,
+         "idx": 11,
          "type": "u16",
          "pc": "0x55233C"
         },
         {
-         "idx": 9,
+         "idx": 12,
          "type": "u8",
          "pc": "0x55234B",
          "conds": [
-          "(f#8(u16)!=0xF8"
+          "(f#11(u16)!=0xF8"
          ]
         },
         {
-         "idx": 10,
+         "idx": 13,
          "type": "u32",
          "pc": "0x552355",
          "conds": [
-          "(f#8(u16)!=0xF8"
+          "(f#11(u16)!=0xF8"
          ]
         },
         {
-         "idx": 11,
+         "idx": 14,
          "type": "u32",
          "pc": "0x5C64AB",
          "conds": [
-          "(f#8(u16)!=0xF8"
+          "(f#11(u16)!=0xF8"
          ]
         },
         {
-         "idx": 12,
+         "idx": 15,
          "type": "raw",
          "pc": "0x5C64CC",
          "detail": " args=['?', '0x1C']",
          "conds": [
-          "(f#8(u16)!=0xF8"
+          "(f#11(u16)!=0xF8"
          ]
         }
        ],
        "stages": [
         "Dialog_0x549E03_TCP"
        ],
-       "entry": "0x5C5E28"
+       "entry": "0x41895C"
       }
      ]
     }
@@ -23650,7 +23377,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x593360"
+       "entry": "0x58A7EB"
       }
      ]
     }
@@ -23743,7 +23470,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x69EF70"
+       "entry": "0x69E730"
       }
      ]
     }
@@ -23776,7 +23503,7 @@
        "stages": [
         "CChatStage_TCP"
        ],
-       "entry": "0x6A3750"
+       "entry": "0x46D25D"
       }
      ]
     }
@@ -23902,7 +23629,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x6A02F0"
+       "entry": "0x4411A7"
       }
      ]
     }
@@ -23926,12 +23653,11 @@
      "name": "TCP_C2S_270",
      "desc": "",
      "default_mode": 2,
-     "site_count": 3,
+     "site_count": 2,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x58EAEF",
         "0x58EAEF",
         "0x58EAEF"
        ],
@@ -23980,7 +23706,7 @@
        "stages": [
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x574380"
       }
      ]
     }
@@ -24071,7 +23797,7 @@
        "stages": [
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x437FB8"
+       "entry": "0x574380"
       }
      ]
     }
@@ -24130,7 +23856,7 @@
        "stages": [
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x4B135E"
+       "entry": "0x4020B1"
       }
      ]
     }
@@ -24186,19 +23912,8 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
+         "type": "loop_begin",
+         "target": "581725",
          "conds": []
         },
         {
@@ -24223,41 +23938,10 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "581725",
-         "conds": []
+         "type": "loop_end"
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x5817B8",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x5817C7",
-         "conds": []
+         "type": "loop_end"
         },
         {
          "type": "loop_begin",
@@ -24281,6 +23965,9 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "at_u16",
          "args": [
           "var(frame-20)",
@@ -24288,9 +23975,6 @@
          ],
          "pc": "0x5817EE",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -24329,19 +24013,8 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
+         "type": "loop_begin",
+         "target": "581725",
          "conds": []
         },
         {
@@ -24366,41 +24039,10 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "581725",
-         "conds": []
+         "type": "loop_end"
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x5817B8",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x5817C7",
-         "conds": []
+         "type": "loop_end"
         },
         {
          "type": "loop_begin",
@@ -24422,6 +24064,9 @@
          ],
          "pc": "0x5817C7",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         },
         {
          "type": "at_u16",
@@ -24447,9 +24092,6 @@
          ],
          "pc": "0x544764",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -24487,19 +24129,8 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
+         "type": "loop_begin",
+         "target": "581725",
          "conds": []
         },
         {
@@ -24524,41 +24155,10 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "581725",
-         "conds": []
+         "type": "loop_end"
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x5817B8",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x5817C7",
-         "conds": []
+         "type": "loop_end"
         },
         {
          "type": "loop_begin",
@@ -24582,6 +24182,9 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "at_u16",
          "args": [
           "var(frame-24)",
@@ -24589,9 +24192,6 @@
          ],
          "pc": "0x5817EE",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -24629,19 +24229,8 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
+         "type": "loop_begin",
+         "target": "581725",
          "conds": []
         },
         {
@@ -24666,41 +24255,10 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "581725",
-         "conds": []
+         "type": "loop_end"
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x5817B8",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x5817C7",
-         "conds": []
+         "type": "loop_end"
         },
         {
          "type": "loop_begin",
@@ -24722,6 +24280,9 @@
          ],
          "pc": "0x5817C7",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         },
         {
          "type": "at_u16",
@@ -24747,9 +24308,6 @@
          ],
          "pc": "0x53642E",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       },
@@ -24787,19 +24345,8 @@
          "conds": []
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
+         "type": "loop_begin",
+         "target": "581725",
          "conds": []
         },
         {
@@ -24824,41 +24371,10 @@
          "conds": []
         },
         {
-         "type": "loop_begin",
-         "target": "581725",
-         "conds": []
+         "type": "loop_end"
         },
         {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x58175B",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x58176A",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_44525F)"
-         ],
-         "pc": "0x5817B8",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x5817C7",
-         "conds": []
+         "type": "loop_end"
         },
         {
          "type": "loop_begin",
@@ -24882,6 +24398,9 @@
          "conds": []
         },
         {
+         "type": "loop_end"
+        },
+        {
          "type": "at_u16",
          "args": [
           "var(frame-20)",
@@ -24889,9 +24408,6 @@
          ],
          "pc": "0x5817EE",
          "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -24938,7 +24454,7 @@
        "stages": [
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x437FB8"
       }
      ]
     }
@@ -24962,11 +24478,12 @@
      "name": "TCP_C2S_274",
      "desc": "",
      "default_mode": 2,
-     "site_count": 9,
+     "site_count": 12,
      "variants": [
       {
        "modes": [],
        "sites": [
+        "0x594F84",
         "0x594F84",
         "0x594F84"
        ],
@@ -24974,6 +24491,11 @@
         "CShopStageNew::void __thiscall sub_594F84@0x594F84"
        ],
        "fields": [
+        {
+         "type": "loop_begin",
+         "target": "594FA5",
+         "conds": []
+        },
         {
          "type": "w_u8",
          "args": [
@@ -25005,6 +24527,61 @@
          ],
          "pc": "0x594FFD",
          "conds": []
+        },
+        {
+         "type": "loop_end"
+        }
+       ]
+      },
+      {
+       "modes": [],
+       "sites": [
+        "0x53C550",
+        "0x53C550"
+       ],
+       "callers": [
+        "void __thiscall CShopStageNew::sub_53C550@0x53C550"
+       ],
+       "fields": [
+        {
+         "type": "loop_begin",
+         "target": "594FA5",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x594FDE",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "1"
+         ],
+         "pc": "0x594FE7",
+         "conds": []
+        },
+        {
+         "type": "w_u32",
+         "args": [
+          "0"
+         ],
+         "pc": "0x594FF1",
+         "conds": []
+        },
+        {
+         "type": "w_str",
+         "args": [
+          "?"
+         ],
+         "pc": "0x594FFD",
+         "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -25062,6 +24639,11 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "594FA5",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
@@ -25092,6 +24674,9 @@
          ],
          "pc": "0x594FFD",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -25105,6 +24690,11 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "594FA5",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "?"
@@ -25115,7 +24705,7 @@
         {
          "type": "w_u8",
          "args": [
-          "1"
+          "2"
          ],
          "pc": "0x594FE7",
          "conds": []
@@ -25135,6 +24725,9 @@
          ],
          "pc": "0x594FFD",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -25364,59 +24957,6 @@
          ],
          "pc": "0x48ED90",
          "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "48EDC0",
-         "conds": []
-        },
-        {
-         "type": "w_u8",
-         "args": [
-          "var(frame-32)"
-         ],
-         "pc": "0x48EE09",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x48EE82",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "ret(sub_4641FF)"
-         ],
-         "pc": "0x48EE93",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "48EE2A",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x48EE82",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "ret(sub_4641FF)"
-         ],
-         "pc": "0x48EE93",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
         }
        ]
       }
@@ -25518,7 +25058,7 @@
        "stages": [
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x6A02F0"
+       "entry": "0x45B62F"
       }
      ]
     }
@@ -25596,7 +25136,7 @@
        "stages": [
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x44525F"
+       "entry": "0x597B2B"
       }
      ]
     }
@@ -25654,6 +25194,31 @@
         {
          "idx": 1,
          "type": "str",
+         "pc": "0x539A33",
+         "detail": " args=['&pkt[frame-40]']"
+        },
+        {
+         "idx": 2,
+         "type": "u32",
+         "pc": "0x539A3E"
+        },
+        {
+         "idx": 3,
+         "type": "u32",
+         "pc": "0x539A67"
+        }
+       ],
+       "stages": [
+        "CShopStageNew_TCP",
+        "CUserMarketStage_TCP"
+       ],
+       "entry": "0x581DAE"
+      },
+      {
+       "fields": [
+        {
+         "idx": 1,
+         "type": "str",
          "pc": "0x4C587C",
          "detail": " args=['&pkt[frame-40]']"
         },
@@ -25661,19 +25226,12 @@
          "idx": 2,
          "type": "u32",
          "pc": "0x4C5887"
-        },
-        {
-         "idx": 3,
-         "type": "u32",
-         "pc": "0x4C58CD"
         }
        ],
        "stages": [
-        "CLobbyStage_TCP",
-        "CShopStageNew_TCP",
-        "CUserMarketStage_TCP"
+        "CLobbyStage_TCP"
        ],
-       "entry": "0x43827E"
+       "entry": "0x4E2411"
       }
      ]
     }
@@ -25866,35 +25424,6 @@
         {
          "idx": 1,
          "type": "str",
-         "pc": "0x4C5B0F",
-         "detail": " args=['&pkt[frame-40]']"
-        },
-        {
-         "idx": 2,
-         "type": "u32",
-         "pc": "0x4C5B1A"
-        },
-        {
-         "idx": 3,
-         "type": "u32",
-         "pc": "0x4C5B56"
-        },
-        {
-         "idx": 4,
-         "type": "u32",
-         "pc": "0x4C5B60"
-        }
-       ],
-       "stages": [
-        "CLobbyStage_TCP"
-       ],
-       "entry": "0x581DAE"
-      },
-      {
-       "fields": [
-        {
-         "idx": 1,
-         "type": "str",
          "pc": "0x539CA7",
          "detail": " args=['&pkt[frame-88]']"
         },
@@ -25918,7 +25447,26 @@
         "CShopStageNew_TCP",
         "CUserMarketStage_TCP"
        ],
-       "entry": "0x40277A"
+       "entry": "0x666B30"
+      },
+      {
+       "fields": [
+        {
+         "idx": 1,
+         "type": "str",
+         "pc": "0x4C5B0F",
+         "detail": " args=['&pkt[frame-40]']"
+        },
+        {
+         "idx": 2,
+         "type": "u32",
+         "pc": "0x4C5B1A"
+        }
+       ],
+       "stages": [
+        "CLobbyStage_TCP"
+       ],
+       "entry": "0x4E2411"
       }
      ]
     }
@@ -26150,7 +25698,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x4A237F"
+       "entry": "0x43827E"
       }
      ]
     }
@@ -26233,12 +25781,17 @@
          "idx": 2,
          "type": "u32",
          "pc": "0x4BDA6E"
+        },
+        {
+         "idx": 3,
+         "type": "u32",
+         "pc": "0x4BDAB5"
         }
        ],
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x473543"
+       "entry": "0x43827E"
       }
      ]
     }
@@ -26522,30 +26075,6 @@
          "conds": []
         },
         {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x538122",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x538138",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_43827E)"
-         ],
-         "pc": "0x53814C",
-         "conds": []
-        },
-        {
          "type": "loop_begin",
          "target": "538107",
          "conds": []
@@ -26726,12 +26255,11 @@
      "name": "TCP_C2S_292",
      "desc": "",
      "default_mode": 2,
-     "site_count": 3,
+     "site_count": 2,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x5495CD",
         "0x5495CD",
         "0x5495CD"
        ],
@@ -26777,13 +26305,11 @@
      "name": "TCP_C2S_293",
      "desc": "",
      "default_mode": 2,
-     "site_count": 3,
+     "site_count": 1,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x53DEEA",
-        "0x53DEEA",
         "0x53DEEA"
        ],
        "callers": [
@@ -26843,7 +26369,7 @@
      "name": "TCP_C2S_295",
      "desc": "",
      "default_mode": 2,
-     "site_count": 2,
+     "site_count": 1,
      "variants": [
       {
        "modes": [],
@@ -26858,25 +26384,6 @@
          "type": "w_u8",
          "args": [
           "[this_arg+112664]"
-         ],
-         "pc": "0x5365E5",
-         "conds": []
-        }
-       ]
-      },
-      {
-       "modes": [],
-       "sites": [
-        "0x5365B3"
-       ],
-       "callers": [
-        "CShopStageNew::void __thiscall sub_5365B3@0x5365B3"
-       ],
-       "fields": [
-        {
-         "type": "w_u8",
-         "args": [
-          "?"
          ],
          "pc": "0x5365E5",
          "conds": []
@@ -27001,7 +26508,7 @@
      "name": "TCP_C2S_298",
      "desc": "",
      "default_mode": 2,
-     "site_count": 4,
+     "site_count": 5,
      "variants": [
       {
        "modes": [],
@@ -27014,6 +26521,11 @@
         "CNMClientDlg::void sub_5E415C@0x5E415C"
        ],
        "fields": [
+        {
+         "type": "loop_begin",
+         "target": "5E4184",
+         "conds": []
+        },
         {
          "type": "w_str",
          "args": [
@@ -27029,6 +26541,9 @@
          ],
          "pc": "0x5E41CF",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -27055,6 +26570,33 @@
           "0"
          ],
          "pc": "0x47F5C2",
+         "conds": []
+        }
+       ]
+      },
+      {
+       "modes": [],
+       "sites": [
+        "0x5E415C"
+       ],
+       "callers": [
+        "CNMClientDlg::void sub_5E415C@0x5E415C"
+       ],
+       "fields": [
+        {
+         "type": "w_str",
+         "args": [
+          "&pkt[frame-40]"
+         ],
+         "pc": "0x5E4228",
+         "conds": []
+        },
+        {
+         "type": "w_u8",
+         "args": [
+          "1"
+         ],
+         "pc": "0x5E423E",
          "conds": []
         }
        ]
@@ -27237,20 +26779,24 @@
      "name": "TCP_C2S_303",
      "desc": "",
      "default_mode": 2,
-     "site_count": 6,
+     "site_count": 7,
      "variants": [
       {
        "modes": [],
        "sites": [
         "0x4BB107",
         "0x4BB107",
-        "0x55195E"
+        "0x4BB107"
        ],
        "callers": [
-        "int __thiscall CStage::sub_4BB107@0x4BB107",
-        "CMyPageDialog::void __thiscall sub_55195E@0x55195E"
+        "int __thiscall CStage::sub_4BB107@0x4BB107"
        ],
        "fields": [
+        {
+         "type": "loop_begin",
+         "target": "4BB1AA",
+         "conds": []
+        },
         {
          "type": "w_u8",
          "args": [
@@ -27258,6 +26804,9 @@
          ],
          "pc": "0x4BB1C2",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       },
@@ -27272,6 +26821,25 @@
         "CShopStageNew::void __thiscall sub_5382EA@0x5382EA"
        ],
        "fields": []
+      },
+      {
+       "modes": [],
+       "sites": [
+        "0x55195E"
+       ],
+       "callers": [
+        "CMyPageDialog::void __thiscall sub_55195E@0x55195E"
+       ],
+       "fields": [
+        {
+         "type": "w_u8",
+         "args": [
+          "?"
+         ],
+         "pc": "0x551A6E",
+         "conds": []
+        }
+       ]
       }
      ],
      "owner_classes": [
@@ -27523,11 +27091,13 @@
      "name": "TCP_C2S_310",
      "desc": "",
      "default_mode": 2,
-     "site_count": 1,
+     "site_count": 3,
      "variants": [
       {
        "modes": [],
        "sites": [
+        "0x58EBFE",
+        "0x58EBFE",
         "0x58EBFE"
        ],
        "callers": [
@@ -27535,12 +27105,20 @@
        ],
        "fields": [
         {
+         "type": "loop_begin",
+         "target": "59000E",
+         "conds": []
+        },
+        {
          "type": "w_u8",
          "args": [
           "var(frame+164)"
          ],
          "pc": "0x5905D8",
          "conds": []
+        },
+        {
+         "type": "loop_end"
         }
        ]
       }
@@ -27752,12 +27330,11 @@
      "name": "TCP_C2S_314",
      "desc": "",
      "default_mode": 2,
-     "site_count": 2,
+     "site_count": 1,
      "variants": [
       {
        "modes": [],
        "sites": [
-        "0x5C0C05",
         "0x5C0C05"
        ],
        "callers": [
@@ -28762,15 +28339,7 @@
    "s2c": []
   }
  },
- "dynamic_c2s": [
-  {
-   "func": "0x4e9554",
-   "sig": "void __thiscall sub_4E9554(void *this, unsigned int n0xB) void __thiscall sub_4E9554(void *this, uns",
-   "op_expr": "this_arg",
-   "writes": 3,
-   "sent": true
-  }
- ],
+ "dynamic_c2s": [],
  "handshake_details": {
   "stage_a_s2c_connect": {
    "func": "0x5D86DD",

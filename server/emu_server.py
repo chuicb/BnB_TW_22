@@ -1,17 +1,17 @@
 """
-BnB TW — Reference Asyncio Server (Login + Channel/Lobby + Prepare Room)
-========================================================================
+BnB TW — Reference Asyncio Server (Login + Channel/Lobby + Prepare + Game + MTUDP Relay)
+========================================================================================
 Implements the wire state machine verified against CA.exe (TW build):
 
-  [Login listener :8510]
+  [Login listener :8510 TCP]
     1. Stage A:  S->C Connect mode 0 (newKeyA, extFlag=0)             [sub_5D86DD]
     2. Stage B:  C->S 0 (4 x u32) -> S->C 189, 2, 1, 53 (mode 3)      [sub_5A1E40]
     3. Login:    C->S 31 (accounts) + C->S 11 (web token) -> S->C 4   [sub_566E08]
-    4. Channels: S->C 10 (channel2 smartstream) + S->C 12 (statuses)  [sub_5D42CF/5D4139]
+    4. Channels: S->C 10 (channel2 smartstream) + S->C 12 (mode=43)   [sub_5D42CF/5D4139]
                  C->S 9 (local Adler32) -> S->C 76 (echo + list) + 12 [sub_4B945F]
     5. Select:   C->S 5 (u8 world, u32 ch) -> S->C 7 redirect         [sub_56AF39/56C0C8]
 
-  [Channel/Game listener :8520]
+  [Channel/Game listener :8520 TCP]
     6. Reconnect: Stage A again (fresh keyA), NO Stage B              [sub_5AC031->5D8ED4]
     7. Auth:      C->S 6 (accounts + session keys) -> S->C 16         [sub_5D893D/4BB82A]
     8. Res sync:  C->S 276/278/281 -> S->C 193/200/210 (smartstream)  [sub_594353/59449A/5943FB]
@@ -20,11 +20,23 @@ Implements the wire state machine verified against CA.exe (TW build):
    10. Room:      C->S 81 create -> S->C 79 + 93 + 102 + 104          [sub_4CCCE2/4C3F09]
                   C->S 76/67 join -> S->C 80 + 93 + 102 + 104         [sub_4C77C2]
                   C->S 88/89/90 -> S->C 105/106/107; C->S 94 -> 93
+   11. Game:      C->S 93 (chief Start) -> S->C 112 (fail code) or    [sub_4D5DB1/4D9F26]
+                  S->C 109 (map info) + S->C 113 (Game_LoadMap,       [sub_4D27E4/4D9F8A]
+                  8 slots + mapId/mapName + spawn table + esfn.ssd)
+                  -> stage 13; S->C 182 -> C->S 145 (load ack) ->
+                  S->C 135 (Game_RoundStart + UDP relay/peer table)   [sub_4F2065]
+
+  [MTUDP relay listener :8521 UDP (or --udp-port)]
+   12. Datagrams: [u8 len][inner][u8 crc8(poly 0x07, residue 0)]      [sub_693100/693D70]
+                  inner = [u32 BE sender_uid, u32 BE target_token] +  [sub_5EC374]
+                          [u8 type(0=punch,1=game,4=ping), u8 slot, ...]
+                  or direct [u8 type, u8 slot, ...]. Relays canonical
+                  [type, slot, u16 BE op, ...] verbatim to room peers.
 
 Run:
-    python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --login-ip 127.0.0.1
+    python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --udp-port 8521 --login-ip 127.0.0.1
 
-Self-test against an in-process two-client protocol driver:
+Self-test against an in-process two-client protocol driver (TCP + UDP relay):
     python3 server/emu_server.py --self-test
 """
 from __future__ import annotations
@@ -39,7 +51,7 @@ import socket
 import struct
 import sys
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
@@ -66,6 +78,22 @@ REDIRECT_ERRORS = {
     4: "ErrVersionMisMatch",
     5: "ErrServerNotActive",
     11: "ErrCheckingServer",
+}
+
+# S->C 12 low byte = channel mode (sub_59DBD9). 43..71 makes sub_59DC29() true, which
+# enables the standard 8-slot prepare UI AND the 8-slot loop in S->C 113 (sub_4D9F8A).
+# Sending 0 here breaks prepare-room rendering and skips S->C 113's slot loop!
+CHANNEL_MODE_NORMAL = 43
+
+# S->C 112 (sub_4D9F26 -> sub_4D47D5) game-start failure codes.
+GAME_START_ERRORS = {
+    1: "CantDecideMap",
+    2: "AllMustReady",
+    3: "SmallPlayerNo",
+    4: "SmallMapPlayer",
+    5: "SmallTeamNo",
+    6: "TeamDoesntMatch",
+    7: "PremiumOnly",
 }
 # C->S op 14 variants seen in golden vectors: 4 bytes (t_ms) or 8 bytes (t_ms, ctr).
 
@@ -97,9 +125,16 @@ class Session:
     channel: int = 0
     room_id: Optional[int] = None
     slot: int = -1
+    team: int = 0
     ready: bool = False
+    load_ack: bool = False
+    udp_addr: Optional[Tuple[str, int]] = None
     closed: bool = False
     s2c_mode: int = 3  # sub_5D86DD calls CPacketSocket::sub_6999F0(3) after Stage A
+
+    @property
+    def peer_ip(self) -> str:
+        return self.peer.rsplit(":", 1)[0]
 
     def send_body(self, body: bytes, mode: int = 2, is_connect: bool = False) -> None:
         if self.closed or self.writer.is_closing():
@@ -125,6 +160,10 @@ class Room:
     f2002: int = 0
     max_slots: int = 8
     members: Dict[int, Session] = field(default_factory=dict)  # slot -> Session
+    started: bool = False
+    round_started: bool = False
+    map_id: int = 298
+    map_name: str = "Village00"
 
     def free_slot(self) -> int:
         for s in range(self.max_slots):
@@ -139,21 +178,155 @@ class Room:
         return 0
 
 
+class MtudpRelayProtocol(asyncio.DatagramProtocol):
+    """Server-side MTUDP relay (CUDPPeer::sub_5EC374 native relay + direct candidate mode).
+
+    S->C 135 advertises (redirect_ip, udp_port) both as `relayIp/relayPort` AND as all three
+    NAT candidate addresses of each occupied peer slot. The client therefore:
+      - sends [u32 BE sender_uid, u32 BE target_token] + inner to the relay (peer+80/84), and
+      - accepts incoming datagrams from redirect_ip (sub_5EC595 matches candidate IP, then locks
+        onto the actual source port).
+    We strip the 8-byte routing prefix, learn each member's UDP endpoint from their hole-punch
+    (type 0) or game packet (type 1), and forward the canonical [type, slot, opBE, ...] inner
+    bytes verbatim so per-sender checks (srcSlot == sender localSlot) still hold on receivers.
+    """
+
+    def __init__(self, server: "BnBServer"):
+        self.server = server
+        self.transport: Optional[asyncio.DatagramTransport] = None
+        self.last_punch: Dict[int, bytes] = {}  # uid -> framed hole-punch datagram
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def error_received(self, exc: Exception) -> None:
+        LOG.debug("[udp] ICMP/socket error: %s", exc)
+
+    def _find_sender(self, addr: Tuple[str, int], slot: int,
+                     sender_uid: Optional[int]) -> Tuple[Optional[Room], Optional[Session]]:
+        for room in self.server.rooms.values():
+            if not room.started:
+                continue
+            for member in room.members.values():
+                if sender_uid is not None and member.uid == sender_uid:
+                    return room, member
+            for member in room.members.values():
+                if member.slot != slot:
+                    continue
+                if member.udp_addr == addr:
+                    return room, member
+                if member.udp_addr is None and member.peer_ip == addr[0]:
+                    return room, member
+        # Fallback: sender_uid lookup across any room (e.g. reconnect before slot match).
+        if sender_uid is not None:
+            for room in self.server.rooms.values():
+                for member in room.members.values():
+                    if member.uid == sender_uid:
+                        return room, member
+        return None, None
+
+    def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
+        if self.transport is None:
+            return
+        try:
+            frames = bc.udp_decode_datagram(data)
+        except bc.PacketCodecError as exc:
+            LOG.debug("[udp] drop malformed datagram from %s: %s", addr, exc)
+            return
+        for raw_inner in frames:
+            if not raw_inner:
+                continue
+            sender_uid: Optional[int] = None
+            target_token: Optional[int] = None
+            inner = raw_inner
+            # Native relay prefix [sender_uid: u32 BE][target_token: u32 BE] (sub_5EC374 via
+            # sub_669030 BE writer). Check known UIDs first because small UIDs start with 0x00,
+            # which would otherwise look like a direct type-0 hole-punch packet.
+            if len(raw_inner) >= 10 and raw_inner[8] in (0, 1, 4):
+                cand_uid, cand_target = struct.unpack_from(">II", raw_inner, 0)
+                known_uid = any(m.uid == cand_uid for rm in self.server.rooms.values()
+                                for m in rm.members.values())
+                if known_uid or raw_inner[0] not in (0, 1, 4):
+                    sender_uid, target_token = cand_uid, cand_target
+                    inner = raw_inner[8:]
+            ptype = inner[0]
+            if ptype not in (0, 1, 4) or len(inner) < 2:
+                continue
+            slot = inner[1]
+            room, sender = self._find_sender(addr, slot, sender_uid)
+            newly_bound = False
+            if sender is not None and sender.udp_addr != addr:
+                newly_bound = sender.udp_addr is None
+                sender.udp_addr = addr
+                LOG.info("[udp] bound %s (uid=%d slot=%d) -> %s:%d",
+                         sender.nick, sender.uid, sender.slot, addr[0], addr[1])
+            if ptype == 4:
+                # Keepalive ping: CUDPPeerManBase::sub_5EC943 type 4 -> vtbl+36 (sub_5ECA51).
+                self.transport.sendto(bc.udp_encode_frame(b"\x04"), addr)
+                continue
+            if room is None or sender is None:
+                LOG.debug("[udp] unattributed type=%d slot=%d from %s (dropped)", ptype, slot, addr)
+                continue
+            if ptype == 1 and len(inner) >= 4:
+                op = struct.unpack_from(">H", inner, 2)[0]
+                LOG.debug("[udp] room=%d slot=%d op=%d len=%d", room.room_id, slot, op, len(inner) - 2)
+            out = bc.udp_encode_frame(inner)
+            if ptype == 0:
+                self.last_punch[sender.uid] = out
+            if newly_bound and ptype == 0:
+                # Replay already-received peer hole-punches immediately instead of waiting up to
+                # 500 ms for the client's next idle punch tick (sub_5EC4xx).
+                for other in room.members.values():
+                    cached = self.last_punch.get(other.uid)
+                    if other is not sender and cached is not None:
+                        self.transport.sendto(cached, addr)
+            targets: List[Session] = []
+            if target_token:
+                targets = [m for s, m in room.members.items()
+                           if m is not sender and target_token in (m.uid, s)]
+                if not targets:
+                    LOG.debug("[udp] unknown unicast target %d from uid=%d (dropped)",
+                              target_token, sender.uid)
+                    continue
+            else:
+                targets = [m for m in room.members.values() if m is not sender]
+            for member in targets:
+                if member.udp_addr is not None:
+                    self.transport.sendto(out, member.udp_addr)
+
+
 class BnBServer:
     def __init__(self, redirect_ip: str = "127.0.0.1", redirect_port: int = 8520,
                  login_ip: str = "127.0.0.1", login_port: int = 8510,
-                 force_resource_sync: bool = True, channel_name: str = "新手頻道 1"):
+                 udp_port: Optional[int] = 8521,
+                 force_resource_sync: bool = True, channel_name: str = "新手頻道 1",
+                 allow_solo: bool = False, auto_start: bool = False,
+                 map_id: int = 298):
         self.redirect_ip = redirect_ip
         self.redirect_port = redirect_port
         self.login_ip = login_ip
         self.login_port = login_port
+        self.udp_port = udp_port
+        self.udp_transport: Optional[asyncio.DatagramTransport] = None
         self.force_resource_sync = force_resource_sync
         self.channel_name = channel_name
+        self.allow_solo = allow_solo
+        self.auto_start = auto_start
         self.next_uid = 1001
         self.next_room_id = 1
         self.tickets: Dict[Tuple[int, int], dict] = {}
         self.channel_sessions: Set[Session] = set()
         self.rooms: Dict[int, Room] = {}
+
+        # MapId -> filename table reproduced from Fx.idx (CGameMapInfoList::sub_4E8597).
+        self.map_table = br.load_map_table()
+        valid_ids = {int(m["map_id"]): str(m["name"]) for m in self.map_table}
+        if map_id in valid_ids:
+            self.default_map_id = map_id
+        else:
+            self.default_map_id = 298 if 298 in valid_ids else (min(valid_ids) if valid_ids else 0)
+        self.default_map_name = valid_ids.get(self.default_map_id, "Village00")
+        self.esfn_payload = br.load_local_payload("esfn.ssd")
 
         # Stage-B resource payloads (decompressed CISmartStream contents).
         self.resources = {
@@ -173,7 +346,8 @@ class BnBServer:
         ]
         self.channel_payload = br.encode_channel_list(self.channels)
         self.channel_version = br.resource_version(self.channel_payload)
-        self.channel_statuses = [0] * len(self.channels)  # 0 = normal/open
+        # Low byte = channel mode (sub_59DBD9): 43 = standard 8-slot open channel.
+        self.channel_statuses = [CHANNEL_MODE_NORMAL] * len(self.channels)
 
         # Lobby resource tables compared inside S->C 16 (sub_4BB82A).
         # Client requests: 276 -> S2C 193 (fxstock.ini), 278 -> S2C 200 (stringtable.ini),
@@ -208,20 +382,35 @@ class BnBServer:
         return uid
 
     async def start_listeners(self, host: str = "127.0.0.1", login_port: Optional[int] = None,
-                              game_port: Optional[int] = None, game_host: Optional[str] = None
+                              game_port: Optional[int] = None, game_host: Optional[str] = None,
+                              udp_port: Optional[int] = None
                               ) -> Tuple[asyncio.AbstractServer, asyncio.AbstractServer]:
-        """Bind channel/game listener first so ephemeral port 0 resolves before login starts."""
+        """Bind channel/game TCP + MTUDP relay first so ephemeral port 0 resolves before login."""
         lp = self.login_port if login_port is None else login_port
         gp = self.redirect_port if game_port is None else game_port
+        up = self.udp_port if udp_port is None else udp_port
         gh = host if game_host is None else game_host
         game_srv = await asyncio.start_server(
             lambda r, w: self.handle_client(r, w, role="channel"), gh, gp)
         self.redirect_port = game_srv.sockets[0].getsockname()[1]
+        if up is not None:
+            loop = asyncio.get_running_loop()
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: MtudpRelayProtocol(self), local_addr=(gh, up))
+            self.udp_transport = transport
+            self.udp_port = transport.get_extra_info("sockname")[1]
+        else:
+            self.udp_port = None
         login_srv = await asyncio.start_server(
             lambda r, w: self.handle_client(r, w, role="login"), host, lp)
         self.login_port = login_srv.sockets[0].getsockname()[1]
         self._refresh_resource_versions()
         return login_srv, game_srv
+
+    def close_udp(self) -> None:
+        if self.udp_transport is not None:
+            self.udp_transport.close()
+            self.udp_transport = None
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                             role: str = "login") -> None:
@@ -399,7 +588,11 @@ class BnBServer:
         sess.channel_pushed = True
 
     def send_channel_statuses(self, sess: Session) -> None:
-        """S->C 12 (sub_5D4139 / sub_56AB92): u16 count (== channel count) + count * u16 BE."""
+        """S->C 12 (sub_5D4139 / sub_56AB92 -> sub_5D4025): u16 count + count * u16 BE mode.
+
+        Low byte feeds sub_59DBD9(); 43..71 enables sub_59DC29() (standard 8-slot prepare
+        UI and S->C 113 slot loop). Sending 0 here breaks prepare rooms!
+        """
         w = bc.PacketWriter(12, sess.s2c_mode).u16(len(self.channels))
         for st in self.channel_statuses:
             w.u16(st & 0xFF)
@@ -586,8 +779,25 @@ class BnBServer:
             room_no = r.u16()
             room_id = r.u32() if r.remaining >= 4 else 0
             if op == 67 and room_id == 0 and self.rooms:
-                room_id = next(iter(self.rooms))
+                room_id = next((rid for rid, rm in self.rooms.items() if not rm.started), 0)
             self.join_room(sess, room_id, room_no)
+            return
+
+        if op == 86:
+            # C->S 86 (sub_4D5B2F): non-chief pressing the 0xDAC main button -> ready toggle.
+            # Payload: u8 flag, u32 mapGroupCookie ([*dword_96EB20 + 136]).
+            flag = r.u8() if r.remaining else 1
+            cookie = r.u32() if r.remaining >= 4 else 0
+            room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            if room is not None and not room.started:
+                sess.ready = bool(flag & 1) if flag in (0, 1) else not sess.ready
+                LOG.info("[%s] op86 non-chief button flag=%d cookie=%#x -> ready=%s",
+                         sess.peer, flag, cookie, sess.ready)
+                self._room_broadcast(
+                    sess, bc.PacketWriter(107, sess.s2c_mode).u8(((sess.slot & 0xF) << 4) | int(sess.ready)))
+                self._maybe_auto_start(room)
+            else:
+                LOG.info("[%s] op86 outside prepare room (flag=%d cookie=%#x)", sess.peer, flag, cookie)
             return
 
         if op == 88:
@@ -595,6 +805,8 @@ class BnBServer:
             b = r.u8()
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
             chief_slot = room.chief_slot() if room else 0
+            if room is not None and (b >> 4) in room.members:
+                room.members[b >> 4].team = b & 0x0F
             self._room_broadcast(sess, bc.PacketWriter(105, sess.s2c_mode).u8(b).u8(chief_slot).u8(0xF0))
             return
 
@@ -612,6 +824,48 @@ class BnBServer:
             sess.ready = bool(b & 1)
             LOG.info("[%s] op90 ready=%s (slot=%d)", sess.peer, sess.ready, b >> 4)
             self._room_broadcast(sess, bc.PacketWriter(107, sess.s2c_mode).u8(b))
+            room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            if room is not None:
+                self._maybe_auto_start(room)
+            return
+
+        if op == 93:
+            # C->S 93 Room_GameStart (sub_4D5DB1 -> sub_4DF2EC + u32 cookie, via sub_5D8174):
+            #   [if n8 != -1: u32 n8, u32 subIdx, u8 0, u32 curGroup, u8 teamFlag,
+            #    (if j[1959]: u8 crcKind [+ if 0: u32 mapAdler32])] + u32 mapGroupCookie.
+            # We consume the remaining bytes safely and run the server-side start checks.
+            LOG.info("[%s] op93 Room_GameStart payload=%s", sess.peer, pkt.payload.hex())
+            self.request_game_start(sess)
+            return
+
+        if op == 96:
+            # C->S 96 (CPrepareStagePractice::sub_4D0627): u8 idx, u8 flag (practice / <=2P).
+            idx = r.u8() if r.remaining else 0
+            flag = r.u8() if r.remaining else 0
+            LOG.info("[%s] op96 practice/slot start idx=%d flag=%d", sess.peer, idx, flag)
+            if sess.room_id is not None:
+                self.request_game_start(sess, allow_small=True)
+            return
+
+        if op == 145:
+            # C->S 145 Game_LoadReadyAck (reply to S->C 182): u8 ack (1 = map loaded).
+            ack = r.u8() if r.remaining else 1
+            LOG.info("[%s] op145 Game_LoadReadyAck ack=%d phase=%s", sess.peer, ack, sess.phase)
+            first_ack = bool(ack) and not sess.load_ack
+            sess.load_ack = bool(ack)
+            room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            if room is not None and room.started and not room.round_started:
+                if first_ack:
+                    # S->C 136 Game_PlayerLoadDone (sub_4EA206): u8 slot -> this[16024+slot]=1
+                    for m in room.members.values():
+                        m.send_packet(bc.PacketWriter(136, m.s2c_mode).u8(sess.slot & 0xFF))
+                if all(m.load_ack for m in room.members.values()):
+                    self.send_round_start(room)
+            return
+
+        if op == 150:
+            # C->S 150 Room_GameStartAck (sub_4D2D9E -> sub_4D18B3): empty payload.
+            LOG.info("[%s] op150 Room_GameStartAck", sess.peer)
             return
 
         if op == 94:
@@ -678,12 +932,39 @@ class BnBServer:
 
     @staticmethod
     def slot_bits(member: Session, room: Room) -> bytes:
-        """3-byte bitfield read by sub_4D9D08 / sub_4CCE53:
-        byte0 bit0 = ready; byte1 & 0x3F = charId; byte2 & 0x1F = color/team."""
+        """3-byte bitfield read by sub_4D9D08 / sub_4CCE53 / sub_4D9F8A:
+        byte0 bit0 = ready, bit2 = chief; byte1 & 0x3F = charId; byte2 & 0x1F = color/team."""
         b0 = (1 if member.ready else 0) | (0x04 if member.uid == room.chief_uid else 0)
         b1 = member.char_id & 0x3F
-        b2 = member.slot & 0x1F
+        b2 = member.team & 0x1F
         return bytes((b0, b1, b2))
+
+    @staticmethod
+    def _write_cuser_summary(w: bc.PacketWriter, member: Session) -> None:
+        """CUser wire summary read by sub_4A42E8(this, uid, pkt) — shared by S->C 102 and 113."""
+        w.string(member.nick)      # +8  nick
+        w.u8(1)                    # +36 grade/level
+        w.u8(0)                    # +48
+        w.u32(1000)                # +60 exp
+        w.u16(0)                   # +84
+        w.u32(500)                 # +96 lucci
+        w.u32(0)                   # +120
+        w.u32(0)                   # +108
+        w.u32(0)                   # +72 (obfuscated scalar via sub_444C00)
+        w.u8(0)                    # +144
+        w.u16(0)                   # discarded u16 (win)
+        w.u16(0)                   # +192
+        w.u16(0)                   # +204
+        w.u16(0)                   # +216
+
+    @staticmethod
+    def _write_empty_accessories(w: bc.PacketWriter) -> None:
+        """CSlotAccessoryPacket (0x437484) with n1=n2=n3=0 -> exactly 7 zero bytes."""
+        w.u8(0)                    # n1 = 0 (no u8 count2 / pairs)
+        w.u8(0)                    # n2 = 0
+        w.u8(0).u8(0).u8(0)        # +29, +30, +31
+        w.u32(0)                   # +33
+        w.u8(0)                    # n3 = 0
 
     def send_prepare_member(self, sess: Session, member: Session, room: Room) -> None:
         """S->C 102 (CSlotStage::sub_4B89E4 -> CSetPlayerOnPreparePacket 0x4376E4), TW Feat(15)=T."""
@@ -696,32 +977,13 @@ class BnBServer:
         w.u8(0)                    # +36 f36
         w.u8(0)                    # discarded u8
         w.raw(self.slot_bits(member, room))  # +24 raw[3] slotBits
-        # CUser summary (sub_4A42E8)
-        w.string(member.nick)      # +8  nick
-        w.u8(1)                    # +36 grade/level
-        w.u8(0)                    # +48
-        w.u32(1000)                # +60 exp
-        w.u16(0)                   # +84
-        w.u32(500)                 # +96 lucci
-        w.u32(0)                   # +120
-        w.u32(0)                   # +108
-        w.u32(0)                   # +72 (obfuscated scalar)
-        w.u8(0)                    # +144
-        w.u16(0)                   # win
-        w.u16(0)                   # +192
-        w.u16(0)                   # +204
-        w.u16(0)                   # +216
-        w.u32(0)                   # sub_4A43F7
+        self._write_cuser_summary(w, member)
+        w.u32(0)                   # sub_4A43F7 (S->C 102 only; NOT part of sub_4A42E8)
         w.u8(0)                    # +40
         # TW Feat(15)=True
         w.string("")               # CUser+228
         w.u32(0)                   # CUser+252
-        # CSlotAccessoryPacket (0x437484)
-        w.u8(0)                    # n1 = 0 (no u8 count2 / pairs)
-        w.u8(0)                    # n2 = 0
-        w.u8(0).u8(0).u8(0)        # +29, +30, +31
-        w.u32(0)                   # +33
-        w.u8(0)                    # n3 = 0
+        self._write_empty_accessories(w)
         sess.send_packet(w)
 
     def send_member_flags(self, sess: Session, member: Session, room: Room) -> None:
@@ -740,16 +1002,147 @@ class BnBServer:
         for member in room.members.values():
             self.send_member_flags(sess, member, room)
 
+    # ------------------------------------------------------------------
+    # Prepare -> Game start chain (stage 12 -> stage 13)
+    # ------------------------------------------------------------------
+
+    def request_game_start(self, sess: Session, allow_small: bool = False) -> bool:
+        """Handle chief C->S 93 (Room_GameStart): S->C 112 on failure, else 109 + 113 + 182."""
+        room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+        if room is None:
+            return False
+        if room.started:
+            return True
+        if room.chief_uid != sess.uid:
+            sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(2))
+            return False
+        if len(room.members) < 2 and not (self.allow_solo or allow_small):
+            # code 3 = SmallPlayerNo (sub_4D47D5)
+            LOG.info("[room %d] start rejected: SmallPlayerNo (%d member)", room.room_id, len(room.members))
+            sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(3))
+            return False
+        not_ready = [m.nick for m in room.members.values() if m.uid != room.chief_uid and not m.ready]
+        if not_ready:
+            # code 2 = AllMustReady (sub_4D47D5)
+            LOG.info("[room %d] start rejected: AllMustReady (not ready: %s)", room.room_id, not_ready)
+            sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(2))
+            return False
+        self.start_game(room)
+        return True
+
+    def _maybe_auto_start(self, room: Room) -> None:
+        if not self.auto_start or room.started:
+            return
+        if len(room.members) < 2 and not self.allow_solo:
+            return
+        if all(m.uid == room.chief_uid or m.ready for m in room.members.values()):
+            self.start_game(room)
+
+    def start_game(self, room: Room) -> None:
+        """S->C 109 (map info) -> S->C 113 (Game_LoadMap) -> S->C 182 (request C->S 145 ack)."""
+        if room.started:
+            return
+        room.started = True
+        room.round_started = False
+        LOG.info("[room %d] starting game on map %d (%s) with %d players",
+                 room.room_id, room.map_id, room.map_name, len(room.members))
+        for member in room.members.values():
+            member.load_ack = False
+            member.udp_addr = None
+            member.send_packet(bc.PacketWriter(109, member.s2c_mode).u16(room.map_id).u32(0))
+            self.send_game_load_map(member, room)
+            member.phase = "game_loading"
+            # S->C 182 (CGameStage::sub_4EA141): empty payload -> client replies C->S 145 u8=1.
+            member.send_packet(bc.PacketWriter(182, member.s2c_mode))
+
+    def send_game_load_map(self, sess: Session, room: Room) -> None:
+        """S->C 113 (CPrepareStage::sub_4D9F8A), TW Feat(15)=T, standard channel mode 43..71."""
+        w = bc.PacketWriter(113, sess.s2c_mode)
+        # 1) 8-slot roster (sub_59DC29() == true when channel mode in 43..71).
+        for s in range(8):
+            member = room.members.get(s)
+            if member is None:
+                w.u8(1)                    # empty != 0 -> client reads raw[3] only
+                w.raw(b"\x00\x00\x00")
+                continue
+            w.u8(0)                        # occupied
+            w.u32(member.uid)
+            self._write_cuser_summary(w, member)   # sub_4A42E8(j, uid, pkt)
+            w.raw(self.slot_bits(member, room))    # v43[0..2]: flags, char (b1&0x3F), team (b2&0x1F)
+            w.u8(0)                        # sub_4B728C(j_1, slot, v9)
+            w.string("")                   # TW Feat(15)=T: CUser+228
+            w.u32(0)                       # CUser+252
+            self._write_empty_accessories(w)       # CSlotAccessoryPacket (7 zero bytes)
+        # 2) Map identity: strncmp(rxMapName, sub_4E7DCE(dword_96EB1C, mapId), strlen(rxMapName)) == 0
+        w.u32(0)                           # j_1[1746]
+        w.u16(room.map_id)                 # j_1 + 1728
+        w.string(room.map_name)            # e.g. "Village00" for mapId 298 in Fx.idx
+        # 3) Map group + per-slot spawn/team indices.
+        #    sub_4D2A35(k) requires f489 (sub_4D1F55) != -1 for occupied slots and == -1 for empty!
+        w.u32(0)                           # sub_4DD5CF()==1 -> sub_4DDA8C / ::j[2040]
+        w.u8(room.f2002)                   # ::j[2002]
+        w.u8(0)                            # j_1[2041]
+        w.u8(8)                            # spawnCount: emit all 8 slots to satisfy sub_4D2A35
+        for s in range(8):
+            if s in room.members:
+                w.u8(s).u8(s).u8(s).u8(s).u8(0).u32(0)
+            else:
+                w.u8(s).u8(0xFF).u8(0xFF).u8(0xFF).u8(0).u32(0xFFFFFFFF)
+        # 4) ESFN script stream (esfn.ssd -> sub_5CA65A), then switch to stage 13.
+        if self.esfn_payload is not None:
+            w.u8(1).smartstream(self.esfn_payload)
+        else:
+            w.u8(0)
+        sess.send_packet(w)
+
+    def send_round_start(self, room: Room) -> None:
+        """S->C 135 (CGameStage::sub_4F2065): START! glyph + localSlot + MTUDP relay/peer table."""
+        if room.round_started:
+            return
+        room.round_started = True
+        relay_port = self.udp_port or 0
+        relay_ip_le = ip_to_wire_u32(self.redirect_ip) if relay_port else 0
+        # Candidate IPs in the 10-slot loop go straight to sub_693B50 (no htonl in sub_5ECD63),
+        # so they are network-order u32 (0x7F000001 for 127.0.0.1), unlike relayIpLE above.
+        cand_ip_net = struct.unpack(">I", socket.inet_aton(self.redirect_ip))[0] if relay_port else 0
+        seed = 0x5EED0000 | (room.room_id & 0xFFFF)
+        LOG.info("[room %d] all players loaded -> S->C 135 Game_RoundStart (relay=%s:%d)",
+                 room.room_id, self.redirect_ip, relay_port)
+        for member in room.members.values():
+            w = bc.PacketWriter(135, member.s2c_mode)
+            w.u32(seed)                    # mapSeed -> sub_4E07A2(+209188)
+            w.u32(member.slot)             # this[16008] -> this+64032 (localSlot)
+            w.u32(180)                     # this[16009] (*1000 ms)
+            w.u32(180)                     # this[16010] (*1000 ms)
+            w.u32(0)                       # this[16188]
+            w.u8(0)                        # flag (!=0 -> 30 ticks)
+            w.u32(relay_ip_le)             # htonl() in sub_4F2065 -> sub_5EC921 relay addr
+            w.u16(relay_port)
+            w.u8(1 if relay_port else 0)   # sub_5ECC6C udpMode
+            for k in range(10):            # fixed 10 iterations (k = 141..150)
+                if relay_port and k in room.members:
+                    w.u8(1)
+                    for _ in range(3):
+                        w.u32(cand_ip_net).u16(relay_port)
+                else:
+                    w.u8(0)
+            member.send_packet(w)
+            member.phase = "game"
+
     def create_room(self, sess: Session, char_id: int = 0, flags: int = 0) -> Room:
         self.leave_room(sess, broadcast=True)
         room_id = self.next_room_id
         self.next_room_id += 1
         sess.char_id = char_id if char_id != 12 else 0
-        room = Room(room_id=room_id, title=f"{sess.nick} 的房間", chief_uid=sess.uid, mode=flags & 0xFF)
+        room = Room(room_id=room_id, title=f"{sess.nick} 的房間", chief_uid=sess.uid, mode=flags & 0xFF,
+                    map_id=self.default_map_id, map_name=self.default_map_name)
         room.members[0] = sess
         sess.room_id = room_id
         sess.slot = 0
+        sess.team = 0
         sess.ready = False
+        sess.load_ack = False
+        sess.udp_addr = None
         sess.phase = "prepare_room"
         self.rooms[room_id] = room
         LOG.info("[%s] created room %d (%s)", sess.peer, room_id, room.title)
@@ -763,9 +1156,9 @@ class BnBServer:
 
     def join_room(self, sess: Session, room_id: int, room_no: int = 0) -> bool:
         room = self.rooms.get(room_id)
-        if room is None:
+        if room is None or room.started:
             # S->C 80 (sub_4C77C2): nonzero error codes have no extra payload
-            sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))  # CantJoinRoom
+            sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))  # CantJoinRoom / in-game
             return False
         slot = room.free_slot()
         if slot < 0:
@@ -778,7 +1171,10 @@ class BnBServer:
         room.members[slot] = sess
         sess.room_id = room_id
         sess.slot = slot
+        sess.team = slot
         sess.ready = False
+        sess.load_ack = False
+        sess.udp_addr = None
         sess.phase = "prepare_room"
         LOG.info("[%s] joined room %d at slot %d (roomNo=%d)", sess.peer, room_id, slot, room_no)
         # S->C 80 code=0 -> CNormalLobbyStrategy::sub_4CCBDD switches to stage 12.
@@ -799,18 +1195,35 @@ class BnBServer:
         old_slot = sess.slot
         sess.room_id = None
         sess.slot = -1
+        sess.team = 0
         sess.ready = False
-        if sess.phase == "prepare_room":
+        sess.load_ack = False
+        sess.udp_addr = None
+        if sess.phase in ("prepare_room", "game_loading", "game"):
             sess.phase = "lobby"
         if room is None:
             return
         room.members = {s: m for s, m in room.members.items() if m is not sess}
+        if self.udp_transport is not None:
+            proto = self.udp_transport.get_protocol()
+            if isinstance(proto, MtudpRelayProtocol):
+                proto.last_punch.pop(sess.uid, None)
         if not room.members:
             self.rooms.pop(old_room_id, None)
             LOG.info("room %d closed (empty)", old_room_id)
             return
         if room.chief_uid == sess.uid:
             room.chief_uid = next(iter(room.members.values())).uid
+        if room.started:
+            # In CGameStage (stage 13) ops 103/104 have different meanings — never send the
+            # prepare-stage leave packets mid-game. S->C 157 (sub_4ECEF0, u8 slot) marks the
+            # character disconnected (state 17) and clears its UDP peer mapping (this+3*v7+16058=-1).
+            if broadcast:
+                for member in room.members.values():
+                    member.send_packet(bc.PacketWriter(157, member.s2c_mode).u8(old_slot & 0xFF))
+            if not room.round_started and all(m.load_ack for m in room.members.values()):
+                self.send_round_start(room)
+            return
         if broadcast:
             for member in room.members.values():
                 # S->C 103 (sub_4D4154/4B789B): i8 slot<0 = leave, u32 uid, u8 banFlag, u16, u8 slot|0x80
@@ -908,6 +1321,117 @@ class ProtocolTestClient:
             self.writer = None
 
 
+def read_cuser_summary(r: bc.PacketReader) -> dict:
+    """Parse sub_4A42E8 CUser summary fields from a mode-3 S->C reader."""
+    return {
+        "nick": r.string(), "grade": r.u8(), "f48": r.u8(), "exp": r.u32(), "f84": r.u16(),
+        "lucci": r.u32(), "f120": r.u32(), "f108": r.u32(), "f72": r.u32(), "f144": r.u8(),
+        "win": r.u16(), "f192": r.u16(), "f204": r.u16(), "f216": r.u16(),
+    }
+
+
+def read_slot_accessories(r: bc.PacketReader) -> dict:
+    """Parse CSlotAccessoryPacket (0x437484) from a mode-3 S->C reader."""
+    n1 = r.u8()
+    list1 = []
+    if n1:
+        r.u8()
+        list1 = [(r.u8(), r.u16()) for _ in range(n1)]
+    n2 = r.u8()
+    list2 = []
+    if n2:
+        r.u8()
+        list2 = [(r.u32(), r.u32(), r.u32()) for _ in range(n2)]
+    f29, f30, f31, f33 = r.u8(), r.u8(), r.u8(), r.u32()
+    n3 = r.u8()
+    list3 = [(r.u32(), r.u32(), r.u32()) for _ in range(n3)]
+    return {"list1": list1, "list2": list2, "f": (f29, f30, f31, f33), "list3": list3}
+
+
+def read_game_load_map(r: bc.PacketReader) -> dict:
+    """Byte-exact parser for S->C 113 (sub_4D9F8A, standard channel mode 43..71, TW Feat15=T)."""
+    slots = []
+    for s in range(8):
+        empty = r.u8()
+        if empty:
+            slots.append({"slot": s, "occupied": False, "bits": r.raw(3)})
+        else:
+            uid = r.u32()
+            user = read_cuser_summary(r)
+            bits = r.raw(3)
+            f40 = r.u8()
+            guild = r.string()
+            f252 = r.u32()
+            acc = read_slot_accessories(r)
+            slots.append({"slot": s, "occupied": True, "uid": uid, "user": user, "bits": bits,
+                          "f40": f40, "guild": guild, "f252": f252, "acc": acc})
+    f1746 = r.u32()
+    map_id = r.u16()
+    map_name = r.string()
+    map_group = r.u32()
+    f2002 = r.u8()
+    f2041 = r.u8()
+    spawns = [(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u32()) for _ in range(r.u8())]
+    has_esfn = r.u8()
+    esfn = r.smartstream() if has_esfn else None
+    return {
+        "slots": slots, "f1746": f1746, "map_id": map_id, "map_name": map_name,
+        "map_group": map_group, "f2002": f2002, "f2041": f2041, "spawns": spawns,
+        "has_esfn": has_esfn, "esfn": esfn,
+    }
+
+
+def read_round_start(r: bc.PacketReader) -> dict:
+    """Byte-exact parser for S->C 135 (sub_4F2065)."""
+    out = {
+        "seed": r.u32(), "local_slot": r.u32(), "timer1": r.u32(), "timer2": r.u32(),
+        "f16188": r.u32(), "flag": r.u8(), "relay_ip_le": r.u32(), "relay_port": r.u16(),
+        "udp_mode": r.u8(),
+    }
+    peers = []
+    for k in range(10):
+        present = r.u8()
+        cands = [(r.u32(), r.u16()) for _ in range(3)] if present else []
+        peers.append((present, cands))
+    out["peers"] = peers
+    return out
+
+
+class UdpTestClient:
+    """Minimal MTUDP endpoint used by --self-test and unit tests to exercise the relay."""
+
+    class _Proto(asyncio.DatagramProtocol):
+        def __init__(self, owner: "UdpTestClient"):
+            self.owner = owner
+
+        def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
+            for inner in bc.udp_decode_datagram(data):
+                self.owner.queue.put_nowait((inner, addr))
+
+    def __init__(self):
+        self.transport: Optional[asyncio.DatagramTransport] = None
+        self.queue: asyncio.Queue = asyncio.Queue()
+
+    async def bind(self, host: str = "127.0.0.1") -> Tuple[str, int]:
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            lambda: UdpTestClient._Proto(self), local_addr=(host, 0))
+        self.transport = transport  # type: ignore[assignment]
+        return transport.get_extra_info("sockname")[:2]
+
+    def send_inner(self, inner: bytes, addr: Tuple[str, int]) -> None:
+        assert self.transport is not None
+        self.transport.sendto(bc.udp_encode_frame(inner), addr)
+
+    async def recv_inner(self, timeout: float = 2.0) -> Tuple[bytes, Tuple[str, int]]:
+        return await asyncio.wait_for(self.queue.get(), timeout=timeout)
+
+    def close(self) -> None:
+        if self.transport is not None:
+            self.transport.close()
+            self.transport = None
+
+
 async def client_login_and_redirect(host: str, login_port: int, account: str,
                                     expect_ip: str = "127.0.0.1") -> Tuple[ProtocolTestClient, dict]:
     """Drive one client through Stage A -> B -> op31/11 -> op4/10/12 -> op9 -> op5 -> op7."""
@@ -958,7 +1482,7 @@ async def client_login_and_redirect(host: str, login_port: int, account: str,
     n_ch = r12.u16()
     assert n_ch == len(channels)
     statuses = [r12.u16() for _ in range(n_ch)]
-    assert r12.remaining == 0 and statuses == [0] * n_ch
+    assert r12.remaining == 0 and statuses == [CHANNEL_MODE_NORMAL] * n_ch
 
     # C->S 9 (local hash 0 before sub_5D3BFC rerun) -> S->C 76 + S->C 12
     c.send(bc.PacketWriter(9, 2).u32(0))
@@ -1017,158 +1541,238 @@ async def client_enter_lobby(host: str, game_port: int, auth: dict) -> ProtocolT
 
 async def run_self_test(host: str = "127.0.0.1") -> None:
     logging.basicConfig(level=logging.WARNING)
-    server = BnBServer(redirect_ip=host, login_ip=host, login_port=0, redirect_port=0)
-    login_srv, game_srv = await server.start_listeners(host, login_port=0, game_port=0)
+    server = BnBServer(redirect_ip=host, login_ip=host, login_port=0, redirect_port=0, udp_port=0)
+    login_srv, game_srv = await server.start_listeners(host, login_port=0, game_port=0, udp_port=0)
     login_port = server.login_port
     game_port = server.redirect_port
-    async with login_srv, game_srv:
-        # 1. Error redirect injection (world=99 -> ErrCannotConnect, payload = 1 byte only)
-        c_err = ProtocolTestClient()
-        await c_err.connect(host, login_port)
-        c_err.send(bc.PacketWriter(0, 2).u32(1).u32(2).u32(3).u32(4))
-        for _ in range(4):
-            await c_err.read_s()
-        c_err.send(bc.PacketWriter(11, 2).encstring("GI=1;e", 0x11223344)
-                   .encstring("erruser", 0xAABBCCDD).raw(b"\x00" * 16).u32(0))
-        await c_err.expect(4); await c_err.expect(10); await c_err.expect(12)
-        c_err.send(bc.PacketWriter(5, 2).u8(99).u32(0))
-        _, r7e = await c_err.expect(7)
-        assert r7e.u8() == 0 and r7e.remaining == 0
-        await c_err.close()
+    try:
+        async with login_srv, game_srv:
+            # 1. Error redirect injection (world=99 -> ErrCannotConnect, payload = 1 byte only)
+            c_err = ProtocolTestClient()
+            await c_err.connect(host, login_port)
+            c_err.send(bc.PacketWriter(0, 2).u32(1).u32(2).u32(3).u32(4))
+            for _ in range(4):
+                await c_err.read_s()
+            c_err.send(bc.PacketWriter(11, 2).encstring("GI=1;e", 0x11223344)
+                       .encstring("erruser", 0xAABBCCDD).raw(b"\x00" * 16).u32(0))
+            await c_err.expect(4); await c_err.expect(10); await c_err.expect(12)
+            c_err.send(bc.PacketWriter(5, 2).u8(99).u32(0))
+            _, r7e = await c_err.expect(7)
+            assert r7e.u8() == 0 and r7e.remaining == 0
+            await c_err.close()
 
-        # 2. Full login -> redirect for two players
-        _, auth1 = await client_login_and_redirect(host, login_port, "tester", expect_ip=host)
-        _, auth2 = await client_login_and_redirect(host, login_port, "friend", expect_ip=host)
-        assert auth1["game_port"] == game_port
+            # 2. Full login -> redirect for two players
+            _, auth1 = await client_login_and_redirect(host, login_port, "tester", expect_ip=host)
+            _, auth2 = await client_login_and_redirect(host, login_port, "friend", expect_ip=host)
+            assert auth1["game_port"] == game_port
 
-        # 3. Channel reconnect + C->S 6 -> S->C 16
-        g1 = await client_enter_lobby(host, game_port, auth1)
-        g2 = await client_enter_lobby(host, game_port, auth2)
+            # 3. Channel reconnect + C->S 6 -> S->C 16
+            g1 = await client_enter_lobby(host, game_port, auth1)
+            g2 = await client_enter_lobby(host, game_port, auth2)
 
-        # 4. Lobby resource pulls: C->S 276/278/281 -> S->C 193/200/210 (smartstream, NO hasUpdate)
-        g1.send(bc.PacketWriter(278, 2))
-        _, r200 = await g1.expect(200)
-        st_items = br.decode_stringtable(r200.smartstream())
-        assert r200.remaining == 0 and len(st_items) == 114
-        g1.send(bc.PacketWriter(276, 2))
-        _, r193 = await g1.expect(193)
-        assert r193.smartstream() == b"\x00\x00" and r193.remaining == 0
-        g1.send(bc.PacketWriter(281, 2))
-        _, r210 = await g1.expect(210)
-        assert br.decode_packagemap(r210.smartstream()) == [] and r210.remaining == 0
+            # 4. Lobby resource pulls: C->S 276/278/281 -> S->C 193/200/210 (smartstream, NO hasUpdate)
+            g1.send(bc.PacketWriter(278, 2))
+            _, r200 = await g1.expect(200)
+            st_items = br.decode_stringtable(r200.smartstream())
+            assert r200.remaining == 0 and len(st_items) == 114
+            g1.send(bc.PacketWriter(276, 2))
+            _, r193 = await g1.expect(193)
+            assert r193.smartstream() == b"\x00\x00" and r193.remaining == 0
+            g1.send(bc.PacketWriter(281, 2))
+            _, r210 = await g1.expect(210)
+            assert br.decode_packagemap(r210.smartstream()) == [] and r210.remaining == 0
 
-        # 5. C->S 40 lobby enter -> S->C 50 + 20 + 21
-        g1.send(bc.PacketWriter(40, 2).u8(0))
-        _, r50 = await g1.expect(50)
-        while r50.remaining:
-            r50.u32()
-            r50.raw(15)
-        _, r20 = await g1.expect(20)
-        for _ in range(r20.u8()):
-            r20.u32(); r20.u16()
-        assert r20.remaining == 0
-        _, r21 = await g1.expect(21)
-        prefix = r21.string()
-        assert prefix.startswith("//")
-        r21.string()
-        assert r21.u8() == 1 and r21.remaining == 0
+            # 5. C->S 40 lobby enter -> S->C 50 + 20 + 21
+            g1.send(bc.PacketWriter(40, 2).u8(0))
+            _, r50 = await g1.expect(50)
+            while r50.remaining:
+                r50.u32()
+                r50.raw(15)
+            _, r20 = await g1.expect(20)
+            for _ in range(r20.u8()):
+                r20.u32(); r20.u16()
+            assert r20.remaining == 0
+            _, r21 = await g1.expect(21)
+            prefix = r21.string()
+            assert prefix.startswith("//")
+            r21.string()
+            assert r21.u8() == 1 and r21.remaining == 0
 
-        # 6. Public chat broadcast C->S 16 -> S->C 21 on both lobby clients; whisper miss -> S->C 24
-        g1.send(bc.PacketWriter(16, 2).string("哈囉爆爆王"))
-        for g in (g1, g2):
-            _, rc = await g.expect(21)
-            assert rc.string() == "tester : 哈囉爆爆王"
-            assert rc.u8() == 0 and rc.remaining == 0
-        g1.send(bc.PacketWriter(20, 2).string("offline_nick").string("在嗎"))
-        _, rw = await g1.expect(24)
-        assert rw.u8() == 0 and rw.string() == "offline_nick" and rw.remaining == 0
-        g1.send(bc.PacketWriter(71, 2).u8(0))
-        _, r71 = await g1.expect(71)
-        assert r71.u8() == 1 and r71.string() == "tester"
-        r71.u8(); r71.u32(); r71.string(); r71.u16(); r71.string()
-        assert r71.remaining == 0
+            # 6. Public chat broadcast C->S 16 -> S->C 21 on both lobby clients; whisper miss -> S->C 24
+            g1.send(bc.PacketWriter(16, 2).string("哈囉爆爆王"))
+            for g in (g1, g2):
+                _, rc = await g.expect(21)
+                assert rc.string() == "tester : 哈囉爆爆王"
+                assert rc.u8() == 0 and rc.remaining == 0
+            g1.send(bc.PacketWriter(20, 2).string("offline_nick").string("在嗎"))
+            _, rw = await g1.expect(24)
+            assert rw.u8() == 0 and rw.string() == "offline_nick" and rw.remaining == 0
+            g1.send(bc.PacketWriter(71, 2).u8(0))
+            _, r71 = await g1.expect(71)
+            assert r71.u8() == 1 and r71.string() == "tester"
+            r71.u8(); r71.u32(); r71.string(); r71.u16(); r71.string()
+            assert r71.remaining == 0
 
-        # 7. Create room C->S 81 -> S->C 79 + 93 + 102 + 104
-        g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
-        _, r79 = await g1.expect(79)
-        assert r79.u8() == 0
-        chief_slot = r79.u16()
-        room_id = r79.u32()
-        r79.u8(); r79.u8(); r79.u8()
-        assert r79.remaining == 0 and chief_slot == 0
+            # 7. Create room C->S 81 -> S->C 79 + 93 + 102 + 104
+            g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
+            _, r79 = await g1.expect(79)
+            assert r79.u8() == 0
+            chief_slot = r79.u16()
+            room_id = r79.u32()
+            r79.u8(); r79.u8(); r79.u8()
+            assert r79.remaining == 0 and chief_slot == 0
 
-        _, r93 = await g1.expect(93)
-        assert r93.string() == "tester 的房間"
-        r93.string(); r93.u8(); r93.u8()
-        assert r93.remaining == 0
+            _, r93 = await g1.expect(93)
+            assert r93.string() == "tester 的房間"
+            r93.string(); r93.u8(); r93.u8()
+            assert r93.remaining == 0
 
-        _, r102 = await g1.expect(102)
-        slot0 = r102.u8(); uid0 = r102.u32(); f16 = r102.u8()
-        r102.u8(); r102.u8(); r102.u8()
-        if f16:
-            r102.u8()
-        bits0 = r102.raw(3)
-        assert r102.string() == "tester"
-        r102.u8(); r102.u8(); r102.u32(); r102.u16()
-        r102.u32(); r102.u32(); r102.u32(); r102.u32()
-        r102.u8(); r102.u16(); r102.u16(); r102.u16(); r102.u16()
-        r102.u32(); r102.u8()
-        r102.string(); r102.u32()   # TW Feat(15)=T
-        n1 = r102.u8()
-        if n1:
-            r102.u8()
-            for _ in range(n1):
-                r102.u8(); r102.u16()
-        n2 = r102.u8()
-        if n2:
-            r102.u8()
-            for _ in range(n2):
+            _, r102 = await g1.expect(102)
+            slot0 = r102.u8(); uid0 = r102.u32(); f16 = r102.u8()
+            r102.u8(); r102.u8(); r102.u8()
+            if f16:
+                r102.u8()
+            bits0 = r102.raw(3)
+            assert r102.string() == "tester"
+            r102.u8(); r102.u8(); r102.u32(); r102.u16()
+            r102.u32(); r102.u32(); r102.u32(); r102.u32()
+            r102.u8(); r102.u16(); r102.u16(); r102.u16(); r102.u16()
+            r102.u32(); r102.u8()
+            r102.string(); r102.u32()   # TW Feat(15)=T
+            n1 = r102.u8()
+            if n1:
+                r102.u8()
+                for _ in range(n1):
+                    r102.u8(); r102.u16()
+            n2 = r102.u8()
+            if n2:
+                r102.u8()
+                for _ in range(n2):
+                    r102.u32(); r102.u32(); r102.u32()
+            r102.u8(); r102.u8(); r102.u8(); r102.u32()
+            for _ in range(r102.u8()):
                 r102.u32(); r102.u32(); r102.u32()
-        r102.u8(); r102.u8(); r102.u8(); r102.u32()
-        for _ in range(r102.u8()):
-            r102.u32(); r102.u32(); r102.u32()
-        assert r102.remaining == 0 and slot0 == 0 and len(bits0) == 3
+            assert r102.remaining == 0 and slot0 == 0 and len(bits0) == 3
 
-        _, r104 = await g1.expect(104)
-        assert r104.u8() == 0
-        r104.raw(3)
-        assert r104.u8() == 0 and r104.remaining == 0
+            _, r104 = await g1.expect(104)
+            assert r104.u8() == 0
+            r104.raw(3)
+            assert r104.u8() == 0 and r104.remaining == 0
 
-        # 8. Second player joins room C->S 76 -> S->C 80(0) + 93 + 2x102 + 2x104;
-        #    owner g1 receives newcomer's 102 + 104.
-        g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
-        _, r80 = await g2.expect(80)
-        assert r80.u8() == 0 and r80.remaining == 0
-        await g2.expect(93)
-        for _ in range(2):
-            await g2.expect(102)
-        for _ in range(2):
-            await g2.expect(104)
-        await g1.expect(102)
-        await g1.expect(104)
+            # 8. Second player joins room C->S 76 -> S->C 80(0) + 93 + 2x102 + 2x104;
+            #    owner g1 receives newcomer's 102 + 104.
+            g2.send(bc.PacketWriter(76, 2).u16(0).u32(room_id).u8(0))
+            _, r80 = await g2.expect(80)
+            assert r80.u8() == 0 and r80.remaining == 0
+            await g2.expect(93)
+            for _ in range(2):
+                await g2.expect(102)
+            for _ in range(2):
+                await g2.expect(104)
+            await g1.expect(102)
+            await g1.expect(104)
 
-        # 9. Ready toggle C->S 90 -> S->C 107 broadcast to both room members
-        g2.send(bc.PacketWriter(90, 2).u8((1 << 4) | 1))
-        for g in (g1, g2):
-            _, r107 = await g.expect(107)
-            assert r107.u8() == 0x11 and r107.remaining == 0
+            # 9. Start before friend is ready -> S->C 112 code 2 (AllMustReady)
+            g1.send(bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0))
+            _, r112 = await g1.expect(112)
+            assert r112.u8() == 2 and r112.remaining == 0
 
-        # 10. Join failure path: nonexistent room -> S->C 80 nonzero (after g2 leaves room by disconnect)
-        await g2.close()
-        await g1.close()
+            # 10. Ready toggle C->S 90 -> S->C 107 broadcast to both room members
+            g2.send(bc.PacketWriter(90, 2).u8((1 << 4) | 1))
+            for g in (g1, g2):
+                _, r107 = await g.expect(107)
+                assert r107.u8() == 0x11 and r107.remaining == 0
+
+            # 11. Chief C->S 93 -> S->C 109 + 113 (Game_LoadMap) + 182 on both clients
+            g1.send(bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0))
+            for g, my_slot in ((g1, 0), (g2, 1)):
+                _, r109 = await g.expect(109)
+                assert r109.u16() == 298 and r109.u32() == 0 and r109.remaining == 0
+                _, r113 = await g.expect(113)
+                lm = read_game_load_map(r113)
+                assert r113.remaining == 0
+                assert (lm["map_id"], lm["map_name"]) == (298, "Village00")
+                assert [s["occupied"] for s in lm["slots"]] == [True, True] + [False] * 6
+                assert lm["slots"][0]["user"]["nick"] == "tester"
+                assert lm["slots"][1]["user"]["nick"] == "friend"
+                assert len(lm["spawns"]) == 8
+                assert lm["spawns"][0][2] == 0 and lm["spawns"][2][2] == 0xFF
+                assert lm["has_esfn"] == 1 and lm["esfn"] == br.load_local_payload("esfn.ssd")
+                _, r182 = await g.expect(182)
+                assert r182.remaining == 0
+
+            # 12. Each C->S 145 broadcasts S->C 136 (slot load-done); only after BOTH ack
+            # does the server emit S->C 135 Game_RoundStart on both clients.
+            g1.send(bc.PacketWriter(145, 2).u8(1))
+            for g in (g1, g2):
+                _, r136 = await g.expect(136)
+                assert r136.u8() == 0 and r136.remaining == 0
+            g2.send(bc.PacketWriter(145, 2).u8(1))
+            for g, my_slot in ((g1, 0), (g2, 1)):
+                _, r136 = await g.expect(136)
+                assert r136.u8() == 1 and r136.remaining == 0
+                _, r135 = await g.expect(135)
+                rs = read_round_start(r135)
+                assert r135.remaining == 0 and rs["local_slot"] == my_slot
+                assert rs["relay_port"] == server.udp_port
+                assert socket.inet_ntoa(struct.pack("<I", rs["relay_ip_le"])) == host
+                assert [p[0] for p in rs["peers"]] == [1, 1] + [0] * 8
+                assert rs["peers"][0][1][0] == (struct.unpack(">I", socket.inet_aton(host))[0], server.udp_port)
+
+            # 13. Live MTUDP relay: native 8B-prefixed hole punch + game op 2 broadcast + bad CRC drop
+            u1, u2 = UdpTestClient(), UdpTestClient()
+            try:
+                await u1.bind(host); await u2.bind(host)
+                relay = (host, server.udp_port)
+                room_obj = server.rooms[room_id]
+                uid1 = room_obj.members[0].uid
+                uid2 = room_obj.members[1].uid
+                # Hole punch with native relay prefix [sender_uid, target_uid] + [0x00, slot]
+                u1.send_inner(struct.pack(">II", uid1, uid2) + b"\x00\x00", relay)
+                u2.send_inner(struct.pack(">II", uid2, uid1) + b"\x00\x01", relay)
+                punch_at_2, _ = await u2.recv_inner()
+                punch_at_1, _ = await u1.recv_inner()
+                assert punch_at_2 == b"\x00\x00" and punch_at_1 == b"\x00\x01"
+                # Game UDP op 2 (TileSync2, 9B total incl op) from slot 0 -> delivered verbatim to slot 1
+                op2_body = bc.PacketWriter(2, 0).u8(0).u8(0x10).u8(7).u16(3).u16(4).body()
+                u1.send_inner(struct.pack(">II", uid1, uid2) + b"\x01\x00" + op2_body, relay)
+                fwd, src = await u2.recv_inner()
+                assert fwd == b"\x01\x00" + op2_body and src[0] == host
+                # Corrupted CRC-8 datagram must be rejected (no relay delivery)
+                bad = bytearray(bc.udp_encode_frame(b"\x01\x00" + op2_body))
+                bad[-1] ^= 0xFF
+                u1.transport.sendto(bytes(bad), relay)
+                ping = bc.udp_encode_frame(b"\x04\x00")
+                u1.transport.sendto(ping, relay)
+                pong, _ = await u1.recv_inner()
+                assert pong == b"\x04"
+                assert u2.queue.empty()
+            finally:
+                u1.close(); u2.close()
+
+            await g2.close()
+            await g1.close()
+    finally:
+        server.close_udp()
     print("SELF-TEST PASSED: Login(StageA/B, op4/10/12/9/76/5/7) -> Channel(StageA, op6/16, "
           "276/278/281->193/200/210, op40->50/20/21, chat/whisper/whereis, "
-          "create/join room 79/80/93/102/104, ready 90->107) — all frames byte-exact consumed")
+          "create/join room 79/80/93/102/104, start 112/93->109/113/182->145->135, "
+          "MTUDP relay punch/game/CRC8) — all frames byte-exact consumed")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="BnB TW reference login + channel/lobby/room server")
+    ap = argparse.ArgumentParser(description="BnB TW reference login + channel/lobby/room/game + MTUDP relay server")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8510, help="login TCP port")
     ap.add_argument("--game-port", type=int, default=8520, help="redirected channel/lobby TCP port")
+    ap.add_argument("--udp-port", type=int, default=8521, help="MTUDP game relay port (0 = ephemeral)")
+    ap.add_argument("--no-udp", action="store_true", help="disable MTUDP relay (S->C 135 relayIp=0)")
     ap.add_argument("--login-ip", default="127.0.0.1", help="IP written into multisvr.ssd sync")
-    ap.add_argument("--redirect-ip", default=None, help="IP written into S->C 7 (default: --login-ip)")
+    ap.add_argument("--redirect-ip", default=None, help="IP written into S->C 7 and S->C 135 (default: --login-ip)")
     ap.add_argument("--channel-name", default="新手頻道 1", help="channel title sent in S->C 16")
+    ap.add_argument("--map-id", type=int, default=298, help="default Fx.idx mapId (298 = Village00, 18 = Camp01)")
+    ap.add_argument("--allow-solo", action="store_true", help="allow chief to start with 1 player")
+    ap.add_argument("--auto-start", action="store_true", help="auto-start once all non-chief players are ready")
     ap.add_argument("--no-force-sync", action="store_true", help="only push Stage B resources when client version differs")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
@@ -1180,13 +1784,21 @@ def main() -> None:
     async def _serve():
         server = BnBServer(login_ip=args.login_ip, login_port=args.port,
                            redirect_ip=args.redirect_ip or args.login_ip, redirect_port=args.game_port,
-                           force_resource_sync=not args.no_force_sync, channel_name=args.channel_name)
+                           udp_port=None if args.no_udp else args.udp_port,
+                           force_resource_sync=not args.no_force_sync, channel_name=args.channel_name,
+                           allow_solo=args.allow_solo, auto_start=args.auto_start, map_id=args.map_id)
         login_srv, game_srv = await server.start_listeners(args.host)
         LOG.info("BnB TW login server listening on %s:%d", args.host, server.login_port)
         LOG.info("BnB TW channel/lobby server listening on %s:%d (advertised %s:%d)",
                  args.host, server.redirect_port, server.redirect_ip, server.redirect_port)
-        async with login_srv, game_srv:
-            await asyncio.gather(login_srv.serve_forever(), game_srv.serve_forever())
+        if server.udp_port is not None:
+            LOG.info("BnB TW MTUDP game relay listening on %s:%d/udp (advertised %s:%d)",
+                     args.host, server.udp_port, server.redirect_ip, server.udp_port)
+        try:
+            async with login_srv, game_srv:
+                await asyncio.gather(login_srv.serve_forever(), game_srv.serve_forever())
+        finally:
+            server.close_udp()
 
     asyncio.run(_serve())
 

@@ -328,3 +328,90 @@ def build_stage_b_update(has_update: bool, payload: bytes | None, mode: int = 2)
     if not has_update or payload is None:
         return bc.encode_u8(0, mode)
     return bc.encode_u8(1, mode) + bc.smartstream_encode_packet(payload, mode)
+
+
+def nx_idx_decrypt(blob: bytes, iv: int | None = None) -> bytes:
+    """Decrypt a Nexon .idx index blob (sub_673110).
+
+    Chained LE-u32 XOR: out[0] = iv ^ in[0]; out[i] = out[i-1] ^ in[i]; trailing 1..3
+    bytes XOR with the low bytes of out[n4-1]. In the v15 format plaintext[0] == 0, so
+    when `iv` is None it is recovered directly from ciphertext[0].
+    """
+    if len(blob) < 8:
+        raise ResourceFormatError(".idx too short")
+    n4 = len(blob) // 4
+    if iv is None:
+        iv = struct.unpack_from("<I", blob, 0)[0]
+    out = bytearray(len(blob))
+    prev = iv & 0xFFFFFFFF
+    for i in range(n4):
+        w = struct.unpack_from("<I", blob, 4 * i)[0] ^ prev
+        struct.pack_into("<I", out, 4 * i, w)
+        prev = w
+    for j in range(len(blob) & 3):
+        out[4 * n4 + j] = blob[4 * n4 + j] ^ ((prev >> (8 * j)) & 0xFF)
+    return bytes(out)
+
+
+def decode_nx_idx(blob: bytes, iv: int | None = None) -> List[Dict[str, object]]:
+    """Parse decrypted .idx entries in archive enumeration order (sub_6749C0).
+
+    v15 header: u32 0, u32 15, u32 count; each entry:
+      u32 nameLen (<0x80), char name[nameLen], u32 a, u32 b, u32 c, u32 flags.
+    """
+    data = nx_idx_decrypt(blob, iv)
+    w0, w1, count = struct.unpack_from("<III", data, 0)
+    if w0 != 0 or w1 != 15:
+        raise ResourceFormatError(f"unsupported .idx header ({w0:#x}, {w1:#x})")
+    pos = 12
+    entries: List[Dict[str, object]] = []
+    for _ in range(count):
+        if pos + 4 > len(data):
+            raise ResourceFormatError("truncated .idx entry length")
+        (nlen,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        if not (0 < nlen < 0x80) or pos + nlen + 16 > len(data):
+            raise ResourceFormatError(f"invalid .idx name length {nlen} at {pos - 4}")
+        name = data[pos:pos + nlen].decode("cp950", errors="replace")
+        pos += nlen
+        a, b, c, flags = struct.unpack_from("<IIII", data, pos)
+        pos += 16
+        entries.append({"name": name, "a": a, "b": b, "c": c, "flags": flags})
+    if pos != len(data):
+        raise ResourceFormatError(f".idx trailing {len(data) - pos} bytes")
+    return entries
+
+
+def load_map_table(root: str = REPO_ROOT, archives: Tuple[str, ...] = ("Fx", "CharTE", "EmoTE")) -> List[Dict[str, object]]:
+    """Reproduce CGameMapInfoList::sub_4E8597 mapId -> filename ordering.
+
+    The client iterates mounted .idd archives in order and appends every entry whose
+    path starts with "Map/" (case-insensitive) that can be opened via CData, stripping
+    the 4-byte "Map/" prefix (sub_4411A7). sub_4E7DCE(mapId) returns that stripped name,
+    and S->C 113 checks strncmp(localName, rxMapName, strlen(rxMapName)) == 0.
+    """
+    maps: List[Dict[str, object]] = []
+    for arc in archives:
+        idx_path = os.path.join(root, f"{arc}.idx")
+        if not os.path.exists(idx_path):
+            continue
+        with open(idx_path, "rb") as fp:
+            entries = decode_nx_idx(fp.read())
+        for ent in entries:
+            full = str(ent["name"])
+            if full.lower().startswith("map/"):
+                short = full[4:]
+                # Loose files under extracted/Fx/Map carry the .i16 extension.
+                if not short.lower().endswith(".i16") and os.path.exists(
+                        os.path.join(root, "extracted", arc, full + ".i16")):
+                    short_i16 = short + ".i16"
+                else:
+                    short_i16 = short
+                maps.append({
+                    "map_id": len(maps),
+                    "archive": arc,
+                    "path": full,
+                    "name": short,
+                    "file": short_i16,
+                })
+    return maps

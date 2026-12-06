@@ -211,8 +211,9 @@ class TestInspector(unittest.TestCase):
         d10 = self.dec.decode(10, bc.PacketWriter(10, 3).u8(1).smartstream(ch_pl).body()[2:], 3, "s2c")
         self.assertIn("channel2 (2 channels", d10["fields"][1]["value"])
         self.assertEqual(d10["consumed"], d10["total"])
-        d12 = self.dec.decode(12, bc.PacketWriter(12, 3).u16(2).u16(0).u16(1).body()[2:], 3, "s2c")
-        self.assertEqual(d12["fields"][1]["value"], [0, 1])
+        d12 = self.dec.decode(12, bc.PacketWriter(12, 3).u16(3).u16(0).u16(43).u16(55).body()[2:], 3, "s2c")
+        self.assertEqual(d12["fields"][1]["num"], [0, 43, 55])
+        self.assertEqual(d12["fields"][1]["value"], ["0", "43(std8)", "55(std8,detail3,gradeCheck)"])
         self.assertEqual(d12["consumed"], d12["total"])
 
         # C->S 6 channel transfer auth + C->S 5 select + S->C 200 stringtable
@@ -225,6 +226,78 @@ class TestInspector(unittest.TestCase):
                                .smartstream(br.load_local_payload("stringtable.ini")).body()[2:], 3, "s2c")
         self.assertIn("stringtable (114 items)", d200["fields"][0]["value"])
         self.assertEqual(d200["consumed"], d200["total"])
+
+
+    def test_game_load_round_start_and_relay_udp(self):
+        import emu_server as emu
+
+        class _Sink:
+            def is_closing(self):
+                return False
+
+            def write(self, _data):
+                pass
+
+        srv = emu.BnBServer(redirect_ip="10.20.30.40", login_ip="10.20.30.40", udp_port=8521)
+        s1 = emu.Session(writer=_Sink(), peer="10.0.0.1:1000", uid=1001, nick="hostp", slot=0)
+        s2 = emu.Session(writer=_Sink(), peer="10.0.0.2:1001", uid=1002, nick="guestp", slot=1, team=1, ready=True)
+        room = emu.Room(room_id=7, title="t", chief_uid=1001, map_id=298, map_name="Village00",
+                        members={0: s1, 1: s2}, started=True)
+
+        captured = {}
+        orig_send = emu.Session.send_packet
+
+        def cap(sess, w):
+            captured[w.opcode] = w.body()[2:]
+
+        emu.Session.send_packet = cap
+        try:
+            srv.send_game_load_map(s1, room)
+            srv.send_round_start(room)
+        finally:
+            emu.Session.send_packet = orig_send
+
+        d113 = self.dec.decode(113, captured[113], 3, "s2c")
+        self.assertTrue(d113["verified_layout"])
+        self.assertEqual(d113["consumed"], d113["total"])
+        by_name = {f["name"]: f["value"] for f in d113["fields"]}
+        self.assertEqual(by_name["mapId"], "298 (Village00)")
+        self.assertEqual(by_name["slot[1].nick"], "guestp")
+        self.assertTrue(by_name["mapNameValid"].startswith("OK"))
+
+        d135 = self.dec.decode(135, captured[135], 3, "s2c")
+        self.assertTrue(d135["verified_layout"])
+        self.assertEqual(d135["consumed"], d135["total"])
+        b135 = {f["name"]: f["value"] for f in d135["fields"]}
+        self.assertEqual(b135["relayIp"], "10.20.30.40")
+        self.assertEqual(b135["localSlot"], 1)  # s2 (slot=1) was last iterated in send_round_start
+        self.assertEqual(b135["peer[0].candidates"], ["10.20.30.40:8521"] * 3)
+
+        # Bad map name must be flagged as InvalidMapReturnToLobby
+        bad = bytearray(captured[113])
+        # Rebuild via writer with mismatched name to test the check without offset math
+        room_bad = emu.Room(room_id=7, title="t", chief_uid=1001, map_id=298, map_name="Camp01",
+                            members={0: s1}, started=True)
+        emu.Session.send_packet = cap
+        try:
+            srv.send_game_load_map(s1, room_bad)
+        finally:
+            emu.Session.send_packet = orig_send
+        d_bad = self.dec.decode(113, captured[113], 3, "s2c")
+        b_bad = {f["name"]: f["value"] for f in d_bad["fields"]}
+        self.assertIn("MISMATCH", b_bad["mapNameValid"])
+
+        # MTUDP native relay prefix + op 2 game packet, plus bare 2-byte NAT punch
+        op2 = bc.PacketWriter(2, 0).u8(0).u8(0x10).u8(7).u16(3).u16(4).body()
+        dgram = bc.udp_encode_frame(struct.pack(">II", 1001, 1002) + b"\x01\x00" + op2)
+        recs = bi.decode_udp_datagram(self.dec, dgram, direction="c2s")
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((recs[0]["relay_sender_uid"], recs[0]["relay_target_token"]), (1001, 1002))
+        self.assertEqual((recs[0]["peer_type"], recs[0]["opcode"]), ("Game", 2))
+        self.assertEqual(recs[0]["decoded"]["consumed"], 7)
+
+        nat = bi.decode_udp_datagram(self.dec, bc.udp_encode_frame(b"\x00\x01"))
+        self.assertEqual((nat[0]["peer_type"], nat[0]["peer_slot"]), ("NAT", 1))
 
 
 if __name__ == "__main__":

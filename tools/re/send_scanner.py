@@ -42,6 +42,7 @@ WRITERS = {
 SENDERS = {
     0x57B757: 'queueSend', 0x57B769: 'sendNow',
     0x5D842A: 'queueSend_facade', 0x5D8407: 'sendNow_facade',
+    0x5D8174: 'channel_send_throttled',
     0x57B792: 'udpBroadcast', 0x57B7A0: 'udpBroadcast',
     0x699B50: 'sock_queueSend', 0x699E70: 'sock_sendNormal', 0x699F40: 'sock_sendConnect',
     0x5ECA87: 'udpMan_broadcast', 0x5ECB1E: 'udpMan_unicast',

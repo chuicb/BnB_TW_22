@@ -169,7 +169,7 @@ def render(db: dict) -> str:
             if e.get("verified_layout"):
                 vl = e["verified_layout"]
                 lines.append(f"- **人工審計線路版面（TW，`{vl['func']}`）**：")
-                lines.append("  ```text\n  " + "\n  ".join(vl["fields"]) + "\n  ```")
+                lines.append("  ```text\n  " + ("\n  ".join(vl["fields"]) if vl["fields"] else "(empty payload)") + "\n  ```")
                 if vl.get("note"):
                     lines.append(f"  - 備註：{vl['note']}")
             merged = {}
@@ -261,7 +261,7 @@ def render(db: dict) -> str:
             if e.get("verified_layout"):
                 vl = e["verified_layout"]
                 lines.append(f"- **人工審計線路版面（TW，`{vl['func']}`）**：")
-                lines.append("  ```text\n  " + "\n  ".join(vl["fields"]) + "\n  ```")
+                lines.append("  ```text\n  " + ("\n  ".join(vl["fields"]) if vl["fields"] else "(empty payload)") + "\n  ```")
                 if vl.get("note"):
                     lines.append(f"  - 備註：{vl['note']}")
             merged = {}
@@ -325,7 +325,7 @@ def main() -> None:
     os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
     out_path = os.path.join(ROOT, "docs", "BnB_TW_22_協定規格書.md")
     with open(out_path, "w", encoding="utf-8") as fp:
-        fp.write(full)
+        fp.write("\n".join(line.rstrip() for line in full.splitlines()) + "\n")
     print(f"Wrote {out_path}: {len(full):,} chars, {full.count(chr(10)):,} lines")
 
 
