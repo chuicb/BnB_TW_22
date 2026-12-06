@@ -12179,7 +12179,7 @@
     {
      "proto": "TCP",
      "name": "Game_SlotEvent10",
-     "desc": "對局槽位事件佇列（sub_4E8DC1 ← sub_4E9399：u8 slot|a<<4, u16 b, 4×u8, u16 c → 10B）",
+     "desc": "對局槽位事件佇列（sub_4E8DC1 ← sub_4E9399：u8 slot|a<<4, u16 b, 4×u8, u16 c → 9B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -12262,7 +12262,7 @@
        "u8 v3",
        "u16 c"
       ],
-      "note": "10B per-slot queue flushed by sub_4E9399."
+      "note": "9B per-slot queue flushed by sub_4E9399."
      }
     }
    ],
@@ -12754,7 +12754,7 @@
        "u8 toCol",
        "u8 slot"
       ],
-      "note": "6B. Sent only after >5 consecutive identical push frames (anti-jitter). Client did NOT move the object locally: server must broadcast S2C 140 (same 6B) to ALL members including sender."
+      "note": "6B. Sent only after >5 consecutive identical push frames (anti-jitter). Client did NOT move the object locally: server must broadcast S2C 140 (same 6B) to ALL members including sender. Server validates against .i16 MovableBox list (sub_4E7716/sub_4E3C56): matching objKey at (fromRow,fromCol), Manhattan dist 1, target in bounds & not static wall / occupied by box, bomb or player."
      }
     }
    ],
@@ -17053,7 +17053,7 @@
     {
      "proto": "TCP",
      "name": "Game_SlotEvent9",
-     "desc": "對局槽位事件佇列（sub_4E8E54 ← sub_4E9399：u8 slot|a<<4, 5×u8, u16 b → 9B）",
+     "desc": "對局槽位事件佇列（sub_4E8E54 ← sub_4E9399：u8 slot|a<<4, 5×u8, u16 b → 8B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17136,7 +17136,7 @@
        "u8 v4",
        "u16 b"
       ],
-      "note": "9B per-slot queue flushed by sub_4E9399."
+      "note": "8B per-slot queue flushed by sub_4E9399."
      }
     }
    ],

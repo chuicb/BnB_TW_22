@@ -9,9 +9,10 @@
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
 > - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap` / `esfn`）、`Fx.idx` v15 鏈式 XOR 解碼與地圖表（319 張 `mapId` → 名稱）與 Stage B 封包產生器
-> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推物件含發送者、`112→139` 依玩家位置推斷踢球方向、`120→145` 排除發送者、`113→144` 受困死亡重打包與 `act=4` `instId` 防雙吃）、回合結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
+> - `server/bnb_map.py`：`CData` 串流密碼／CRC-32（MSB-first `0x04C11DB7`）與 `.i16` 地圖完整解碼器（`ObjectTable`／`TileInfoList`／15×13 三層格網／出生點／地圖腳本／道具權重／Bonus 寶物點），`mmap` 唯讀 `Fx.idd`，319/319 張地圖 CRC 與 EOF 全數通過
+> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推 MovableBox 含發送者（`.i16` 硬牆／`objKey`／曼哈頓距 1／玩家佔格仲裁）、`112→139` 依玩家位置推斷踢球方向（含硬牆阻擋）、`120→145` 排除發送者、`113→144` 受困死亡重打包與 `act=4` `instId` 防雙吃；出生點由 `.i16` 設定）、最後存活隊伍／玩家自動延遲結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
 > - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/125/135/137–142/144–146/149/151/153/154/156/165–167/170/171/173/174/180/181/190/191 與 C→S 6/64/75/76/78/80/87/95/107–113/120/126/129–131/134/136–138/141–143/145/147–149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識）
-> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_inspect.py`（**8/8**）、`test_emu_server.py`（**9/9**），共 **41/41** 全部通過；`emu_server.py --self-test` 通過
+> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**9/9**）、`test_emu_server.py`（**12/12**），共 **52/52** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
 
@@ -793,7 +794,7 @@ if hasEsfn != 0: smartstream(esfn.ssd 內層 25B)
 ```
 
 1. **地圖名稱前綴門檻（`strncmp`）**：客戶端以 `mapId` 查 `sub_4E7DCE(mapId)`（對應 `Fx.idx` 中 `Map/<Name>.i16`），執行 `strncmp(rxMapName, localName, strlen(rxMapName)) == 0`。**`rxMapName` 必須是本地地圖名的前綴且不可為空**（例如 `mapId=298 → "Village00"`、`18 → "Camp01"`、`318 → "Xmas19"`）；若填錯或填 `"Map/Village00"`，客戶端彈出 `InvalidMapReturnToLobby` 退回大廳。
-2. **出生點槽位門檻（`sub_4D2A35(k)==1`，k=0..7）**：客戶端對 8 個槽位逐一檢查 `j[489 + 3*k] != -1` 恰好對應槽位是否佔用。**最安全的送法是 `spawnCount = 8`**：佔用槽送 `(s, s, s, s, 0, u32(0))`，空槽送 `(s, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF)`。空槽的 `val` 必須為 `-1`（`0xFFFFFFFF`），否則會以 `NULL` 進入 `sub_4A43EF`。
+2. **出生點槽位門檻（`sub_4D2A35(k)==1`，k=0..7）**：客戶端對 8 個槽位逐一檢查 `j[489 + 3*k] != -1` 恰好對應槽位是否佔用。**最安全的送法是 `spawnCount = 8`**：佔用槽送 `(s, s, spawnIdx, spawnIdx, 0, u32(0))`（`emu_server.py` 載入 `.i16` 後取 `spawnIdx = s % len(spawns)`，並以同一出生點像素初始化伺服器端 `player_pos`），空槽送 `(s, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF)`。空槽的 `val` 必須為 `-1`（`0xFFFFFFFF`），否則會以 `NULL` 進入 `sub_4A43EF`。
 
 #### (5) S→C 135 `Game_RoundStart`（`sub_4F2065`）——同封包內兩種 IP 位元組序
 
@@ -823,12 +824,12 @@ u8 udpMode
 
 | C→S | 發送端是否已本地預測 | 伺服器回應（S→C） | 廣播對象與仲裁重點 |
 |---:|---|---|---|
-| **107** 放水球（`0x4E8AEF`） | 普通放置：**已預測**（`bombKey=-1`）<br>踢／丟（`flags&0x20`）：**未執行** | **138**（`0x4EC331`）：22B 基礎（`b5` +3B，`sub∈{1,2}` +1B），補上 `u16 bombKey` | **全員（含發送者）**；以 `(slot,bombId)` 去重冪等、拒絕越界／重疊／受困死亡放球；發送者收到後以 `isLocal==0` 把預測水球綁定到 `bombKey`（`CGOBomb+112`） |
+| **107** 放水球（`0x4E8AEF`） | 普通放置：**已預測**（`bombKey=-1`）<br>踢／丟（`flags&0x20`）：**未執行** | **138**（`0x4EC331`）：22B 基礎（`b5` +3B，`sub∈{1,2}` +1B），補上 `u16 bombKey` | **全員（含發送者）**；以 `(slot,bombId)` 去重冪等、拒絕越界／`.i16` 靜態硬牆／同格活水球／受困死亡放球（FixedBox 可被頂格放水球）；發送者收到後以 `isLocal==0` 把預測水球綁定到 `bombKey`（`CGOBomb+112`） |
 | **109** 中鏢／卡牆（`0x443339`） | 本地已預測卡牆／中鏢 | `delay==0` → **137** `[1, u16 bombKey, u8 kind=1]` 立即引爆 | **全員**；同一 `bombKey` 只引爆一次。`delay>0` 由各端本地引信處理 |
-| **110** 推地面物件（`0x4E8D41`） | **未執行**（連續 >5 幀同狀態防抖入隊） | **140**（`0x4EC806 → sub_4E7716`）：原樣 6B `[objKey,fromRow,fromCol,toRow,toCol,slot]` | **全員（含發送者）**；若漏發給發送者，其本地物件永遠不動；目標格被水球／物件佔用或 `objKey` 不符時拒絕 |
-| **112** 踢球接觸（`0x4E8C5B`） | **未執行**（僅入隊 `[slot, col, row]`，**col 在前**） | **139**（`0x4EC6AE`）：`[u8 slot\|(dir<<4), u16 bombKey, u8 row, u8 col]` | **全員**；`dir` 0..3 = 左／右／上／下（`n2` / `dword_91D7BC`），由最近 UDP op 2 或 113 回報的玩家像素位置推斷 |
+| **110** 推地面物件（`0x4E8D41`） | **未執行**（連續 >5 幀同狀態防抖入隊） | **140**（`0x4EC806 → sub_4E7716`）：原樣 6B `[objKey,fromRow,fromCol,toRow,toCol,slot]` | **全員（含發送者）**；若漏發給發送者，其本地物件永遠不動；以 `.i16` MovableBox 清單（`sub_4E7716 → sub_4E3C56`）核對起點 `objKey`、曼哈頓距離 1、目標非硬牆／非 OOB／無箱無水球無玩家，不符即拒絕；FixedBox 不可推 |
+| **112** 踢球接觸（`0x4E8C5B`） | **未執行**（僅入隊 `[slot, col, row]`，**col 在前**） | **139**（`0x4EC6AE`）：`[u8 slot\|(dir<<4), u16 bombKey, u8 row, u8 col]` | **全員**；`dir` 0..3 = 左／右／上／下（`n2` / `dword_91D7BC`），由最近 UDP op 2 或 113 回報的玩家像素位置推斷；玩家死亡／受困或水球前方緊鄰 `.i16` 硬牆時拒絕 |
 | **120** 發射飛鏢（`0x4E8CCC`） | **已建立 `CGODart`**（命中水球另發 109） | **145**（`0x4EA9CC`）：`u8 0` + 原樣 8B | **僅其他成員**；若回發給發送者會出現雙重飛鏢 |
-| **113** 受困／死亡／拾取（`0x4F3D22/0x4EE839`） | 本地已執行動畫／標記 `instId` 待刪 | **144**（`0x4F267E`）：鏡像廣播 | **僅其他成員**；`act=3` C→S 為 2B 尾段 `[targetSlot,flag]`，S→C **只讀 1B `[flag]`**，必須重打包；`act=4` 為 `{row,col,instId}`，伺服器以 `picked_items` 仲裁防雙吃 |
+| **113** 受困／死亡／拾取（`0x4F3D22/0x4EE839`） | 本地已執行動畫／標記 `instId` 待刪 | **144**（`0x4F267E`）：鏡像廣播 | **僅其他成員**；`act=3` C→S 為 2B 尾段 `[targetSlot,flag]`，S→C **只讀 1B `[flag]`**，必須重打包；`act=4` 為 `{row,col,instId}`，伺服器以 `picked_items` 仲裁防雙吃；`act=3`（pop，尾 byte `flag` 表是否炸死）更新死亡集合並觸發最後存活判定 |
 
 > **爆炸、破磚與掉寶的分工**：`CGOBomb` 的引信倒數、十字火焰擴散（`sub_442BF1`）、連鎖引爆與破磚（`sub_45E573`，由 `0x443339` / `0x4E6AB4` 呼叫）**皆在各客戶端本地確定性模擬，不發送 C→S**。伺服器只需權威指派水球 `bombKey`（107→138）、同步踢球／推物件／飛鏢／立即引爆，並仲裁道具 `instId` 拾取（113 `act=4`→144 或 S→C 181 `[slot,instId,row,col]`）。S→C 141/151/170/173/180/181 中緊鄰 `instId` 的欄位為 **`typeId`**（`dword_929D70` 索引，每筆 244B：`1`=速度、`2`=水球數、`3`=水柱），**不是** `ownerSlot`；S→C 151 每格順序為 **`{instId, col, row}`（col 在前）**。
 
@@ -838,5 +839,70 @@ u8 udpMode
 - 首 `u32` 為版本 **`15`**；前 4 bytes 明文為 `0`，故鏈式初值 **`IV = cipher_u32[0] = 0x719CAB30`**（並非舊版常數 `0x05B201FC`）。
 - 每個 u32 以 `plain[i] = cipher[i] ^ prev_cipher` 還原；檔尾有 **4 bytes 終止標記**，總長必為 4 的倍數。
 - 解出 `u32 entryCount = 3,948`；每筆為 `str path`（如 `Map/Village00.i16`）+ **16 bytes（4×u32）** 尾部屬性。`load_map_table()` 從中提取 **319 張地圖**（`mapId` 0..318 → `name` / `file`）。
+
+#### (7) `.i16` 地圖二進位格式、`CData` 密碼與權威碰撞／結算整合（`server/bnb_map.py`）
+
+##### (7.1) `Fx.idx` 條目尾屬性與 `CData` 串流密碼（`CData::sub_674590` / `sub_6731A0` / `sub_668E80`）
+
+`Fx.idx` 每筆路徑後的 16 bytes 為 `(u32 a, u32 b, u32 c, u32 flags)`：
+
+| 欄位 | 意義 |
+|---|---|
+| `a` | 在 **`Fx.idd`**（89 MB）中的密文位元組偏移（**不是** `extracted/Fx/*.i16`；後者已被預先以 `flags` 逐 u32 XOR 過） |
+| `b` | 解密前後相同的位元組長度 |
+| `c` | 解密種子 `key`；`c == 0` 表示明文（未加密） |
+| `flags` | **明文 CRC-32**（`MSB-first`、多項式 `0x04C11DB7`、初值 0、無最終 XOR；`"123456789"` → `0x89A1897F`；`emu_server` 以 `seed=key` 計算，`sub_6731A0` 在讀檔路徑以 `seed=0` 校驗）。`flags ∈ {0, 1}` 時略過校驗 |
+
+`CData` 區塊密碼（每次最多處理一個 `CData` 檔案，索引 `i` 由 0 起算）：
+- 對每個 LE u32 密文 `S[i]` 產生明文 `D[i]`：
+  - `D[0] = key ^ S[0] ^ 0x9C6C95CE`
+  - `D[i] = D[i-1] ^ S[i] ^ (i*i*(i+966)*(i+2020)) ^ 0x9C6C95CE`（`i ≥ 1`，u32 wrap）
+- **尾部 1..3 bytes（不可自反！）**：第 `j` byte（`j = 0..rem-1`）的密文為 `raw[4n+j] = plain[4n+j] ^ ((D[n-1] >> (8*j)) & 0xFF)`——注意 XOR 的是**前一個明文 u32 `D[n-1]`** 的低位元組，因此解密不可直接對密文尾再跑一次相同函式；`bnb_map.cdata_encrypt` 為其精確逆運算。
+- 實測 `Fx.idd[a:a+b]` 對 **319 / 319 張地圖** 解密後 CRC 全數吻合（載入全部 319 張約 2.8 秒）。
+
+##### (7.2) `.i16` 檔案版面（`sub_4E5845`，`CISmartStream` LE 原語）
+
+> **順序陷阱**：**15×13 格網在道具權重表與 `<mapscript>` 之前**，且所有物件 ID 解析都必須先查 `ObjectTable`（目錄後面還接著 ~308 KB 以 `resource_id` 位元組偏移定址的 action bodies，**不是**尾端垃圾）。
+
+```text
+u32 version
+u8  playerHint
+u8  mapMode
+u16 w[?]                            ; 固定頭表：w[11] 為 time_base_ms - 108（如 59892 → 60000ms），
+                                    ;   w[15..18] 為 header_tail，其後接寬高 TValue 等
+TValue<i32> width(=15), height(=13) ; TValue<T> = i32 value + u8 dirty 封裝（sub_43827E 讀取）
+TValue list spawns                  ; u32 n；n × { TValue col, TValue row }（col=x/40, row=y/40）
+u8  groundLink[15*13]               ; 先讀 195B 地面連結表
+u8  groundIds[195]                  ; 地面 tile 索引
+u16 objIds[195]                     ; 15×13 物件 tile_id（索引 ObjectTable）；【格網在這裡！】
+u32 nItemWeights × { u8 itemType, u16 weight } + drop_scale
+TValue list itemSpots               ; Bonus 地圖固定掉寶點（如 Bonus01 = 129 點）
+str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02 的 <mapscript> XML = 7,767B）
+[mapMode / 特殊區段尾資料]          ; 如 sub_57B10A region 每筆尾段為 14B (u8,u8,i32,i32,i32)
+```
+
+- **`ObjectTable`**：目錄含 **1,187 筆**模板（如 `BoxOrange`=`220`、`StrongBox02`=`1004`、Village00 噴泉／房屋=`240/242`），每筆含 `resource_id`（指向目錄後 action body 的位元組偏移）、`kind`、寬高 `d[2]`（可推旗標）等。
+- **`TileInfoList`**：定義各 `tile_id` 的行走／穿越屬性，供 `MapData.passable_cells` 與 `no_walk_cells` 使用。
+- **靜態硬牆 `static_cells`**：`kind == 1`（Static）物件以其**左下角 anchor `(row, col)`** 佔用 `rows = row-h+1 .. row`、`cols = col .. col+w-1`。
+- **箱子分類**：
+  - **FixedBox**：`kind == 2 && d[2] == 0`（例：Village00 `BoxOrange(220)`）。`sub_4E8BEA..4E8E54` 由客戶端爆炸時**本地直接破磚，不發 C→S**；放水球可貼著 FixedBox 放置。
+  - **MovableBox**：`kind == 2 && d[2] != 0`（例：Camp01 `StrongBox02(1004)`）。線路 `objKey` 為**以 row-major 掃描 MovableBox 的 0,1,2,… 序號**（非 tile_id！），`sub_4E7716 → sub_4E3C56` 在目標格掃描 MovableBox list。
+- **全圖健全性掃描**：319 張地圖中，出生點越界 **0** 筆、出生點落在硬牆 **0** 筆。
+  - **Village00 (`298`)**：95 格靜態硬牆、70 個 FixedBox、0 個 MovableBox；出生點 `(col,row) = [(13,11),(1,11),(1,1),(13,1)]`（slot 0 像素 `(520,479)`）；中央噴泉 `(6..8, 6..8)` 為硬牆。
+  - **Camp01 (`18`)**：20 格靜態硬牆、87 個箱子（含 **18 個 MovableBox**）；`objKey=1` 位於 `(2,6)`（`StrongBox02`），可連推至 `(2,5)`、`(2,4)`。
+
+##### (7.3) `emu_server.py` 權威整合與自動勝負結算（S→C 153）
+
+- **載圖與狀態重置**：開局（`send_round_start`）由 `MapRepository` 載入 `Room.map_data`，`reset_round_state()` 僅把 **MovableBox** 種入 `ground_objects`（FixedBox 不破磚同步，不放入伺服器 `ground_objects`），`static_cells` 設為唯讀硬牆集合；回合結束清空 `map_data`。
+- **已知限制（箱子炸毀無 C→S）**：FixedBox 與 MovableBox 被火焰炸毀皆由各端本地模擬、**不發 C→S**，伺服器無從得知箱子何時消失。因此 `ground_objects` 僅用於 **110 推箱仲裁**（含已推移位置），**不作為 107 放球或 112 踢球的硬阻擋**，以免箱子已被炸毀後伺服器仍誤擋空格；若未來要完整仲裁箱子存活，需在伺服器端以 `mapSeed` 重現引信與十字火焰擴散。
+- **硬牆判定 `is_hard_blocked(row, col)`**：網格越界（`0..12 × 0..14`）或落在 `map_data.static_cells`。
+  - **107**：起點及 `b5` 目標格不得為硬牆或已有活水球。
+  - **110**：必須存在對應 `objKey` 的 MovableBox 於 `(fromRow,fromCol)`、單步相鄰、目標格非硬牆／非越界／無其他箱或水球／**無存活玩家佔格**（依 `cell_of_px` 判定），成功後更新座標並保留 `tile_id`。
+  - **112**：踢球者須存活且未受困，且水球朝踢球方向的前一格不得為硬牆。
+- **最後存活自動結算 `_check_round_outcome()`**：
+  - 開局時快照 `initial_teams` 與 `had_multiple_players`（`--allow-solo` 或單人局不自動結算）。
+  - `C→S 113 act=3` 標記該槽死亡後：**隊制**（`initial_teams` 出現 >1 隊）於存活隊伍數 `≤ 1` 時結算；**個人戰**於存活人數 `≤ 1` 時結算。
+  - 觸發時設 `round_ending = True`、取消回合計時器、**拒收後續 107/110/112/120**，先讓 **S→C 144** 送達，再經 `round_end_delay`（預設 **4.0 秒**，讓死亡／勝利動畫播完）呼叫 `end_round("round_decided")` → **第 1 批 `153(0,0)`＋大廳 `85(0x81)`**，**第 2 批（延後至切 stage 12 後）`93 + N×102 + N×104`**。
+  - 對局中玩家 `C→S 78` 離房：廣播 `157(slot)` 後，若剩 `< 2` 人**立即** `end_round`，否則重跑 `_check_round_outcome()`（隊制整隊退光亦會自動結算）。
 
 ---

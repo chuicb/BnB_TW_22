@@ -256,6 +256,7 @@ class TestInspector(unittest.TestCase):
             srv.send_round_start(room)
         finally:
             emu.Session.send_packet = orig_send
+            srv.close_udp()
 
         d113 = self.dec.decode(113, captured[113], 3, "s2c")
         self.assertTrue(d113["verified_layout"])

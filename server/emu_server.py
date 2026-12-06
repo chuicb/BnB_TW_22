@@ -79,6 +79,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
+import bnb_map as bmap
 import bnb_resources as br
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -203,9 +204,11 @@ class BombState:
 
 @dataclass
 class GroundObjectState:
-    obj_key: int  # cell ground-object key (first u8 of C->S 110 / S->C 140)
+    obj_key: int  # cell ground-object key (first u8 of C->S 110 / S->C 140; map+2672 order)
     row: int
     col: int
+    movable: bool = True
+    tile_id: int = -1
 
 
 @dataclass
@@ -233,13 +236,22 @@ class Room:
     map_id: int = 298
     map_name: str = "Village00"
     round_deadline_handle: Optional[asyncio.TimerHandle] = None
+    round_end_handle: Optional[asyncio.TimerHandle] = None
+    round_ending: bool = False
     # Directed edges (from_slot, to_slot) where from_slot has enabled the 8B-prefixed relay copy
     # toward to_slot (CUDPPeer+76=1 via local op149 sub_5ECBF0 or remote S->C 125).
     relay_links: Set[Tuple[int, int]] = field(default_factory=set)
     # Authoritative stage-13 state (reset on every round start / end).
+    map_data: Optional[bmap.MapData] = None
+    static_cells: Set[Tuple[int, int]] = field(default_factory=set)  # indestructible kind==1 (w x h expanded)
+    initial_teams: Set[int] = field(default_factory=set)
+    had_multiple_players: bool = False
     bombs: Dict[int, BombState] = field(default_factory=dict)  # bombKey -> BombState
     predicted_bombs: Dict[Tuple[int, int], int] = field(default_factory=dict)  # (slot, bombId) -> bombKey
     next_bomb_key: int = 1
+    # Pushable CGOTileMovableBox cells ONLY (kind==2 && d[2]!=0), seeded from .i16 for op110
+    # arbitration. Boxes break client-side with no C->S report, so these are NOT hard walls for
+    # op107/112 (a destroyed box must not leave a permanent server-side block).
     ground_objects: Dict[Tuple[int, int], GroundObjectState] = field(default_factory=dict)  # (row,col) -> obj
     items: Dict[int, DroppedItemState] = field(default_factory=dict)  # instId -> DroppedItemState
     picked_items: Set[int] = field(default_factory=set)  # instIds already claimed (anti double-pickup)
@@ -259,7 +271,7 @@ class Room:
                 return s
         return 0
 
-    def reset_round_state(self) -> None:
+    def reset_round_state(self, map_data: Optional[bmap.MapData] = None) -> None:
         self.bombs.clear()
         self.predicted_bombs.clear()
         self.next_bomb_key = 1
@@ -269,6 +281,43 @@ class Room:
         self.trapped_slots.clear()
         self.dead_slots.clear()
         self.player_pos.clear()
+        self.static_cells.clear()
+        self.initial_teams.clear()
+        self.had_multiple_players = False
+        self.round_ending = False
+        self.map_data = map_data
+        if map_data is not None:
+            self.static_cells = set(map_data.static_cells)
+            for box in map_data.movable_boxes.values():
+                self.ground_objects[(box.row, box.col)] = GroundObjectState(
+                    obj_key=box.obj_key, row=box.row, col=box.col,
+                    movable=True, tile_id=box.tile_id)
+
+    def is_hard_blocked(self, row: int, col: int) -> bool:
+        """Out-of-bounds or indestructible static wall (CGameMap +114996 static part)."""
+        if not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
+            return True
+        if self.map_data is not None:
+            return not self.map_data.in_bounds(row, col) or (row, col) in self.static_cells
+        return False
+
+    @staticmethod
+    def cell_of_px(px: int, py: int) -> Tuple[int, int]:
+        """sub_44B432: col=(px+20)//40, row=(py-15)//40, clamped to grid."""
+        prow = min(GRID_ROWS - 1, max(0, (py - 15) // 40))
+        pcol = min(GRID_COLS - 1, max(0, (px + 20) // 40))
+        return prow, pcol
+
+    def occupied_by_player(self, row: int, col: int, exclude_slot: Optional[int] = None) -> bool:
+        for s, (px, py) in self.player_pos.items():
+            if s == exclude_slot or s in self.dead_slots or s not in self.members:
+                continue
+            if self.cell_of_px(px, py) == (row, col):
+                return True
+        return False
+
+    def alive_slots(self) -> List[int]:
+        return [s for s in self.members if s not in self.dead_slots]
 
     def alloc_bomb_key(self) -> int:
         for _ in range(0xFFFF):
@@ -626,9 +675,17 @@ class BnBServer:
         self.rooms: Dict[int, Room] = {}  # room_id -> Room
         self.load_request_delay = 0.25   # fallback delay for S->C 182 if client sends no op 14/150
         self.round_seconds = 180         # matches S->C 135 timer1/timer2
+        self.round_end_delay = 4.0       # let clients play local WIN/LOSE UI before S->C 153
 
-        # MapId -> filename table reproduced from Fx.idx (CGameMapInfoList::sub_4E8597).
-        self.map_table = br.load_map_table()
+        # MapId -> filename table reproduced from Fx.idx (CGameMapInfoList::sub_4E8597),
+        # plus decrypted .i16 collision/spawn data from Fx.idd (CGameMap::sub_4E5845).
+        self.map_repo: Optional[bmap.MapRepository] = None
+        try:
+            self.map_repo = bmap.MapRepository(REPO_ROOT)
+        except (OSError, bmap.MapFormatError) as exc:
+            LOG.warning("map repository unavailable (%s); hard-wall validation disabled", exc)
+        self.map_table = (self.map_repo.map_table if self.map_repo is not None
+                          else br.load_map_table())
         valid_ids = {int(m["map_id"]): str(m["name"]) for m in self.map_table}
         self.valid_map_ids = valid_ids
         if map_id in valid_ids:
@@ -728,9 +785,25 @@ class BnBServer:
             if room.round_deadline_handle is not None:
                 room.round_deadline_handle.cancel()
                 room.round_deadline_handle = None
+            if room.round_end_handle is not None:
+                room.round_end_handle.cancel()
+                room.round_end_handle = None
         if self.udp_transport is not None:
             self.udp_transport.close()
             self.udp_transport = None
+        if self.map_repo is not None:
+            self.map_repo.close()
+            self.map_repo = None
+
+    def _load_room_map(self, room: Room) -> Optional[bmap.MapData]:
+        if self.map_repo is None:
+            return None
+        try:
+            return self.map_repo.get(room.map_id)
+        except (OSError, bmap.MapFormatError) as exc:
+            LOG.warning("[room %d] failed to load map %d (%s): %s",
+                        room.room_id, room.map_id, room.map_name, exc)
+            return None
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                             role: str = "login") -> None:
@@ -1458,6 +1531,42 @@ class BnBServer:
             return None
         return room
 
+    def _check_round_outcome(self, room: Room, reason: str) -> None:
+        """Last-team-standing (or FFA last-player-standing) -> delayed S->C 153.
+
+        Clients render the local WIN/LOSE banner and death animation as soon as S->C 144
+        act=3 / 157 arrives; switching stage 13->12 immediately would skip that UI, so we
+        wait `round_end_delay` seconds (and block new offensive actions meanwhile).
+        """
+        if not room.round_started or room.round_ending or self.allow_solo:
+            return
+        if not room.had_multiple_players:
+            return
+        alive = room.alive_slots()
+        team_mode = len(room.initial_teams) > 1
+        alive_teams = {room.members[s].team for s in alive}
+        decided = (len(alive_teams) <= 1) if team_mode else (len(alive) <= 1)
+        if not decided:
+            return
+        room.round_ending = True
+        if room.round_deadline_handle is not None:
+            room.round_deadline_handle.cancel()
+            room.round_deadline_handle = None
+        outcome = "last_team_standing" if team_mode else "last_player_standing"
+        LOG.info("[room %d] round decided (%s, %s): alive=%s teams=%s -> S->C 153 in %.2fs",
+                 room.room_id, outcome, reason, alive, sorted(alive_teams), self.round_end_delay)
+        try:
+            loop = asyncio.get_running_loop()
+            room.round_end_handle = loop.call_later(
+                self.round_end_delay, self._finish_delayed_round_end, room.room_id)
+        except RuntimeError:
+            self.end_round(room, reason=outcome)
+
+    def _finish_delayed_round_end(self, room_id: int) -> None:
+        room = self.rooms.get(room_id)
+        if room is not None and room.started and room.round_ending:
+            self.end_round(room, reason="round_decided")
+
     @staticmethod
     def _room_send(room: Room, op: int, fill, exclude_slot: Optional[int] = None) -> None:
         """Build one S->C packet per member (honoring each member's s2c_mode) and send it."""
@@ -1474,6 +1583,9 @@ class BnBServer:
         if room is None:
             LOG.warning("[%s] game action op=%d outside active round (phase=%s slot=%d); dropped",
                         sess.peer, op, sess.phase, sess.slot)
+            return
+        if room.round_ending and op in (107, 110, 112, 120):
+            LOG.debug("[%s] game action op=%d ignored: round already decided", sess.peer, op)
             return
         handlers = {
             107: self._handle_bomb_place,
@@ -1538,7 +1650,16 @@ class BnBServer:
             if slot in room.dead_slots or slot in room.trapped_slots:
                 LOG.debug("[%s] op107 rejected: slot=%d trapped/dead", sess.peer, slot)
                 return
-            if room.bomb_at(row, col) is not None or (row, col) in room.ground_objects:
+            if room.is_hard_blocked(row, col):
+                LOG.debug("[%s] op107 rejected: indestructible wall at (%d,%d)",
+                          sess.peer, row, col)
+                return
+            # Breakable boxes (FixedBox AND MovableBox) are destroyed by blast client-side with
+            # NO C->S report, so once a map is loaded we must NOT treat possibly-destroyed boxes
+            # in ground_objects as blocking placement (only live bombs block).
+            occupied = (room.bomb_at(row, col) is not None
+                        or (room.map_data is None and (row, col) in room.ground_objects))
+            if occupied:
                 LOG.debug("[%s] op107 rejected: cell (%d,%d) occupied", sess.peer, row, col)
                 return
             dest_row, dest_col = row, col
@@ -1547,6 +1668,10 @@ class BnBServer:
             if not (0 <= row2 < GRID_ROWS and 0 <= col2 < GRID_COLS):
                 LOG.warning("[%s] op107 kick/throw target (%d,%d) out of bounds; dropped",
                             sess.peer, row2, col2)
+                return
+            if room.is_hard_blocked(row2, col2):
+                LOG.debug("[%s] op107 kick/throw target (%d,%d) is a hard wall; dropped",
+                          sess.peer, row2, col2)
                 return
             occupant = room.bomb_at(row2, col2)
             if occupant is not None and (row2, col2) != (row, col):
@@ -1616,20 +1741,43 @@ class BnBServer:
         if req_slot != slot:
             LOG.warning("[%s] op110 slot spoof req=%d actual=%d; dropped", sess.peer, req_slot, slot)
             return
+        if slot in room.dead_slots or slot in room.trapped_slots:
+            LOG.debug("[%s] op110 rejected: slot=%d trapped/dead", sess.peer, slot)
+            return
         if not all(0 <= rr < GRID_ROWS and 0 <= cc < GRID_COLS for rr, cc in ((fr, fc), (tr, tc))):
             LOG.warning("[%s] op110 out-of-bounds (%d,%d)->(%d,%d); dropped",
                         sess.peer, fr, fc, tr, tc)
             return
+        if abs(tr - fr) + abs(tc - fc) != 1:
+            LOG.debug("[room %d] op110 non-adjacent (%d,%d)->(%d,%d); rejected",
+                      room.room_id, fr, fc, tr, tc)
+            return
         known = room.ground_objects.get((fr, fc))
-        if known is not None and known.obj_key != obj_key:
+        if room.map_data is not None:
+            if known is None or not known.movable or known.obj_key != obj_key:
+                LOG.debug("[room %d] op110 no matching MovableBox key=%d at (%d,%d); rejected",
+                          room.room_id, obj_key, fr, fc)
+                return
+        elif known is not None and known.obj_key != obj_key:
             LOG.debug("[room %d] op110 objKey mismatch at (%d,%d): got=%d known=%d; rejected",
                       room.room_id, fr, fc, obj_key, known.obj_key)
             return
-        if room.bomb_at(tr, tc) is not None or ((tr, tc) != (fr, fc) and (tr, tc) in room.ground_objects):
+        if room.is_hard_blocked(tr, tc):
+            LOG.debug("[room %d] op110 target (%d,%d) is a hard wall; rejected",
+                      room.room_id, tr, tc)
+            return
+        # sub_4E7716 checks sub_4E3C56(target) == nullptr (no other MovableBox on target).
+        if room.bomb_at(tr, tc) is not None or (tr, tc) in room.ground_objects:
             LOG.debug("[room %d] op110 target (%d,%d) occupied; rejected", room.room_id, tr, tc)
             return
+        if room.occupied_by_player(tr, tc, exclude_slot=slot):
+            LOG.debug("[room %d] op110 target (%d,%d) has a player; rejected", room.room_id, tr, tc)
+            return
+        eff_key = known.obj_key if known is not None else obj_key
+        tile_id = known.tile_id if known is not None else -1
         room.ground_objects.pop((fr, fc), None)
-        room.ground_objects[(tr, tc)] = GroundObjectState(obj_key=obj_key, row=tr, col=tc)
+        room.ground_objects[(tr, tc)] = GroundObjectState(
+            obj_key=eff_key, row=tr, col=tc, movable=True, tile_id=tile_id)
         LOG.info("[room %d] op110 PushGroundObject slot=%d obj=%d (%d,%d)->(%d,%d)",
                  room.room_id, slot, obj_key, fr, fc, tr, tc)
         self._room_send(room, 140,
@@ -1650,6 +1798,9 @@ class BnBServer:
             LOG.debug("[%s] op112 invalid slot=%d/%d cell=(%d,%d); ignored",
                       sess.peer, req_slot, slot, row, col)
             return
+        if slot in room.dead_slots or slot in room.trapped_slots:
+            LOG.debug("[%s] op112 rejected: slot=%d trapped/dead", sess.peer, slot)
+            return
         bomb = room.bomb_at(row, col)
         if bomb is None:
             LOG.debug("[%s] op112 no live bomb at (%d,%d); ignored", sess.peer, row, col)
@@ -1660,8 +1811,7 @@ class BnBServer:
                       sess.peer, slot)
             return
         px, py = pos
-        prow = min(GRID_ROWS - 1, max(0, (py - 15) // 40))
-        pcol = min(GRID_COLS - 1, max(0, (px + 20) // 40))
+        prow, pcol = room.cell_of_px(px, py)
         dr, dc = row - prow, col - pcol
         if dr == 0 and dc == 0:
             # Overlapping the cell: use sub-cell pixel offset from cell centers.
@@ -1673,6 +1823,11 @@ class BnBServer:
         elif dr != 0:
             direction = 3 if dr > 0 else 2
         else:
+            return
+        sdr, sdc = ((0, -1), (0, 1), (-1, 0), (1, 0))[direction]
+        if room.is_hard_blocked(row + sdr, col + sdc):
+            LOG.debug("[%s] op112 kick dir=%d from (%d,%d) faces hard wall; ignored",
+                      sess.peer, direction, row, col)
             return
         LOG.info("[room %d] op112 BombKick slot=%d bombKey=%d cell=(%d,%d) dir=%d",
                  room.room_id, slot, bomb.bomb_key, row, col, direction)
@@ -1728,6 +1883,7 @@ class BnBServer:
                      room.room_id, slot, target, flag)
             self._room_send(room, 144, lambda w, m: (
                 write_base(w, m), w.u8(flag)), exclude_slot=slot)
+            self._check_round_outcome(room, reason=f"slot {slot} popped")
             return
         if act == 4:
             target = r.u8()
@@ -2183,9 +2339,13 @@ class BnBServer:
         w.u8(room.f2002)                   # ::j[2002]
         w.u8(0)                            # j_1[2041]
         w.u8(8)                            # spawnCount: emit all 8 slots to satisfy sub_4D2A35
+        md = self._load_room_map(room)
+        nspawn = len(md.spawns) if (md is not None and md.spawns) else 8
         for s in range(8):
             if s in room.members:
-                w.u8(s).u8(s).u8(s).u8(s).u8(0).u32(0)
+                # 3rd u8 -> sub_4D1F55 (f489 spawn index into map+128 + 8*idx in sub_4F5263).
+                # Maps like Village00 define only 4 spawns for 8 slots (4..7 share corners).
+                w.u8(s).u8(s).u8(s % nspawn).u8(s).u8(0).u32(0)
             else:
                 w.u8(s).u8(0xFF).u8(0xFF).u8(0xFF).u8(0).u32(0xFFFFFFFF)
         # 4) ESFN script stream (esfn.ssd -> sub_5CA65A), then switch to stage 13.
@@ -2201,7 +2361,22 @@ class BnBServer:
             return
         room.round_started = True
         room.relay_links.clear()
-        room.reset_round_state()
+        if room.round_end_handle is not None:
+            room.round_end_handle.cancel()
+            room.round_end_handle = None
+        md = self._load_room_map(room)
+        room.reset_round_state(md)
+        room.had_multiple_players = len(room.members) >= 2
+        room.initial_teams = {m.team for m in room.members.values()}
+        for s, _m in room.members.items():
+            if md is not None:
+                sp = md.spawn_for_slot(s)
+                room.player_pos[s] = (sp.px, sp.py)
+        if md is not None:
+            LOG.info("[room %d] map %s loaded: %dx%d spawns=%d staticWalls=%d movableBoxes=%d fixedBoxes=%d",
+                     room.room_id, md.name, md.width, md.height, len(md.spawns),
+                     len(md.static_cells), len(md.movable_boxes),
+                     len(md.boxes) - len(md.movable_boxes))
         relay_port = self.udp_port or 0
         relay_ip_le = ip_to_wire_u32(self.redirect_ip) if relay_port else 0
         # Candidate IPs in the 10-slot loop go straight to sub_693B50 (no htonl in sub_5ECD63),
@@ -2258,6 +2433,9 @@ class BnBServer:
         if room.round_deadline_handle is not None:
             room.round_deadline_handle.cancel()
             room.round_deadline_handle = None
+        if room.round_end_handle is not None:
+            room.round_end_handle.cancel()
+            room.round_end_handle = None
         room.started = False
         room.round_started = False
         room.relay_links.clear()
@@ -2413,6 +2591,9 @@ class BnBServer:
             if room.round_deadline_handle is not None:
                 room.round_deadline_handle.cancel()
                 room.round_deadline_handle = None
+            if room.round_end_handle is not None:
+                room.round_end_handle.cancel()
+                room.round_end_handle = None
             self.rooms.pop(old_room_id, None)
             LOG.info("room %d closed (empty)", old_room_id)
             self.broadcast_lobby_room_remove(room.room_no, old_room_id)
@@ -2432,6 +2613,8 @@ class BnBServer:
                 # Not enough players left to continue the match: return survivor(s) to prepare.
                 self.end_round(room, reason="players_left")
                 return
+            if room.round_started:
+                self._check_round_outcome(room, reason=f"slot {old_slot} left")
             if (not room.round_started
                     and all(m.load_req_sent and m.load_ack for m in room.members.values())):
                 self.send_round_start(room)
@@ -3139,28 +3322,81 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert m2.udp_fallback and m2.udp_timeouts == 1
             assert server.rooms[room_id].relay_links == {(0, 1), (1, 0)}
 
-            # 13c. Authoritative stage-13 TCP mirrors:
-            #      107 -> 138 (ALL, bombKey=1), 110 -> 140 (ALL incl. sender),
-            #      120 -> 145 (peer ONLY), 109(delay=0) -> 137 kind=1 (ALL).
-            g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1234).u8(3).u8(4).u8(0).u8(0x02))
+            # 13c. Map-aware stage-13 TCP mirrors on decrypted Village00 (.i16 via Fx.idd):
+            #      (1,2) is empty -> 107 -> 138 (ALL, bombKey=1); hard walls (0,0) & Fountain00
+            #      (6,7) are rejected; Village00 has 0 MovableBoxes so 110 is rejected;
+            #      120 -> 145 (peer ONLY, proves no stray 138/140); 109(delay=0) -> 137 kind=1.
+            room_obj = server.rooms[room_id]
+            assert room_obj.map_data is not None and room_obj.map_data.name == "Village00"
+            assert len(room_obj.static_cells) == 95 and not room_obj.ground_objects
+            assert room_obj.player_pos[1] == (40, 479) and set(room_obj.player_pos) == {0, 1}
+            g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1234).u8(1).u8(2).u8(0).u8(0x02))
             for g in (g1, g2):
                 _, r138 = await g.expect(138)
                 assert (r138.u8(), r138.u32(), r138.u32(), r138.u32()) == (0, 0x1234, 0, 0)
-                assert (r138.u8(), r138.u8(), r138.u8(), r138.u8()) == (3, 4, 0, 0x02)
+                assert (r138.u8(), r138.u8(), r138.u8(), r138.u8()) == (1, 2, 0, 0x02)
                 assert (r138.u16(), r138.u16(), r138.u8(), r138.remaining) == (1, 0, 0, 0)
+            g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1235).u8(0).u8(0).u8(0).u8(0x02))
+            g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1236).u8(6).u8(7).u8(0).u8(0x02))
             g1.send(bc.PacketWriter(110, 2).u8(7).u8(2).u8(2).u8(2).u8(3).u8(0))
-            for g in (g1, g2):
-                _, r140 = await g.expect(140)
-                assert [r140.u8() for _ in range(6)] + [r140.remaining] == [7, 2, 2, 2, 3, 0, 0]
-            g1.send(bc.PacketWriter(120, 2).u8(0).u16(160).u16(159).u8(1).u16(40))
+            g1.send(bc.PacketWriter(120, 2).u8(0).u16(520).u16(479).u8(1).u16(40))
             _, r145 = await g2.expect(145)
             assert (r145.u8(), r145.u16(), r145.u16(), r145.u8(), r145.u16(), r145.remaining) == (
-                0, 160, 159, 1, 40, 0)
-            g1.send(bc.PacketWriter(109, 2).u16(1).u8(3).u8(4).u16(0))
+                0, 520, 479, 1, 40, 0)
+            g1.send(bc.PacketWriter(109, 2).u16(1).u8(1).u8(3).u16(0))
             for g in (g1, g2):
                 _, r137 = await g.expect(137)
                 assert (r137.u8(), r137.u16(), r137.u8(), r137.remaining) == (1, 1, 1, 0)
-            assert not server.rooms[room_id].bombs[1].alive
+            assert not room_obj.bombs[1].alive
+            assert len([b for b in room_obj.bombs.values() if b.alive]) == 0
+
+            # 13d. Last-player-standing: g2(slot 1) pops via C->S 113 act=3 -> g1 gets 144 first,
+            #      then after round_end_delay BOTH get S->C 153 -> stage 12 + deferred prepare sync.
+            server.load_request_delay = 0.05
+            server.round_end_delay = 0.05
+            g2.send(bc.PacketWriter(113, 2).u8(0x31).u16(40).u16(479).u8(255).u8(1))
+            _, r144 = await g1.expect(144)
+            assert (r144.u8(), r144.u16(), r144.u16(), r144.u8(), r144.remaining) == (0x31, 40, 479, 1, 0)
+            assert room_obj.round_ending
+            for g in (g1, g2):
+                _, r153w = await g.expect(153)
+                assert (r153w.u8(), r153w.u8()) == (0, 0)
+                for _ in range(3):
+                    assert r153w.u8() == 1
+                    r153w.raw(3)
+                assert r153w.remaining == 0 and g.stage == 12
+            r85w = await g3.expect_push(85)
+            assert (r85w.u16(), r85w.u32(), r85w.u8()) == (room_no, room_id, 0x81)
+            assert (r85w.u8(), r85w.string(), r85w.u8(), r85w.u8(), r85w.u8()) == (0, "tester 的房間", 0, 2, 0)
+            for g in (g1, g2):
+                await g.expect(93)
+                for _ in range(2):
+                    await g.expect(102)
+                for _ in range(2):
+                    await g.expect(104)
+            assert not room_obj.started and not room_obj.round_ending and room_obj.map_data is None
+
+            # 13e. Second round start after auto-settle resets map/bombs/positions cleanly.
+            server.load_request_delay = 5.0  # released by C->S 14 below, never coalesced with 113
+            g2.send(bc.PacketWriter(90, 2).u8((1 << 4) | 1))
+            for g in (g1, g2):
+                _, r107b = await g.expect(107)
+                assert r107b.u8() == 0x11 and r107b.remaining == 0
+            g1.send(bc.PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0).u32(0))
+            for g in (g1, g2):
+                await g.expect(109); await g.expect(113)
+            g1.send(bc.PacketWriter(14, 2).u32(1100).u32(1))
+            for g in (g1, g2):
+                await g.expect(182)
+                g.send(bc.PacketWriter(145, 2).u8(1))
+            for g in (g1, g2):
+                for _ in range(2):
+                    await g.expect(136)
+                await g.expect(135)
+            r85s2 = await g3.expect_push(85)
+            assert (r85s2.u16(), r85s2.u32(), r85s2.u8(), r85s2.u8()) == (room_no, room_id, 1, 1)
+            assert room_obj.round_started and room_obj.next_bomb_key == 1 and not room_obj.dead_slots
+            server.load_request_delay = 0.05
 
             # 14. Mid-game C->S 78 leave from g2 -> g1 gets 157 then 153 (auto end: <2 players),
             #     g2 gets S->C 78 lobby user list; watcher g3 gets S->C 85 (inGame=0, count=1).
@@ -3214,7 +3450,8 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
           "op16/40/64, full map table 50, room dir 82/85/86, CCreateDlg 75, join 76, map 87->109, "
           "ready/team/char server-repacked, 93->109/113 (deferred 182) ->145->136/135, "
           "raw MTUDP 3B punch/type-1/1B ping(no pong)/CRC8, 149/147->125 relay negotiation, "
-          "authoritative 107->138/110->140/120->145/109->137, mid-game 78->157/153->prepare, "
+          "i16 map walls/spawns + 107->138/110 reject/120->145/109->137, 113 pop->153 auto-settle + restart, "
+          "mid-game 78->157/153->prepare, "
           "prepare 78->78 + room remove 86) — stage-batch exact")
 
 
