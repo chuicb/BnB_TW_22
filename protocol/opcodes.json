@@ -320,7 +320,7 @@
    "hex": "0x02",
    "c2s": [
     {
-     "proto": "BASE",
+     "proto": "TCP",
      "name": "Handshake_Phase2",
      "desc": "連線階段封包 2（sub_5D8BD8）",
      "default_mode": 2,
@@ -334,7 +334,7 @@
         "0x5D8BD8"
        ],
        "callers": [
-        "void __thiscall sub_5D8BD8@0x5D8BD8"
+        "CLoginStage::void __thiscall sub_5D8BD8@0x5D8BD8"
        ],
        "fields": [
         {
@@ -408,6 +408,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLoginStage"
      ]
     },
     {
@@ -423,7 +426,7 @@
         "0x4E8FDD"
        ],
        "callers": [
-        "void __thiscall sub_4E8FDD@0x4E8FDD"
+        "CGOGhost::void __thiscall sub_4E8FDD@0x4E8FDD"
        ],
        "fields": [
         {
@@ -468,6 +471,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOGhost"
      ]
     }
    ],
@@ -490,7 +496,7 @@
         "0x496AA6"
        ],
        "callers": [
-        "void __thiscall sub_496AA6@0x496AA6"
+        "CNewUserDlgChina::void __thiscall sub_496AA6@0x496AA6"
        ],
        "fields": [
         {
@@ -517,7 +523,7 @@
         "0x498367"
        ],
        "callers": [
-        "void __thiscall sub_498367@0x498367"
+        "CNewUserDlg::void __thiscall sub_498367@0x498367"
        ],
        "fields": [
         {
@@ -529,6 +535,24 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CNewUserDlg",
+      "CNewUserDlgChina"
+     ],
+     "csys_hints": [
+      {
+       "key": "ErrWrongId",
+       "text": "請勿在帳號中使用不雅文字"
+      },
+      {
+       "key": "DescID",
+       "text": ""
+      },
+      {
+       "key": "NotValidID2",
+       "text": ""
       }
      ]
     },
@@ -815,30 +839,34 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CLoginStage"
+   ],
    "csys_hints": [
     {
      "key": "ErrLoginConnectionForbiddenUntil",
-     "text": ""
+     "text": "這個帳號目前是鎖定狀態，%d月%d號後將會解除鎖定"
     },
     {
      "key": "ErrLoginConnectionForbidden",
-     "text": ""
+     "text": "此帳號無法連線"
     },
     {
      "key": "ErrLoginUnknown",
-     "text": ""
+     "text": "登入失敗"
     },
     {
      "key": "ErrLoginAlready",
-     "text": ""
+     "text": "帳號已在使用中，要中斷連線嗎？"
     },
     {
      "key": "ReqDisconn",
-     "text": ""
+     "text": "提出終止連線的要求，15秒後重新連線。"
     },
     {
      "key": "ErrLoginNotRegistered",
-     "text": ""
+     "text": "帳號或密碼錯誤，如已申請中文暱稱，遊戲帳號請使用暱稱登入。"
     },
     {
      "key": "ForbiddenAuthenForOnePlayer",
@@ -867,7 +895,7 @@
         "0x56AF39"
        ],
        "callers": [
-        "void __thiscall sub_56AF39@0x56AF39"
+        "CSelectServerStage::void __thiscall sub_56AF39@0x56AF39"
        ],
        "fields": [
         {
@@ -887,6 +915,43 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CSelectServerStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "GoToSlowChannel",
+       "text": ""
+      },
+      {
+       "key": "UpperLevelOnly",
+       "text": "選擇的頻道只能%d級以上才能進入"
+      },
+      {
+       "key": "LowerLevelOnly",
+       "text": "選擇的頻道只能%d級以下才能進入"
+      },
+      {
+       "key": "PremiumRecommendForLadder",
+       "text": ""
+      },
+      {
+       "key": "TournamentOfPCRoom",
+       "text": ""
+      },
+      {
+       "key": "LadderHighGradeLimit",
+       "text": "%d段位以下才能進入."
+      },
+      {
+       "key": "LadderLowGradeLimit",
+       "text": "%d段位以上才能進入."
+      },
+      {
+       "key": "GuildUserOnly",
+       "text": "??? ??? ??? ??? ? ????."
       }
      ]
     }
@@ -916,18 +981,22 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLoginStage"
+   ],
    "csys_hints": [
     {
      "key": "ErrInCheckingId",
-     "text": ""
+     "text": "帳號確認中發生錯誤"
     },
     {
      "key": "ErrAlreadyId",
-     "text": ""
+     "text": "已有此帳號"
     },
     {
      "key": "ErrIdOk",
-     "text": ""
+     "text": "可以使用的帳號"
     }
    ]
   },
@@ -936,12 +1005,71 @@
    "hex": "0x06",
    "c2s": [
     {
-     "proto": "BASE",
+     "proto": "TCP",
      "name": "Channel_TransferAuth",
      "desc": "多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D）",
      "default_mode": 2,
-     "site_count": 3,
+     "site_count": 4,
      "variants": [
+      {
+       "modes": [],
+       "sites": [
+        "0x4C55BA"
+       ],
+       "callers": [
+        "CLobbyStageGuild::void __thiscall sub_4C55BA@0x4C55BA"
+       ],
+       "fields": [
+        {
+         "type": "w_u8",
+         "args": [
+          "ret(sub_5D949D)"
+         ],
+         "pc": "0x4C572C",
+         "conds": []
+        },
+        {
+         "type": "w_str",
+         "args": [
+          "&pkt[frame-48]"
+         ],
+         "pc": "0x4C5759",
+         "conds": []
+        },
+        {
+         "type": "w_u32",
+         "args": [
+          "ret(sub_5D92A8)"
+         ],
+         "pc": "0x4C577A",
+         "conds": []
+        },
+        {
+         "type": "loop_begin",
+         "target": "4C5735",
+         "conds": []
+        },
+        {
+         "type": "w_str",
+         "args": [
+          "&pkt[frame-48]"
+         ],
+         "pc": "0x4C5759",
+         "conds": []
+        },
+        {
+         "type": "w_u32",
+         "args": [
+          "ret(sub_5D92A8)"
+         ],
+         "pc": "0x4C577A",
+         "conds": []
+        },
+        {
+         "type": "loop_end"
+        }
+       ]
+      },
       {
        "modes": [
         2
@@ -1011,7 +1139,7 @@
         "0x5D893D"
        ],
        "callers": [
-        "void __thiscall sub_5D893D@0x5D893D"
+        "CSelectServerStage::void __thiscall sub_5D893D@0x5D893D"
        ],
        "fields": [
         {
@@ -1112,7 +1240,7 @@
         "0x5D8A3F"
        ],
        "callers": [
-        "void __thiscall sub_5D8A3F@0x5D8A3F"
+        "CChattingStage::void __thiscall sub_5D8A3F@0x5D8A3F"
        ],
        "fields": [
         {
@@ -1173,73 +1301,36 @@
         }
        ]
       }
-     ]
-    },
-    {
-     "proto": "TCP",
-     "name": "Channel_TransferAuth",
-     "desc": "多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D）",
-     "default_mode": 2,
-     "site_count": 1,
-     "variants": [
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CLobbyStageGuild",
+      "CSelectServerStage"
+     ],
+     "csys_hints": [
       {
-       "modes": [],
-       "sites": [
-        "0x4C55BA"
-       ],
-       "callers": [
-        "void __thiscall sub_4C55BA@0x4C55BA"
-       ],
-       "fields": [
-        {
-         "type": "w_u8",
-         "args": [
-          "ret(sub_5D949D)"
-         ],
-         "pc": "0x4C572C",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-48]"
-         ],
-         "pc": "0x4C5759",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x4C577A",
-         "conds": []
-        },
-        {
-         "type": "loop_begin",
-         "target": "4C5735",
-         "conds": []
-        },
-        {
-         "type": "w_str",
-         "args": [
-          "&pkt[frame-48]"
-         ],
-         "pc": "0x4C5759",
-         "conds": []
-        },
-        {
-         "type": "w_u32",
-         "args": [
-          "ret(sub_5D92A8)"
-         ],
-         "pc": "0x4C577A",
-         "conds": []
-        },
-        {
-         "type": "loop_end"
-        }
-       ]
+       "key": "CantConnectChannel",
+       "text": "無法連線至選擇的頻道"
+      },
+      {
+       "key": "ConnFailedOnWait",
+       "text": "暫時性的無法連到伺服器."
+      },
+      {
+       "key": "errError",
+       "text": "發生錯誤"
+      },
+      {
+       "key": "ConnFailedOnInit",
+       "text": "初始化途中與伺服器連線失敗."
+      },
+      {
+       "key": "ConnFailedAtLogin",
+       "text": "登錄伺服器連線失敗. (%d) DEF1"
+      },
+      {
+       "key": "ConnFailedAtServer",
+       "text": "伺服器連線失敗. (%d) NORM"
       }
      ]
     }
@@ -1269,14 +1360,17 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLoginStage"
+   ],
    "csys_hints": [
     {
      "key": "ErrInRegisteringId",
-     "text": ""
+     "text": "申請帳號時發生錯誤"
     },
     {
      "key": "ErrAlreadyId",
-     "text": ""
+     "text": "已有此帳號"
     }
    ]
   },
@@ -1366,46 +1460,53 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CCreditStage",
+    "CLobbyStageGuild",
+    "CSelectServerStage"
+   ],
    "csys_hints": [
     {
      "key": "ServerDisconneted",
-     "text": ""
+     "text": "與伺服器的連線中斷"
     },
     {
      "key": "CantConnectChannel",
-     "text": ""
+     "text": "無法連線至選擇的頻道"
     },
     {
      "key": "ConnFailedOnWait",
-     "text": ""
+     "text": "暫時性的無法連到伺服器."
     },
     {
      "key": "errError",
-     "text": ""
+     "text": "發生錯誤"
     },
     {
      "key": "ConnFailedOnInit",
-     "text": ""
+     "text": "初始化途中與伺服器連線失敗."
     },
     {
      "key": "ConnFailedAtLogin",
-     "text": ""
+     "text": "登錄伺服器連線失敗. (%d) DEF1"
     },
     {
      "key": "ConnFailedAtServer",
-     "text": ""
+     "text": "伺服器連線失敗. (%d) NORM"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     }
    ]
   },
@@ -1426,7 +1527,7 @@
         "0x5D06FA"
        ],
        "callers": [
-        "HANDLE __stdcall sub_5D06FA@0x5D06FA"
+        "CStage::HANDLE __stdcall sub_5D06FA@0x5D06FA"
        ],
        "fields": [
         {
@@ -1483,6 +1584,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -1508,9 +1612,9 @@
         "0x5B21B5"
        ],
        "callers": [
-        "void __stdcall sub_4B94A6@0x4B94A6",
-        "void __thiscall sub_563721@0x563721",
-        "void __thiscall sub_566E08@0x566E08",
+        "CStage::void __stdcall sub_4B94A6@0x4B94A6",
+        "CLoginStageChina::void __thiscall sub_563721@0x563721",
+        "CLoginStage::void __thiscall sub_566E08@0x566E08",
         "void __thiscall sub_5B21B5@0x5B21B5"
        ],
        "fields": [
@@ -1523,6 +1627,49 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CLoginStage",
+      "CLoginStageChina",
+      "CStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "ErrWrongReservedPwd",
+       "text": ""
+      },
+      {
+       "key": "ErrLoginConnectionForbiddenUntil",
+       "text": "這個帳號目前是鎖定狀態，%d月%d號後將會解除鎖定"
+      },
+      {
+       "key": "ErrLoginConnectionForbidden",
+       "text": "此帳號無法連線"
+      },
+      {
+       "key": "ErrLoginUnknown",
+       "text": "登入失敗"
+      },
+      {
+       "key": "ErrLoginAlready",
+       "text": "帳號已在使用中，要中斷連線嗎？"
+      },
+      {
+       "key": "ReqDisconn",
+       "text": "提出終止連線的要求，15秒後重新連線。"
+      },
+      {
+       "key": "ErrLoginNotRegistered",
+       "text": "帳號或密碼錯誤，如已申請中文暱稱，遊戲帳號請使用暱稱登入。"
+      },
+      {
+       "key": "ForbiddenAuthenForOnePlayer",
+       "text": ""
+      },
+      {
+       "key": "ForbiddenAuthenForTwoPlayers",
+       "text": ""
       }
      ]
     }
@@ -1551,6 +1698,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "10": {
@@ -1571,7 +1721,7 @@
         "0x563721"
        ],
        "callers": [
-        "void __thiscall sub_563721@0x563721"
+        "CLoginStageChina::void __thiscall sub_563721@0x563721"
        ],
        "fields": [
         {
@@ -1610,9 +1760,51 @@
         "0x567400"
        ],
        "callers": [
-        "void __thiscall sub_567400@0x567400"
+        "CLoginStage::void __thiscall sub_567400@0x567400"
        ],
        "fields": []
+      }
+     ],
+     "owner_classes": [
+      "CLoginStage",
+      "CLoginStageChina"
+     ],
+     "csys_hints": [
+      {
+       "key": "ErrWrongReservedPwd",
+       "text": ""
+      },
+      {
+       "key": "ErrLoginConnectionForbiddenUntil",
+       "text": "這個帳號目前是鎖定狀態，%d月%d號後將會解除鎖定"
+      },
+      {
+       "key": "ErrLoginConnectionForbidden",
+       "text": "此帳號無法連線"
+      },
+      {
+       "key": "ErrLoginUnknown",
+       "text": "登入失敗"
+      },
+      {
+       "key": "ErrLoginAlready",
+       "text": "帳號已在使用中，要中斷連線嗎？"
+      },
+      {
+       "key": "ReqDisconn",
+       "text": "提出終止連線的要求，15秒後重新連線。"
+      },
+      {
+       "key": "ErrLoginNotRegistered",
+       "text": "帳號或密碼錯誤，如已申請中文暱稱，遊戲帳號請使用暱稱登入。"
+      },
+      {
+       "key": "ForbiddenAuthenForOnePlayer",
+       "text": ""
+      },
+      {
+       "key": "ForbiddenAuthenForTwoPlayers",
+       "text": ""
       }
      ]
     }
@@ -1641,6 +1833,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "11": {
@@ -1648,7 +1843,7 @@
    "hex": "0x0B",
    "c2s": [
     {
-     "proto": "BASE",
+     "proto": "TCP",
      "name": "Login_WebTokenAuth",
      "desc": "單帳號網頁登入 GI= token 驗證（sub_5D85A0）",
      "default_mode": 2,
@@ -1812,34 +2007,38 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLoginStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -1864,7 +2063,7 @@
         "0x4C667A"
        ],
        "callers": [
-        "void sub_4C667A@0x4C667A"
+        "CLobbyStage::void sub_4C667A@0x4C667A"
        ],
        "fields": [
         {
@@ -1933,6 +2132,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
      ]
     }
    ],
@@ -1990,34 +2192,39 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLoginStage",
+    "CSelectServerStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -2048,6 +2255,10 @@
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage",
+      "CLobbyStageGuild"
      ]
     }
    ],
@@ -2163,34 +2374,39 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLobbyStageGuild",
+    "CSelectServerStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -2198,7 +2414,7 @@
     },
     {
      "key": "GuildUserOnly",
-     "text": ""
+     "text": "??? ??? ??? ??? ? ????."
     }
    ]
   },
@@ -2208,8 +2424,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_16",
-     "desc": "",
+     "name": "Chat_Public",
+     "desc": "公開聊天/一般喇叭（str msg，經 filterstr 過濾；防洗頻累計 6 次禁言 30 秒 CantChat30Sec，sub_4AD598）",
      "default_mode": 2,
      "site_count": 3,
      "variants": [
@@ -2220,7 +2436,7 @@
         "0x4A3E36"
        ],
        "callers": [
-        "int __cdecl sub_4A3E36@0x4A3E36"
+        "CChatStage::int __cdecl sub_4A3E36@0x4A3E36"
        ],
        "fields": [
         {
@@ -2239,7 +2455,7 @@
         "0x4AD598"
        ],
        "callers": [
-        "void __thiscall sub_4AD598@0x4AD598"
+        "CChatStage::void __thiscall sub_4AD598@0x4AD598"
        ],
        "fields": [
         {
@@ -2252,14 +2468,39 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "NotValidCommand",
+       "text": "無效的命令\r\r\n"
+      },
+      {
+       "key": "CantChat30Sec",
+       "text": "30秒內無法與他人對話\r\r\n"
+      },
+      {
+       "key": "DontAbuse",
+       "text": "請勿快速連續發言\r\r\n"
+      },
+      {
+       "key": "DenyAllChatOn",
+       "text": "目前為安靜狀態，如需解除請按F10, 關閉‘安靜’狀態?"
+      },
+      {
+       "key": "ValentineEventHeart",
+       "text": ""
+      }
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_16",
-     "desc": "",
+     "name": "Lobby_EnterInfo",
+     "desc": "進入大廳完成資訊（u8 world, u8 ch, 6×u32, str 暱稱…；切換 stage=14，sub_4BB82A；注意與 C→S 16 聊天不同）",
      "stages": [
       "CGameStage",
       "CStage"
@@ -2310,6 +2551,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "17": {
@@ -2319,8 +2563,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_17_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Stage_Enter16",
+     "desc": "切換至 stage 16（無負載，sub_4B96E5）",
      "stages": [
       "CStage"
      ],
@@ -2333,6 +2577,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "18": {
@@ -2368,6 +2615,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "19": {
@@ -2399,8 +2649,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_20",
-     "desc": "",
+     "name": "Chat_Whisper",
+     "desc": "密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -2410,7 +2660,7 @@
         "0x4AD598"
        ],
        "callers": [
-        "void __thiscall sub_4AD598@0x4AD598"
+        "CChatStage::void __thiscall sub_4AD598@0x4AD598"
        ],
        "fields": [
         {
@@ -2439,14 +2689,39 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "NotValidCommand",
+       "text": "無效的命令\r\r\n"
+      },
+      {
+       "key": "CantChat30Sec",
+       "text": "30秒內無法與他人對話\r\r\n"
+      },
+      {
+       "key": "DontAbuse",
+       "text": "請勿快速連續發言\r\r\n"
+      },
+      {
+       "key": "DenyAllChatOn",
+       "text": "目前為安靜狀態，如需解除請按F10, 關閉‘安靜’狀態?"
+      },
+      {
+       "key": "ValentineEventHeart",
+       "text": ""
+      }
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_20",
-     "desc": "",
+     "name": "Ranking_Top10",
+     "desc": "排行榜前 10 名（u8 n × (u32, u16)，sub_4B9D2B；注意與 C→S 20 密語不同）",
      "stages": [
       "CStage"
      ],
@@ -2476,6 +2751,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "21": {
@@ -2484,8 +2762,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_21",
-     "desc": "",
+     "name": "Room_Invite",
+     "desc": "邀請入房（u16 roomNo, u32 roomId, str 目標暱稱, [u8 flag]，CChattingStage::sub_4B4F83 / CPrepareStage::sub_4DB16C）",
      "default_mode": 2,
      "site_count": 4,
      "variants": [
@@ -2616,7 +2894,7 @@
         "0x5E9F86"
        ],
        "callers": [
-        "void __thiscall sub_5E9F86@0x5E9F86"
+        "CNMPopupDlg::void __thiscall sub_5E9F86@0x5E9F86"
        ],
        "fields": [
         {
@@ -2645,14 +2923,62 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CExchangeStage",
+      "CNMPopupDlg",
+      "CPrepareStageGuild"
+     ],
+     "csys_hints": [
+      {
+       "key": "NotValidUserId",
+       "text": "無效的玩家帳號\r\r\n"
+      },
+      {
+       "key": "CantInviteSelf",
+       "text": "無法邀請自己\r\r\n"
+      },
+      {
+       "key": "InviteUser",
+       "text": "已邀請 %s玩家，若該玩家不在頻道上，將不會對您的邀請做出回應"
+      },
+      {
+       "key": "RoomLeaderOnly",
+       "text": "僅限室長使用的命令\r\r\n"
+      },
+      {
+       "key": "NotSameRoom",
+       "text": "目前並非是同一個房間中的玩家\r\r\n"
+      },
+      {
+       "key": "CantBanSelf",
+       "text": "無法踢出自己\r\r\n"
+      },
+      {
+       "key": "InvalidRoomName",
+       "text": "無效的房間名稱\r\r\n"
+      },
+      {
+       "key": "CurseWarnMsg",
+       "text": "請注意您使用的房間名稱，不要使用不雅言詞喔！"
+      },
+      {
+       "key": "InviteChatUserList",
+       "text": "邀請%s進入聊天室嗎？"
+      },
+      {
+       "key": "DeleteChatUserList",
+       "text": "確認是否刪除聊天對象%s"
+      }
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Chat_Or_Stage_Msg",
-     "desc": "聊天/系統訊息（依 Stage；常見為 str, str, u8 或 str, u8）",
+     "name": "Chat_Broadcast",
+     "desc": "聊天/系統廣播（sub_4B070C：str from；若 from 以 \"//\" 開頭再讀 str msg；u8 colorFlag≠0 為金黃公告）",
      "stages": [
       "CChatStage",
       "CExchangeStage",
@@ -2708,34 +3034,39 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CGameStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -2792,8 +3123,8 @@
         "0x4D3EED"
        ],
        "callers": [
-        "void __thiscall sub_4B2B37@0x4B2B37",
-        "void __thiscall sub_4D3EED@0x4D3EED"
+        "CChattingStage::void __thiscall sub_4B2B37@0x4B2B37",
+        "CPrepareStageGuild::void __thiscall sub_4D3EED@0x4D3EED"
        ],
        "fields": [
         {
@@ -2923,6 +3254,10 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CPrepareStageGuild"
      ]
     }
    ],
@@ -2982,14 +3317,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -3046,6 +3385,10 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CGameStage"
    ]
   },
   "24": {
@@ -3055,8 +3398,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_24",
-     "desc": "",
+     "name": "Chat_WhisperNotify",
+     "desc": "密語通知/不在同頻道（u8 code, str nick，sub_4AE106；NotInSameChannel）",
      "stages": [
       "CChatStage"
      ],
@@ -3083,10 +3426,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NotInSameChannel",
-     "text": ""
+     "text": " %s玩家所連線頻道不同，無法傳送密語\r\r\n"
     }
    ]
   },
@@ -3097,8 +3443,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_25",
-     "desc": "",
+     "name": "Room_InviteNotify",
+     "desc": "房間邀請/邀請房已解散通知（ReceiveInvite / RoomDestroyed / ReceiveInviteExchange）",
      "stages": [
       "CChatStage",
       "CLobbyStage"
@@ -3153,46 +3499,50 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "ReceiveInvite",
-     "text": ""
+     "text": " %s玩家邀請您到(%s)房間一起遊戲，您同意嗎？"
     },
     {
      "key": "RoomDestroyed",
-     "text": ""
+     "text": "房間已消失"
     },
     {
      "key": "ReceiveInviteExchange",
-     "text": ""
+     "text": " %s??? ????? ???????. ??? ????????"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     }
    ]
   },
@@ -3230,6 +3580,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "27": {
@@ -3276,8 +3629,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_27",
-     "desc": "",
+     "name": "Event_Notice",
+     "desc": "活動公告（u8, str，sub_4AC9BE；eventGoldFlag / eventCoupon）",
      "stages": [
       "CChatStage"
      ],
@@ -3304,10 +3657,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "eventGoldFlag",
-     "text": ""
+     "text": "恭喜%s獲得了黃金旗幟，詳細活動說明可以到官網查詢。"
     },
     {
      "key": "eventCoupon",
@@ -3332,7 +3688,7 @@
         "0x59B5A2"
        ],
        "callers": [
-        "void __stdcall sub_59B5A2@0x59B5A2"
+        "CChatStage::void __stdcall sub_59B5A2@0x59B5A2"
        ],
        "fields": [
         {
@@ -3353,6 +3709,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage"
      ]
     }
    ],
@@ -3381,6 +3740,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "29": {
@@ -3400,7 +3762,7 @@
         "0x46BABD"
        ],
        "callers": [
-        "void __thiscall sub_46BABD@0x46BABD"
+        "CNexonClubDlg::void __thiscall sub_46BABD@0x46BABD"
        ],
        "fields": [
         {
@@ -3421,6 +3783,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CNexonClubDlg"
      ]
     }
    ],
@@ -3465,6 +3830,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CLobbyStageGuild"
    ]
   },
   "31": {
@@ -3472,7 +3840,7 @@
    "hex": "0x1F",
    "c2s": [
     {
-     "proto": "BASE",
+     "proto": "TCP",
      "name": "Handshake_AccountList",
      "desc": "帳號清單（u8 count≤2，每筆 encStr(0x11223344)+encStr(0x44332211)，sub_5D8494）",
      "default_mode": 2,
@@ -3576,6 +3944,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "32": {
@@ -3595,7 +3966,7 @@
         "0x55FB0B"
        ],
        "callers": [
-        "void __thiscall sub_55FB0B@0x55FB0B"
+        "CLoginStageChina::void __thiscall sub_55FB0B@0x55FB0B"
        ],
        "fields": [
         {
@@ -3663,6 +4034,15 @@
          "type": "loop_end"
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CLoginStageChina"
+     ],
+     "csys_hints": [
+      {
+       "key": "000000",
+       "text": ""
       }
      ]
     }
@@ -3748,7 +4128,7 @@
         "0x561394"
        ],
        "callers": [
-        "void __thiscall sub_561394@0x561394"
+        "CLoginStageChina::void __thiscall sub_561394@0x561394"
        ],
        "fields": [
         {
@@ -3845,6 +4225,15 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLoginStageChina"
+     ],
+     "csys_hints": [
+      {
+       "key": "000000",
+       "text": ""
+      }
      ]
     }
    ],
@@ -3908,8 +4297,8 @@
         "0x49A7F4"
        ],
        "callers": [
-        "void __thiscall sub_49A5CA@0x49A5CA",
-        "void __thiscall sub_49A7F4@0x49A7F4"
+        "CNewUserWithPTDlg::void __thiscall sub_49A5CA@0x49A5CA",
+        "CNewUserWithPTDlg::void __thiscall sub_49A7F4@0x49A7F4"
        ],
        "fields": [
         {
@@ -3929,6 +4318,23 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CNewUserWithPTDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "ErrWrongId",
+       "text": "請勿在帳號中使用不雅文字"
+      },
+      {
+       "key": "DescID",
+       "text": ""
+      },
+      {
+       "key": "DescPTID",
+       "text": ""
       }
      ]
     }
@@ -3959,10 +4365,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CExchangeStage"
+   ],
    "csys_hints": [
     {
      "key": "NCFailed",
-     "text": ""
+     "text": "發生錯誤"
     },
     {
      "key": "NCStolenSSN",
@@ -3970,23 +4379,23 @@
     },
     {
      "key": "NCBlockByParentAuthen",
-     "text": ""
+     "text": "這是沒有父母許可的角色名稱。\n請先經過父母的同意。"
     },
     {
      "key": "NCBlockByWarning",
-     "text": ""
+     "text": "這個角色名稱曾被警告，\n必須等到警告解除後才能使用。"
     },
     {
      "key": "NCBlackByFail",
-     "text": ""
+     "text": "很抱歉！\n因為已經使用了三次的錯誤帳號密碼登入，\n為了保護您帳號的安全，您的帳號將會有10分鐘無法登入。"
     },
     {
      "key": "NCPWNotMatch",
-     "text": ""
+     "text": "密碼錯誤"
     },
     {
      "key": "NCNotExistUser",
-     "text": ""
+     "text": "不存在的帳號"
     }
    ]
   },
@@ -4007,7 +4416,7 @@
         "0x49AB07"
        ],
        "callers": [
-        "void __thiscall sub_49AB07@0x49AB07"
+        "CLoginStageChina::void __thiscall sub_49AB07@0x49AB07"
        ],
        "fields": [
         {
@@ -4076,6 +4485,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLoginStageChina"
      ]
     }
    ],
@@ -4098,7 +4510,7 @@
         "0x49B6E4"
        ],
        "callers": [
-        "void __thiscall sub_49B6E4@0x49B6E4"
+        "CNewUserWithPTDlg::void __thiscall sub_49B6E4@0x49B6E4"
        ],
        "fields": [
         {
@@ -4126,6 +4538,31 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CNewUserWithPTDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "ErrWrongId",
+       "text": "請勿在帳號中使用不雅文字"
+      },
+      {
+       "key": "DescPwdConfirm",
+       "text": ""
+      },
+      {
+       "key": "DescPwd",
+       "text": ""
+      },
+      {
+       "key": "DescPTID",
+       "text": ""
+      },
+      {
+       "key": "DescID",
+       "text": ""
       }
      ]
     }
@@ -4192,7 +4629,7 @@
         "0x529D8E"
        ],
        "callers": [
-        "int __thiscall sub_529D8E@0x529D8E"
+        "CChattingStage::int __thiscall sub_529D8E@0x529D8E"
        ],
        "fields": [
         {
@@ -4269,6 +4706,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage"
      ]
     }
    ],
@@ -4292,7 +4732,7 @@
         "0x4A29A1"
        ],
        "callers": [
-        "void __thiscall sub_4A29A1@0x4A29A1"
+        "CSelectServerStage::void __thiscall sub_4A29A1@0x4A29A1"
        ],
        "fields": [
         {
@@ -4305,6 +4745,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CSelectServerStage"
      ]
     }
    ],
@@ -4356,6 +4799,15 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CQuestWnd"
+     ],
+     "csys_hints": [
+      {
+       "key": "CannotQuestInShop",
+       "text": "????? ???? ??? ? ????."
+      }
      ]
     }
    ],
@@ -4378,7 +4830,7 @@
         "0x495C32"
        ],
        "callers": [
-        "void __thiscall sub_495C32@0x495C32"
+        "CFindPasswordDlg::void __thiscall sub_495C32@0x495C32"
        ],
        "fields": [
         {
@@ -4407,6 +4859,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CFindPasswordDlg"
      ]
     }
    ],
@@ -4429,7 +4884,7 @@
         "0x493A3F"
        ],
        "callers": [
-        "void __thiscall sub_493A3F@0x493A3F"
+        "CCheckSSNDlg::void __thiscall sub_493A3F@0x493A3F"
        ],
        "fields": [
         {
@@ -4449,6 +4904,19 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CCheckSSNDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "EmptyRealName",
+       "text": ""
+      },
+      {
+       "key": "InvaildSerialNo",
+       "text": ""
       }
      ]
     }
@@ -4483,38 +4951,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -4547,6 +5018,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "50": {
@@ -4582,6 +5056,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "52": {
@@ -4735,6 +5212,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "58": {
@@ -4782,6 +5262,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "59": {
@@ -4818,6 +5301,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CLoginStage"
    ]
   },
   "60": {
@@ -4861,6 +5347,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "61": {
@@ -4885,18 +5374,21 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLoginStage"
+   ],
    "csys_hints": [
     {
      "key": "NCFailed",
-     "text": ""
+     "text": "發生錯誤"
     },
     {
      "key": "NCPWNotMatch",
-     "text": ""
+     "text": "密碼錯誤"
     },
     {
      "key": "NCNotExistUser",
-     "text": ""
+     "text": "不存在的帳號"
     },
     {
      "key": "ShowPasswd",
@@ -4979,6 +5471,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "64": {
@@ -4998,7 +5493,7 @@
         "0x4A48F2"
        ],
        "callers": [
-        "int __thiscall sub_4A48F2@0x4A48F2"
+        "CLobbyStage::int __thiscall sub_4A48F2@0x4A48F2"
        ],
        "fields": [
         {
@@ -5011,6 +5506,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
      ]
     }
    ],
@@ -5032,34 +5530,37 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -5169,6 +5670,12 @@
         }
        ]
       }
+     ],
+     "csys_hints": [
+      {
+       "key": "IsModifyInfo",
+       "text": "要變更個人資料嗎？"
+      }
      ]
     }
    ],
@@ -5207,6 +5714,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "66": {
@@ -5349,6 +5859,13 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage",
+      "CCoupleProposeMsgDlg",
+      "CCreditStage",
+      "CGameIdListDlg",
+      "CRoomDetailInfoDialog"
      ]
     }
    ],
@@ -5407,6 +5924,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "67": {
@@ -5415,8 +5935,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_67",
-     "desc": "",
+     "name": "Lobby_QuickJoin",
+     "desc": "大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -5427,7 +5947,7 @@
         "0x4C50C4"
        ],
        "callers": [
-        "void __thiscall sub_4C266D@0x4C266D",
+        "CLobbyStageGuild::void __thiscall sub_4C266D@0x4C266D",
         "int __thiscall CLobbyStage::sub_4C50C4@0x4C50C4"
        ],
        "fields": [
@@ -5448,6 +5968,23 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CLobbyStageGuild"
+     ],
+     "csys_hints": [
+      {
+       "key": "OtherRequest",
+       "text": "正在處理其他要求"
+      },
+      {
+       "key": "CantJoinRoom",
+       "text": "無法進入房間"
+      },
+      {
+       "key": "EnterValidRoomNo",
+       "text": "請輸入有效的房間編號"
       }
      ]
     }
@@ -5470,38 +6007,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -5558,6 +6099,15 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CChatStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "WaitPlease",
+       "text": "處理玩家要求中，請稍候\r\r\n"
       }
      ]
     }
@@ -5647,6 +6197,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "70": {
@@ -5767,6 +6320,51 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CChatStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "AskExWaitPlease",
+       "text": " 邀請%s成為您的好友，請稍候對方的回覆\r\r\n"
+      },
+      {
+       "key": "ProcessOther",
+       "text": "伺服器正在處理其他要求"
+      },
+      {
+       "key": "AskExIgnore",
+       "text": " %s?? ????? ???? ?????. /u %s ???? ??? ??? ? ????.\r\r\n"
+      },
+      {
+       "key": "AskExIgnoreAll",
+       "text": ""
+      },
+      {
+       "key": "AskExYesOrNo",
+       "text": " 確認是否要將%s加入好友名單內?"
+      },
+      {
+       "key": "AskExRespondYes",
+       "text": " %s?? ????? ???????.\r\r\n"
+      },
+      {
+       "key": "AskExRespondNo",
+       "text": " %s?? ????? ???????. /m %s ???? ????? ????? ??? ? ????.\r\r\n"
+      },
+      {
+       "key": "AskExRespondDeny",
+       "text": ""
+      },
+      {
+       "key": "AskExAnswerYes",
+       "text": " %s?? ????? ???????.\r\r\n"
+      },
+      {
+       "key": "AskExAnswerNo",
+       "text": " %s?? ????? ???????.\r\r\n"
       }
      ]
     }
@@ -6219,8 +6817,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_71",
-     "desc": "",
+     "name": "User_WhereIs",
+     "desc": "查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -6230,7 +6828,7 @@
         "0x4A63C9"
        ],
        "callers": [
-        "void __stdcall sub_4A63C9@0x4A63C9"
+        "CChatStage::void __stdcall sub_4A63C9@0x4A63C9"
        ],
        "fields": [
         {
@@ -6243,14 +6841,17 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_71",
-     "desc": "",
+     "name": "User_WhereIsResult",
+     "desc": "玩家位置查詢結果（u8 state，sub_4ACB63：LoginServer / UsingChannelWaitRoom / UsingGameNow / Exchange / Practice）",
      "stages": [
       "CChatStage"
      ],
@@ -6271,6 +6872,9 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "LoggedToLoginServer2",
@@ -6282,19 +6886,19 @@
     },
     {
      "key": "UsingChannelWaitRoom",
-     "text": ""
+     "text": "目前位於頻道等待室"
     },
     {
      "key": "UsingGameNow",
-     "text": ""
+     "text": "%s玩家與[%s]連線中\r\r\n"
     },
     {
      "key": "Exchange",
-     "text": ""
+     "text": "??"
     },
     {
      "key": "Practice",
-     "text": ""
+     "text": "練習模式"
     },
     {
      "key": "UsingGameRoom4",
@@ -6302,7 +6906,7 @@
     },
     {
      "key": "UsingGameRoom2",
-     "text": ""
+     "text": "%s玩家已連線至[%s]，目前位於(%s)號房\n"
     }
    ]
   },
@@ -6312,8 +6916,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_72",
-     "desc": "",
+     "name": "Chat_MegaphoneColor",
+     "desc": "彩色喇叭（u8 1..5 喇叭種類, u8 15=喇叭道具類型, str msg，sub_4A3E36；無庫存彈 CNoSpeakerDlg）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -6323,7 +6927,7 @@
         "0x4A3E36"
        ],
        "callers": [
-        "int __cdecl sub_4A3E36@0x4A3E36"
+        "CChatStage::int __cdecl sub_4A3E36@0x4A3E36"
        ],
        "fields": [
         {
@@ -6352,6 +6956,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage"
      ]
     }
    ],
@@ -6434,7 +7041,7 @@
         "0x54728B"
        ],
        "callers": [
-        "void __thiscall sub_54728B@0x54728B"
+        "CMyPageDialogBase::void __thiscall sub_54728B@0x54728B"
        ],
        "fields": [
         {
@@ -6471,6 +7078,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CMyPageDialogBase"
      ]
     }
    ],
@@ -6553,7 +7163,7 @@
         "0x4CAC9F"
        ],
        "callers": [
-        "void __thiscall sub_4CAC9F@0x4CAC9F"
+        "CExchangeLobbyStrategy::void __thiscall sub_4CAC9F@0x4CAC9F"
        ],
        "fields": [
         {
@@ -6628,7 +7238,7 @@
         "0x4CAC9F"
        ],
        "callers": [
-        "void __thiscall sub_4CAC9F@0x4CAC9F"
+        "CExchangeLobbyStrategy::void __thiscall sub_4CAC9F@0x4CAC9F"
        ],
        "fields": [
         {
@@ -6687,7 +7297,7 @@
         "0x4CB60D"
        ],
        "callers": [
-        "void __thiscall sub_4CB60D@0x4CB60D"
+        "CLadderLobbyStrategy::void __thiscall sub_4CB60D@0x4CB60D"
        ],
        "fields": [
         {
@@ -6762,7 +7372,7 @@
         "0x4CC28E"
        ],
        "callers": [
-        "void __thiscall sub_4CC28E@0x4CC28E"
+        "CMissionLobbyStrategy::void __thiscall sub_4CC28E@0x4CC28E"
        ],
        "fields": [
         {
@@ -6845,7 +7455,7 @@
         "0x4CD379"
        ],
        "callers": [
-        "void __thiscall sub_4CD379@0x4CD379"
+        "CNormalLobbyStrategy::void __thiscall sub_4CD379@0x4CD379"
        ],
        "fields": [
         {
@@ -6922,6 +7532,12 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CExchangeLobbyStrategy",
+      "CLadderLobbyStrategy",
+      "CMissionLobbyStrategy",
+      "CNormalLobbyStrategy"
      ]
     }
    ],
@@ -6960,6 +7576,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "76": {
@@ -6968,8 +7587,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_76",
-     "desc": "",
+     "name": "Lobby_JoinRoom",
+     "desc": "加入房間（u16 roomNo, u32 roomId, [u8 128旗標]，sub_4C4D93）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -6979,7 +7598,7 @@
         "0x4C4D93"
        ],
        "callers": [
-        "void __thiscall sub_4C4D93@0x4C4D93"
+        "CLobbyStageGuild::void __thiscall sub_4C4D93@0x4C4D93"
        ],
        "fields": [
         {
@@ -7054,7 +7673,7 @@
         "0x4C7D37"
        ],
        "callers": [
-        "void __thiscall sub_4C7D37@0x4C7D37"
+        "CLobbyStageGuild::void __thiscall sub_4C7D37@0x4C7D37"
        ],
        "fields": [
         {
@@ -7115,6 +7734,27 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLobbyStageGuild"
+     ],
+     "csys_hints": [
+      {
+       "key": "InvalidGradeJoin",
+       "text": "您的段位等級已超過本頻道限制，無法加入遊戲"
+      },
+      {
+       "key": "ReceiveInvite",
+       "text": " %s玩家邀請您到(%s)房間一起遊戲，您同意嗎？"
+      },
+      {
+       "key": "RoomDestroyed",
+       "text": "房間已消失"
+      },
+      {
+       "key": "ReceiveInviteExchange",
+       "text": " %s??? ????? ???????. ??? ????????"
+      }
      ]
     }
    ],
@@ -7150,6 +7790,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "77": {
@@ -7169,7 +7812,7 @@
         "0x4C83BA"
        ],
        "callers": [
-        "void __thiscall sub_4C83BA@0x4C83BA"
+        "CLobbyStageGuild::void __thiscall sub_4C83BA@0x4C83BA"
        ],
        "fields": [
         {
@@ -7214,6 +7857,15 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLobbyStageGuild"
+     ],
+     "csys_hints": [
+      {
+       "key": "InvalidGradeJoin",
+       "text": "您的段位等級已超過本頻道限制，無法加入遊戲"
+      }
      ]
     }
    ],
@@ -7249,34 +7901,38 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -7348,6 +8004,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "79": {
@@ -7356,8 +8015,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_79",
-     "desc": "",
+     "name": "Room_UpdateSetting",
+     "desc": "房長修改房間設定（str, u8, u8 count…，sub_4C070B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -7442,8 +8101,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_79",
-     "desc": "",
+     "name": "Room_CreateResult",
+     "desc": "建立房間結果（u8 code；SameRoomExist / NoEmptySlot / CantCreateRoom / NoAuthority）",
      "stages": [
       "CLobbyStage"
      ],
@@ -7464,30 +8123,34 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "SameRoomExist",
-     "text": ""
+     "text": "已存在的房間名稱，請使用其他名稱"
     },
     {
      "key": "NoEmptySlot",
-     "text": ""
+     "text": "房間不足，無法建立遊戲房間，請稍後再試"
     },
     {
      "key": "CantCreateRoom",
-     "text": ""
+     "text": "無法建立房間，請稍後再試"
     },
     {
      "key": "NoAuthority",
-     "text": ""
+     "text": "沒有開設房間的權限"
     },
     {
      "key": "InvalidGradeCreate",
-     "text": ""
+     "text": "因您身上的LUCCI不足 因此無法開啟房間參加遊戲"
     },
     {
      "key": "InvalidLucciCreate",
-     "text": ""
+     "text": "因您身上的Lucci不足 因此無法開啟房間參加遊戲"
     },
     {
      "key": "InvalidGachaponCreate",
@@ -7495,15 +8158,15 @@
     },
     {
      "key": "DontHaveTMItemCreate",
-     "text": ""
+     "text": "因為您身上沒有「指定道具」因此無法進行遊戲。"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -7513,8 +8176,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_80",
-     "desc": "",
+     "name": "Lobby_RoomAction80",
+     "desc": "大廳房間操作（u16，sub_4A496F）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -7524,7 +8187,7 @@
         "0x4A496F"
        ],
        "callers": [
-        "int __thiscall sub_4A496F@0x4A496F"
+        "CLobbyStage::int __thiscall sub_4A496F@0x4A496F"
        ],
        "fields": [
         {
@@ -7537,14 +8200,17 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_80",
-     "desc": "",
+     "name": "Room_JoinResult",
+     "desc": "加入房間結果（u8 code；WrongPassword / CantJoinRoom / InvalidGrade / InvalidLucci）",
      "stages": [
       "CLobbyStage"
      ],
@@ -7565,18 +8231,22 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "WrongPassword",
-     "text": ""
+     "text": "密碼錯誤，\r\r\n無法進入房間"
     },
     {
      "key": "CantJoinRoom",
-     "text": ""
+     "text": "無法進入房間"
     },
     {
      "key": "InvalidGrade",
-     "text": ""
+     "text": "因您身上的LUCCI不足 因此無法開啟房間參加遊戲"
     },
     {
      "key": "InvalidLucci",
@@ -7588,23 +8258,23 @@
     },
     {
      "key": "DontHaveTMItemJoin",
-     "text": ""
+     "text": "因為您身上沒有「指定道具」因此無法加入房間進行遊戲。"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     }
    ]
   },
@@ -7614,8 +8284,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_81",
-     "desc": "",
+     "name": "Room_CreateOrEnterNormal",
+     "desc": "一般大廳建立/進入房間（u8 玩家數 + 每玩家配備檢查，CNormalLobbyStrategy::sub_4CCCE2）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -7670,14 +8340,17 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CNormalLobbyStrategy"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_81",
-     "desc": "",
+     "name": "Room_EnterCheckResult",
+     "desc": "進房裝備/等級檢查結果（u8 code；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）",
      "stages": [
       "CLobbyStage"
      ],
@@ -7698,10 +8371,14 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "DontHaveTMItemJoin",
-     "text": ""
+     "text": "因為您身上沒有「指定道具」因此無法加入房間進行遊戲。"
     },
     {
      "key": "InvalidGachapon",
@@ -7713,31 +8390,31 @@
     },
     {
      "key": "InvalidGrade",
-     "text": ""
+     "text": "因您身上的LUCCI不足 因此無法開啟房間參加遊戲"
     },
     {
      "key": "CantFindEmptyRoom",
-     "text": ""
+     "text": "沒有空房間，請稍後再試"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     }
    ]
   },
@@ -7759,8 +8436,8 @@
         "0x57271B"
        ],
        "callers": [
-        "void __stdcall sub_536E2E@0x536E2E",
-        "void __stdcall sub_57271B@0x57271B"
+        "CShopStageNew::void __stdcall sub_536E2E@0x536E2E",
+        "CUserMarketStage::void __stdcall sub_57271B@0x57271B"
        ],
        "fields": [
         {
@@ -7781,6 +8458,10 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CShopStageNew",
+      "CUserMarketStage"
      ]
     }
    ],
@@ -7855,38 +8536,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -7908,10 +8592,13 @@
         "0x4B94A6"
        ],
        "callers": [
-        "void __stdcall sub_4B94A6@0x4B94A6"
+        "CStage::void __stdcall sub_4B94A6@0x4B94A6"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -7940,42 +8627,46 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "NotValidRoomInfo",
-     "text": ""
+     "text": "無效的房間，無法確認房間資料"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -7996,7 +8687,7 @@
         "0x4D688D"
        ],
        "callers": [
-        "void __stdcall sub_4D688D@0x4D688D"
+        "CPrepareStageGuild::void __stdcall sub_4D688D@0x4D688D"
        ],
        "fields": [
         {
@@ -8060,6 +8751,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CPrepareStageGuild"
      ]
     }
    ],
@@ -8129,38 +8823,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -8198,38 +8895,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -8250,7 +8950,7 @@
         "0x4B2350"
        ],
        "callers": [
-        "void __thiscall sub_4B2350@0x4B2350"
+        "CChattingStage::void __thiscall sub_4B2350@0x4B2350"
        ],
        "fields": [
         {
@@ -8290,6 +8990,19 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "ToolTipMsg",
+       "text": "請按鍵"
+      },
+      {
+       "key": "InvalidGradeToGame",
+       "text": " ?? ??? ?? ??? ??? ? ????. ??? ??? ?? ?? ???? ??? ??? ????.\r\r\n"
+      }
      ]
     }
    ],
@@ -8323,38 +9036,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -8449,38 +9166,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CPrepareStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -8544,46 +9265,50 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "DontHaveTMItemCreate",
-     "text": ""
+     "text": "因為您身上沒有「指定道具」因此無法進行遊戲。"
     },
     {
      "key": "CantCreateRoom",
-     "text": ""
+     "text": "無法建立房間，請稍後再試"
     },
     {
      "key": "NoEmptySlot",
-     "text": ""
+     "text": "房間不足，無法建立遊戲房間，請稍後再試"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     }
    ]
   },
@@ -8605,8 +9330,8 @@
         "0x4D0813"
        ],
        "callers": [
-        "void __thiscall sub_4B8065@0x4B8065",
-        "void __thiscall sub_4D0813@0x4D0813"
+        "CChattingStage::void __thiscall sub_4B8065@0x4B8065",
+        "CPrepareStagePractice::void __thiscall sub_4D0813@0x4D0813"
        ],
        "fields": [
         {
@@ -8633,7 +9358,7 @@
         "0x4D2AFD"
        ],
        "callers": [
-        "void __thiscall sub_4D2AFD@0x4D2AFD"
+        "CPrepareStageGuild::void __thiscall sub_4D2AFD@0x4D2AFD"
        ],
        "fields": [
         {
@@ -8654,6 +9379,11 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CPrepareStageGuild",
+      "CPrepareStagePractice"
      ]
     }
    ],
@@ -8686,6 +9416,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "90": {
@@ -8706,7 +9439,7 @@
         "0x4D2BB8"
        ],
        "callers": [
-        "void __thiscall sub_4B84FF@0x4B84FF",
+        "CChattingStage::void __thiscall sub_4B84FF@0x4B84FF",
         "void __thiscall sub_4D2BB8@0x4D2BB8"
        ],
        "fields": [
@@ -8720,6 +9453,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage"
      ]
     }
    ],
@@ -8731,8 +9467,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_91",
-     "desc": "",
+     "name": "Room_BanVoteStart",
+     "desc": "發起強制退場投票（u32 目標UID, u8 原因，sub_4B4A3E / sub_4DAE65；SureToBan）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -8743,8 +9479,8 @@
         "0x4DAE65"
        ],
        "callers": [
-        "int __thiscall sub_4B4A3E@0x4B4A3E",
-        "int __thiscall sub_4DAE65@0x4DAE65"
+        "CChattingStage::int __thiscall sub_4B4A3E@0x4B4A3E",
+        "CPrepareStageGuild::int __thiscall sub_4DAE65@0x4DAE65"
        ],
        "fields": [
         {
@@ -8765,6 +9501,28 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CPrepareStageGuild"
+     ],
+     "csys_hints": [
+      {
+       "key": "SureToBan",
+       "text": "要踢出 %s玩家嗎？"
+      },
+      {
+       "key": "ProcessOther",
+       "text": "伺服器正在處理其他要求"
+      },
+      {
+       "key": "CantRequestBanned",
+       "text": "無法再踢出"
+      },
+      {
+       "key": "ProcessOtherPrepare",
+       "text": "正在處理其它要求，請稍候！"
+      }
      ]
     }
    ],
@@ -8776,8 +9534,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_92",
-     "desc": "",
+     "name": "Room_BanVoteCast",
+     "desc": "強制退場投票表決（u32 目標UID, u8 是否同意，sub_4B3310；BanAgree）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -8788,8 +9546,8 @@
         "0x4D54B1"
        ],
        "callers": [
-        "void __stdcall sub_4B3310@0x4B3310",
-        "void __stdcall sub_4D54B1@0x4D54B1"
+        "CChattingStage::void __stdcall sub_4B3310@0x4B3310",
+        "CPrepareStage::void __stdcall sub_4D54B1@0x4D54B1"
        ],
        "fields": [
         {
@@ -8810,6 +9568,16 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CPrepareStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "BanAgree",
+       "text": "室長建議強制踢出 %s玩家，您同意嗎？"
+      }
      ]
     }
    ],
@@ -8822,8 +9590,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_93",
-     "desc": "",
+     "name": "Room_TitleChanged",
+     "desc": "房間名稱/資訊變更通知（str, str；RoomInfoChanged）",
      "stages": [
       "CPrepareStage"
      ],
@@ -8851,18 +9619,22 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "RoomInfoChanged",
-     "text": ""
+     "text": "已更改遊戲房間設定"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -8872,8 +9644,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_94",
-     "desc": "",
+     "name": "Room_SetTitle",
+     "desc": "修改房間名稱（str 房名，InvalidRoomName / CurseWarnMsg）",
      "default_mode": 2,
      "site_count": 3,
      "variants": [
@@ -8917,6 +9689,45 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CExchangeStage",
+      "CPrepareStageGuild"
+     ],
+     "csys_hints": [
+      {
+       "key": "NotValidUserId",
+       "text": "無效的玩家帳號\r\r\n"
+      },
+      {
+       "key": "CantInviteSelf",
+       "text": "無法邀請自己\r\r\n"
+      },
+      {
+       "key": "InviteUser",
+       "text": "已邀請 %s玩家，若該玩家不在頻道上，將不會對您的邀請做出回應"
+      },
+      {
+       "key": "RoomLeaderOnly",
+       "text": "僅限室長使用的命令\r\r\n"
+      },
+      {
+       "key": "NotSameRoom",
+       "text": "目前並非是同一個房間中的玩家\r\r\n"
+      },
+      {
+       "key": "CantBanSelf",
+       "text": "無法踢出自己\r\r\n"
+      },
+      {
+       "key": "InvalidRoomName",
+       "text": "無效的房間名稱\r\r\n"
+      },
+      {
+       "key": "CurseWarnMsg",
+       "text": "請注意您使用的房間名稱，不要使用不雅言詞喔！"
+      }
      ]
     }
    ],
@@ -8940,8 +9751,8 @@
         "0x4D2716"
        ],
        "callers": [
-        "void __thiscall sub_4B1A3A@0x4B1A3A",
-        "void __thiscall sub_4D2716@0x4D2716"
+        "CChattingStage::void __thiscall sub_4B1A3A@0x4B1A3A",
+        "CPrepareStageGuild::void __thiscall sub_4D2716@0x4D2716"
        ],
        "fields": [
         {
@@ -9109,6 +9920,10 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage",
+      "CPrepareStageGuild"
      ]
     }
    ],
@@ -9131,7 +9946,7 @@
         "0x4D0627"
        ],
        "callers": [
-        "void __thiscall sub_4D0627@0x4D0627"
+        "CPrepareStagePractice::void __thiscall sub_4D0627@0x4D0627"
        ],
        "fields": [
         {
@@ -9152,6 +9967,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CPrepareStagePractice"
      ]
     }
    ],
@@ -9163,8 +9981,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_97",
-     "desc": "",
+     "name": "Chat_SecondaryTab",
+     "desc": "第二聊天分頁訊息（str msg，sub_4AD598）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -9174,7 +9992,7 @@
         "0x4AD598"
        ],
        "callers": [
-        "void __thiscall sub_4AD598@0x4AD598"
+        "CChatStage::void __thiscall sub_4AD598@0x4AD598"
        ],
        "fields": [
         {
@@ -9194,6 +10012,31 @@
          "type": "loop_end"
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CChatStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "NotValidCommand",
+       "text": "無效的命令\r\r\n"
+      },
+      {
+       "key": "CantChat30Sec",
+       "text": "30秒內無法與他人對話\r\r\n"
+      },
+      {
+       "key": "DontAbuse",
+       "text": "請勿快速連續發言\r\r\n"
+      },
+      {
+       "key": "DenyAllChatOn",
+       "text": "目前為安靜狀態，如需解除請按F10, 關閉‘安靜’狀態?"
+      },
+      {
+       "key": "ValentineEventHeart",
+       "text": ""
       }
      ]
     }
@@ -9252,7 +10095,7 @@
         "0x4B24F6"
        ],
        "callers": [
-        "void __thiscall sub_4B24F6@0x4B24F6"
+        "CChattingStage::void __thiscall sub_4B24F6@0x4B24F6"
        ],
        "fields": [
         {
@@ -9305,6 +10148,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChattingStage"
      ]
     }
    ],
@@ -9336,6 +10182,11 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CShopStageNew",
+    "CStage",
+    "CUserMarketStage"
    ]
   },
   "100": {
@@ -9355,7 +10206,7 @@
         "0x558142"
        ],
        "callers": [
-        "void __thiscall sub_558142@0x558142"
+        "CExchangeStage::void __thiscall sub_558142@0x558142"
        ],
        "fields": [
         {
@@ -9376,6 +10227,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CExchangeStage"
      ]
     }
    ],
@@ -9815,38 +10669,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -9888,6 +10745,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CMyPageDialog"
      ]
     }
    ],
@@ -9950,38 +10810,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CShopStageNew"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -10002,7 +10866,7 @@
         "0x4BE3C5"
        ],
        "callers": [
-        "void __thiscall sub_4BE3C5@0x4BE3C5"
+        "CAdminPopupDlg::void __thiscall sub_4BE3C5@0x4BE3C5"
        ],
        "fields": [
         {
@@ -10031,6 +10895,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CAdminPopupDlg"
      ]
     }
    ],
@@ -10135,38 +11002,43 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -10187,7 +11059,7 @@
         "0x476AD6"
        ],
        "callers": [
-        "void __thiscall sub_476AD6@0x476AD6"
+        "CUserRestrictDlg::void __thiscall sub_476AD6@0x476AD6"
        ],
        "fields": [
         {
@@ -10223,6 +11095,23 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CUserRestrictDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "ChoosePeriod",
+       "text": "請設定期限"
+      },
+      {
+       "key": "ChoosePermission",
+       "text": "請設定管理權限"
+      },
+      {
+       "key": "InsertReason",
+       "text": "請輸入理由"
       }
      ]
     }
@@ -10280,46 +11169,53 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CExchangeStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     },
     {
      "key": "PwdChangedSuccess",
-     "text": ""
+     "text": "已變更密碼"
     },
     {
      "key": "PwdChangeFailed",
-     "text": ""
+     "text": "變更密碼失敗"
     }
    ]
   },
@@ -10405,38 +11301,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -10794,38 +11694,43 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -10942,38 +11847,43 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CPrepareStagePractice",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -10997,7 +11907,7 @@
        ],
        "callers": [
         "int __thiscall CGOBomb::sub_443339@0x443339",
-        "int __thiscall sub_44846F@0x44846F"
+        "CGOBomber::int __thiscall sub_44846F@0x44846F"
        ],
        "fields": [
         {
@@ -11041,8 +11951,8 @@
         "0x4F0C84"
        ],
        "callers": [
-        "int __thiscall sub_44846F@0x44846F",
-        "int *__thiscall sub_4F0C84@0x4F0C84"
+        "CGOBomber::int __thiscall sub_44846F@0x44846F",
+        "CMapActionBomberBomb::int *__thiscall sub_4F0C84@0x4F0C84"
        ],
        "fields": [
         {
@@ -11165,6 +12075,17 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOBomb",
+      "CGOBomber",
+      "CMapActionBomberBomb"
+     ],
+     "csys_hints": [
+      {
+       "key": "DetectedHacking",
+       "text": ""
+      }
      ]
     }
    ],
@@ -11195,38 +12116,44 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -11306,8 +12233,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_110",
-     "desc": "",
+     "name": "Room_BanVotePrompt",
+     "desc": "彈出強制退場投票（u32, str，sub_4D54B1；BanAgree）",
      "stages": [
       "CChattingStage",
       "CPrepareStage"
@@ -11336,42 +12263,48 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "BanAgree",
-     "text": ""
+     "text": "室長建議強制踢出 %s玩家，您同意嗎？"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -11382,8 +12315,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_111",
-     "desc": "",
+     "name": "Room_BanVoteResult",
+     "desc": "強制退場投票結果（u8 code，sub_4DCA51；SendBanMsg / ProcessBanMsg / BanUser / CannotBan / BanReflect）",
      "stages": [
       "CChattingStage",
       "CPrepareStage"
@@ -11406,46 +12339,52 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "SendBanMsg",
-     "text": ""
+     "text": "已寄送強制踢出的申請訊息給予其他玩家，\r\r\n請等待表決結果\r\r\n"
     },
     {
      "key": "ProcessBanMsg",
-     "text": ""
+     "text": "正在處理其他強制踢出的要求，請稍候到投票結束\r\r\n"
     },
     {
      "key": "BanUser",
-     "text": ""
+     "text": "因過半數同意，所以強制踢出 %s玩家\r\r\n"
     },
     {
      "key": "CannotBan",
-     "text": ""
+     "text": "同意人數未過半，不強制踢出%s玩家\r\r\n"
     },
     {
      "key": "BanReflect",
-     "text": ""
+     "text": "依照反制踢除卷反制驅逐功能，踢出%s玩家\r\r\n"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     }
    ]
   },
@@ -11478,14 +12417,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -11563,7 +12506,7 @@
        ],
        "callers": [
         "void __thiscall sub_449DEF@0x449DEF",
-        "int __thiscall sub_4EDB76@0x4EDB76",
+        "CGameStage::int __thiscall sub_4EDB76@0x4EDB76",
         "void __thiscall CGameStage::sub_4EDF1F@0x4EDF1F"
        ],
        "fields": [
@@ -11600,7 +12543,7 @@
         "0x4EDB76"
        ],
        "callers": [
-        "int __thiscall sub_4EDB76@0x4EDB76"
+        "CGameStage::int __thiscall sub_4EDB76@0x4EDB76"
        ],
        "fields": [
         {
@@ -11652,7 +12595,7 @@
         "0x4F3D22"
        ],
        "callers": [
-        "void __thiscall sub_4F3D22@0x4F3D22"
+        "CGameStage::void __thiscall sub_4F3D22@0x4F3D22"
        ],
        "fields": [
         {
@@ -12083,7 +13026,7 @@
         "0x4EE839"
        ],
        "callers": [
-        "void __thiscall sub_4EE839@0x4EE839"
+        "CGONpcBasicMon::void __thiscall sub_4EE839@0x4EE839"
        ],
        "fields": [
         {
@@ -12200,7 +13143,7 @@
         "0x4F3C7B"
        ],
        "callers": [
-        "void __thiscall sub_4F3C7B@0x4F3C7B"
+        "CGameStage::void __thiscall sub_4F3C7B@0x4F3C7B"
        ],
        "fields": [
         {
@@ -12251,7 +13194,7 @@
         "0x4F3D22"
        ],
        "callers": [
-        "void __thiscall sub_4F3D22@0x4F3D22"
+        "CGameStage::void __thiscall sub_4F3D22@0x4F3D22"
        ],
        "fields": [
         {
@@ -12368,7 +13311,7 @@
         "0x4F3D22"
        ],
        "callers": [
-        "void __thiscall sub_4F3D22@0x4F3D22"
+        "CGameStage::void __thiscall sub_4F3D22@0x4F3D22"
        ],
        "fields": [
         {
@@ -12485,7 +13428,7 @@
         "0x4F3D22"
        ],
        "callers": [
-        "void __thiscall sub_4F3D22@0x4F3D22"
+        "CGameStage::void __thiscall sub_4F3D22@0x4F3D22"
        ],
        "fields": [
         {
@@ -12530,14 +13473,27 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOBomber",
+      "CGONpcBasicMon",
+      "CGOStageClearBomber",
+      "CGOSurvivalBomber",
+      "CGameStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "DetectedHacking",
+       "text": ""
+      }
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_113_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Room_GameStartFail",
+     "desc": "開局失敗/地圖無效返回大廳（無負載，sub_4D9F8A；InvalidMapReturnToLobby）",
      "stages": [
       "CPrepareStage"
      ],
@@ -12551,18 +13507,22 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "InvalidMapReturnToLobby",
-     "text": ""
+     "text": "不正確的地圖。回到等候室。"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -12583,7 +13543,7 @@
         "0x50EA21"
        ],
        "callers": [
-        "void __thiscall sub_50EA21@0x50EA21"
+        "CStageClearComponent::void __thiscall sub_50EA21@0x50EA21"
        ],
        "fields": [
         {
@@ -12652,6 +13612,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStageClearComponent"
      ]
     }
    ],
@@ -12685,38 +13648,45 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CExchangeStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -12767,8 +13737,8 @@
         "0x51C412"
        ],
        "callers": [
-        "void __thiscall sub_51B4A0@0x51B4A0",
-        "void __thiscall sub_51C412@0x51C412"
+        "CGONpcIceMon::void __thiscall sub_51B4A0@0x51B4A0",
+        "CGONpcPudadakMon::void __thiscall sub_51C412@0x51C412"
        ],
        "fields": [
         {
@@ -12789,6 +13759,12 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGONpcAttackMon",
+      "CGONpcBasicMon",
+      "CGONpcIceMon",
+      "CGONpcPudadakMon"
      ]
     }
    ],
@@ -12935,38 +13911,46 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CExchangeStage",
+    "CGameStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -13008,14 +13992,17 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGONpcAttackMon"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_116",
-     "desc": "",
+     "name": "Room_ChiefAbuseWarning",
+     "desc": "濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay）",
      "stages": [
       "CChattingStage",
       "CExchangeStage",
@@ -13059,46 +14046,54 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CExchangeStage",
+    "CPrepareStage",
+    "CSessionStage",
+    "CShopStageNew"
+   ],
    "csys_hints": [
     {
      "key": "BanChiefWarning",
-     "text": ""
+     "text": "室長長時間沒有開始遊戲，會在%d秒後自動退出房間。"
     },
     {
      "key": "BanChiefOddSlotWarning",
-     "text": ""
+     "text": "如果室長沒有開啟雙數的遊戲人數，在%d秒後會自動退出遊戲。"
     },
     {
      "key": "BanChiefNoPlay",
-     "text": ""
+     "text": "長時間沒有參與遊戲，將會自動退出此房間，請到其它房間開始遊戲！"
     },
     {
      "key": "BanChiefOddSlot",
-     "text": ""
+     "text": "因房間內長時間遊戲人數為單數，將會自動退出此房間，請到其它房間開始遊戲！"
     },
     {
      "key": "BanChiefNotStart",
-     "text": ""
+     "text": "長時間沒有開始遊戲，將會自動退出此房間，請到其它房間開始遊戲！"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     }
    ]
   },
@@ -13216,8 +14211,8 @@
        ],
        "callers": [
         "void __thiscall CGONpcIceMon::sub_51BBDA@0x51BBDA",
-        "void __thiscall sub_51C5C4@0x51C5C4",
-        "void __thiscall sub_51C657@0x51C657"
+        "CGONpcPudadakMon::void __thiscall sub_51C5C4@0x51C5C4",
+        "CGONpcPudadakMon::void __thiscall sub_51C657@0x51C657"
        ],
        "fields": [
         {
@@ -13324,7 +14319,7 @@
         "0x51B933"
        ],
        "callers": [
-        "void __cdecl sub_51B933@0x51B933"
+        "CGONpcIceMon::void __cdecl sub_51B933@0x51B933"
        ],
        "fields": [
         {
@@ -13351,7 +14346,7 @@
         "0x51D5C5"
        ],
        "callers": [
-        "void __thiscall sub_51D5C5@0x51D5C5"
+        "CMapActionAttack::void __thiscall sub_51D5C5@0x51D5C5"
        ],
        "fields": [
         {
@@ -13474,14 +14469,21 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGONpcIceMon",
+      "CGONpcPudadakMon",
+      "CMapActionAttack",
+      "CMapActionObjState",
+      "CMapActionSay"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_117_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Room_KickNoChief",
+     "desc": "無房主導致離開房間（無負載；BanCauseNoChief）",
      "stages": [
       "CChattingStage",
       "CPrepareStage"
@@ -13497,42 +14499,48 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "BanCauseNoChief",
-     "text": ""
+     "text": "擁有房間卡的房主退出了"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -13553,7 +14561,7 @@
         "0x4EA34D"
        ],
        "callers": [
-        "void __thiscall sub_4EA34D@0x4EA34D"
+        "CGONpcAttackMon::void __thiscall sub_4EA34D@0x4EA34D"
        ],
        "fields": [
         {
@@ -13612,7 +14620,7 @@
         "0x4EA3CD"
        ],
        "callers": [
-        "void __thiscall sub_4EA3CD@0x4EA3CD"
+        "CGOSealBomb::void __thiscall sub_4EA3CD@0x4EA3CD"
        ],
        "fields": [
         {
@@ -13663,7 +14671,7 @@
         "0x4EA457"
        ],
        "callers": [
-        "void __thiscall sub_4EA457@0x4EA457"
+        "CMapActionAttack::void __thiscall sub_4EA457@0x4EA457"
        ],
        "fields": [
         {
@@ -13791,14 +14799,19 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGONpcAttackMon",
+      "CGOSealBomb",
+      "CMapActionAttack"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_118_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Ladder_MatchWait",
+     "desc": "天梯配對等待（無負載，sub_4D62E7；LadderWait）",
      "stages": [
       "CPrepareStage"
      ],
@@ -13812,18 +14825,22 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "LadderWait",
-     "text": ""
+     "text": "正在搜尋對手中"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -13887,7 +14904,7 @@
         "0x5223AF"
        ],
        "callers": [
-        "int __thiscall sub_5223AF@0x5223AF"
+        "CGORabbit::int __thiscall sub_5223AF@0x5223AF"
        ],
        "fields": [
         {
@@ -14010,14 +15027,17 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGORabbit"
      ]
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_119_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Ladder_MatchCancel",
+     "desc": "天梯配對取消（無負載，sub_4D639F；LadderCancel）",
      "stages": [
       "CPrepareStage"
      ],
@@ -14031,18 +15051,22 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "LadderCancel",
-     "text": ""
+     "text": "沒有找到適合的對手"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -14114,8 +15138,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_120",
-     "desc": "",
+     "name": "Event_BonusRates",
+     "desc": "活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom）",
      "stages": [
       "CChatStage"
      ],
@@ -14136,38 +15160,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     },
     {
      "key": "ImperialLoseBonus",
-     "text": ""
+     "text": "%s多多加油唷! 會送給你%dLUCCI當作戰敗慰勞金\n"
     },
     {
      "key": "ImperialUpgradeRoom",
-     "text": ""
+     "text": "目前房間已經是最新的資料了。\n"
     },
     {
      "key": "CoupleLucciBonus",
-     "text": ""
+     "text": "%s 情人戒指有額外的獎勵,因此贈送 %d LUCCI"
     },
     {
      "key": "BossKillLucciBonus",
-     "text": ""
+     "text": "英勇的[%s] 因打倒大魔王而獲得 %dLUCCI"
     }
    ]
   },
@@ -14265,38 +15292,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CChattingStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -14376,6 +15407,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "123": {
@@ -14461,6 +15495,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "124": {
@@ -14470,8 +15507,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_124",
-     "desc": "",
+     "name": "Room_StartCheckFail",
+     "desc": "開局檢查失敗（u8 code，sub_4D645F；InvalidTMItem / InvalidGachapon / InvalidLucci / InvalidGrade）",
      "stages": [
       "CPrepareStage"
      ],
@@ -14492,10 +15529,14 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "InvalidTMItem",
-     "text": ""
+     "text": "因您沒有比賽用道具，所以無法加入房間！"
     },
     {
      "key": "InvalidGachapon",
@@ -14507,15 +15548,15 @@
     },
     {
      "key": "InvalidGrade",
-     "text": ""
+     "text": "因您身上的LUCCI不足 因此無法開啟房間參加遊戲"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -14536,7 +15577,7 @@
         "0x4EE3C0"
        ],
        "callers": [
-        "void __thiscall sub_4EE3C0@0x4EE3C0"
+        "CGOBomb::void __thiscall sub_4EE3C0@0x4EE3C0"
        ],
        "fields": [
         {
@@ -14573,6 +15614,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOBomb"
      ]
     }
    ],
@@ -14619,7 +15663,7 @@
         "0x4F3D22"
        ],
        "callers": [
-        "void __thiscall sub_4F3D22@0x4F3D22"
+        "CGameStage::void __thiscall sub_4F3D22@0x4F3D22"
        ],
        "fields": [
         {
@@ -14632,6 +15676,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGameStage"
      ]
     }
    ],
@@ -14660,10 +15707,14 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CExchangeStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "SelectItemToExchange",
-     "text": ""
+     "text": " ???? ??? ???? ????? ??? ?? ??? ?? ? ????.\r\r\n"
     },
     {
      "key": "ExchangeStageTip2",
@@ -14687,19 +15738,19 @@
     },
     {
      "key": "ExUnlocked",
-     "text": ""
+     "text": " %s??? ???? ?????.\r\r\n"
     },
     {
      "key": "ExUnlockPlzInvite",
-     "text": ""
+     "text": " ???? ??? ???????. ??? ???? ??? ???.\r\r\n"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -14761,46 +15812,50 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CExchangeStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "ExUnlocked",
-     "text": ""
+     "text": " %s??? ???? ?????.\r\r\n"
     },
     {
      "key": "ExUnlockPlzInvite",
-     "text": ""
+     "text": " ???? ??? ???????. ??? ???? ??? ???.\r\r\n"
     },
     {
      "key": "ExUnlockWait",
-     "text": ""
+     "text": " ???? ??? ???????. ???? ???? ???? ???????.\r\r\n"
     },
     {
      "key": "ExConfirm",
-     "text": ""
+     "text": "%s玩家確認了要交換的道具"
     },
     {
      "key": "ExWaitToConfirm",
-     "text": ""
+     "text": " ???? ??? ???? ??? ??? ???????.\r\r\n"
     },
     {
      "key": "ExCanceled",
-     "text": ""
+     "text": "%s玩家取消了確認道具。"
     },
     {
      "key": "ExReset",
-     "text": ""
+     "text": " %s??? ??? ??? ????? ?? ?? ??? ???? ?? ?????.\r\r\n"
     },
     {
      "key": "ExExchangePressed",
-     "text": ""
+     "text": " %s??? ?? ??? ??????.\r\r\n"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -14823,7 +15878,7 @@
         "0x44FED9"
        ],
        "callers": [
-        "int __thiscall sub_44F803@0x44F803",
+        "CGOBomber::int __thiscall sub_44F803@0x44F803",
         "int __thiscall sub_44FED9@0x44FED9"
        ],
        "fields": [
@@ -14853,6 +15908,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOBomber"
      ]
     }
    ],
@@ -14908,14 +15966,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CExchangeStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -14936,7 +15998,7 @@
         "0x4F588D"
        ],
        "callers": [
-        "void __thiscall sub_4F588D@0x4F588D"
+        "CGameStage::void __thiscall sub_4F588D@0x4F588D"
        ],
        "fields": [
         {
@@ -14949,6 +16011,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGameStage"
      ]
     }
    ],
@@ -15113,14 +16178,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CExchangeStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -15141,7 +16210,7 @@
         "0x4F574C"
        ],
        "callers": [
-        "void __thiscall sub_4F574C@0x4F574C"
+        "CGameStage::void __thiscall sub_4F574C@0x4F574C"
        ],
        "fields": [
         {
@@ -15154,6 +16223,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGameStage"
      ]
     }
    ],
@@ -15182,10 +16254,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CExchangeStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     }
    ]
   },
@@ -15207,8 +16282,8 @@
         "0x4F17A1"
        ],
        "callers": [
-        "void __thiscall sub_4F1525@0x4F1525",
-        "void __thiscall sub_4F17A1@0x4F17A1"
+        "CGameStage::void __thiscall sub_4F1525@0x4F1525",
+        "CMapActionAirplane::void __thiscall sub_4F17A1@0x4F17A1"
        ],
        "fields": [
         {
@@ -15277,6 +16352,10 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGameStage",
+      "CMapActionAirplane"
      ]
     }
    ],
@@ -15299,7 +16378,7 @@
         "0x4F165D"
        ],
        "callers": [
-        "void __thiscall sub_4F165D@0x4F165D"
+        "CMapActionBomb::void __thiscall sub_4F165D@0x4F165D"
        ],
        "fields": [
         {
@@ -15384,6 +16463,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CMapActionBomb"
      ]
     }
    ],
@@ -15475,6 +16557,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOTileStaticLucci"
      ]
     }
    ],
@@ -15508,6 +16593,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CSessionStage"
    ]
   },
   "134": {
@@ -15776,6 +16864,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "136": {
@@ -15784,8 +16875,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_136",
-     "desc": "",
+     "name": "Game_MapAction",
+     "desc": "地圖腳本動作同步（u16 actionType, raw[20]，sub_578D03；CMapActionCreateScriptObj 等）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -15844,6 +16935,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "137": {
@@ -15852,8 +16946,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_137",
-     "desc": "",
+     "name": "Game_ObjInteract",
+     "desc": "遊戲物件/NPC/外魂互動（u16 objId, u32 arg，sub_579EE3）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -15926,6 +17020,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "138": {
@@ -16103,6 +17200,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "139": {
@@ -16122,7 +17222,7 @@
         "0x4FAF56"
        ],
        "callers": [
-        "void __thiscall sub_4FAF56@0x4FAF56"
+        "CBulaComponent::void __thiscall sub_4FAF56@0x4FAF56"
        ],
        "fields": [
         {
@@ -16220,6 +17320,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CBulaComponent"
      ]
     }
    ],
@@ -16262,6 +17365,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "140": {
@@ -16281,7 +17387,7 @@
         "0x4FB764"
        ],
        "callers": [
-        "int __thiscall sub_4FB764@0x4FB764"
+        "CBulaComponent::int __thiscall sub_4FB764@0x4FB764"
        ],
        "fields": [
         {
@@ -16294,6 +17400,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CBulaComponent"
      ]
     }
    ],
@@ -16346,6 +17455,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "141": {
@@ -16354,8 +17466,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_141",
-     "desc": "",
+     "name": "Game_ObjGridSync",
+     "desc": "遊戲物件（魂/怪物）格點移動同步（u8 objIdx, u8 y, u8 x，sub_58585E）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16431,6 +17543,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "142": {
@@ -16439,8 +17554,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_142",
-     "desc": "",
+     "name": "Game_TileUpdate",
+     "desc": "地圖格子/道具狀態更新（u8 slot, u8 b1, u8 b2, u8 b3，sub_4E8A8A）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16524,6 +17639,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "143": {
@@ -16532,8 +17650,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_143",
-     "desc": "",
+     "name": "Game_ItemEvent",
+     "desc": "遊戲道具事件/黃金旗（str itemKey 如 Item/ItemGoldFlag, u8 idx, u8 val，sub_587967）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16610,14 +17728,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -16639,8 +17761,8 @@
         "0x50E5BE"
        ],
        "callers": [
-        "int __thiscall sub_506A9B@0x506A9B",
-        "int __thiscall sub_50E5BE@0x50E5BE"
+        "CSurvivalComponent::int __thiscall sub_506A9B@0x506A9B",
+        "CStageClearComponent::int __thiscall sub_50E5BE@0x50E5BE"
        ],
        "fields": [
         {
@@ -16653,6 +17775,10 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStageClearComponent",
+      "CSurvivalComponent"
      ]
     }
    ],
@@ -16690,6 +17816,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "145": {
@@ -16698,8 +17827,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_145",
-     "desc": "",
+     "name": "Game_LoadReadyAck",
+     "desc": "回覆 S→C 182 遊戲載入/開局確認（u8=1，sub_4EA141）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16709,7 +17838,7 @@
         "0x4EA141"
        ],
        "callers": [
-        "void __stdcall sub_4EA141@0x4EA141"
+        "CGameStage::void __stdcall sub_4EA141@0x4EA141"
        ],
        "fields": [
         {
@@ -16722,6 +17851,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGameStage"
      ]
     }
    ],
@@ -16769,6 +17901,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "146": {
@@ -16789,8 +17924,8 @@
         "0x50B7D0"
        ],
        "callers": [
-        "void __thiscall sub_50AA67@0x50AA67",
-        "void __thiscall sub_50B7D0@0x50B7D0"
+        "CGOTimebombBomber::void __thiscall sub_50AA67@0x50AA67",
+        "CTimebombDetermined::void __thiscall sub_50B7D0@0x50B7D0"
        ],
        "fields": [
         {
@@ -16863,7 +17998,7 @@
         "0x50B6D7"
        ],
        "callers": [
-        "int __thiscall sub_50B6D7@0x50B6D7"
+        "CTimebombDetermined::int __thiscall sub_50B6D7@0x50B6D7"
        ],
        "fields": [
         {
@@ -16922,6 +18057,12 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGOTimebombBomber",
+      "CTimebombDetermined",
+      "CTimebombDetermining",
+      "CTimebombNondetermined"
      ]
     }
    ],
@@ -16959,6 +18100,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "147": {
@@ -16967,8 +18111,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_147",
-     "desc": "",
+     "name": "Game_UdpFallbackSync",
+     "desc": "UDP 對等節點逾時回退 TCP（u8 peerInfo, u32 elapsedMs, u8 flag，CUDPPeerMan::sub_57BEF6）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17007,6 +18151,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CUDPPeerMan"
      ]
     }
    ],
@@ -17045,14 +18192,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -17062,8 +18213,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_148",
-     "desc": "",
+     "name": "Game_PlayerStateEvent",
+     "desc": "角色受困/死亡/復活等狀態事件（u8 slot(-1=自己), u32 uid, u8 code(0/5/7…)，sub_4EAB99）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17203,6 +18354,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CUDPPeerMan"
      ]
     }
    ],
@@ -17230,6 +18384,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "150": {
@@ -17238,8 +18395,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_150",
-     "desc": "",
+     "name": "Room_GameStartAck",
+     "desc": "準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17249,10 +18406,13 @@
         "0x4D18B3"
        ],
        "callers": [
-        "void sub_4D18B3@0x4D18B3"
+        "CPrepareStageGuild::void sub_4D18B3@0x4D18B3"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CPrepareStageGuild"
      ]
     }
    ],
@@ -17291,14 +18451,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -17350,6 +18514,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "152": {
@@ -17391,14 +18558,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -17419,7 +18590,7 @@
         "0x50E705"
        ],
        "callers": [
-        "void __stdcall sub_50E705@0x50E705"
+        "CStageClearComponent::void __stdcall sub_50E705@0x50E705"
        ],
        "fields": [
         {
@@ -17448,6 +18619,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStageClearComponent"
      ]
     }
    ],
@@ -17480,6 +18654,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "154": {
@@ -17520,6 +18697,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "155": {
@@ -17561,14 +18741,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -17605,6 +18789,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "157": {
@@ -17635,6 +18822,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "158": {
@@ -17666,10 +18856,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage"
+   ],
    "csys_hints": [
     {
      "key": "RebirthToGhost",
-     "text": ""
+     "text": "%s變身成了一隻可愛的小鬼\n"
     }
    ]
   },
@@ -17711,6 +18904,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "165": {
@@ -17754,14 +18950,19 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -17798,6 +18999,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "167": {
@@ -17828,6 +19032,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "168": {
@@ -17868,6 +19075,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "169": {
@@ -17948,6 +19158,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "170": {
@@ -18003,6 +19216,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "171": {
@@ -18058,6 +19274,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "172": {
@@ -18099,14 +19318,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -18163,6 +19386,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "174": {
@@ -18193,6 +19419,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "180": {
@@ -18238,6 +19467,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "181": {
@@ -18283,6 +19515,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "182": {
@@ -18292,8 +19527,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_182_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Game_LoadReadyReq",
+     "desc": "遊戲載入/開局確認請求（無負載 → 客戶端回 C→S 145 u8=1，CGameStage::sub_4F672F）",
      "stages": [
       "CGameStage"
      ],
@@ -18306,6 +19541,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CGameStage"
    ]
   },
   "183": {
@@ -18367,14 +19605,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -18410,6 +19652,11 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChattingStage",
+    "CGameStage",
+    "CPrepareStage"
    ]
   },
   "185": {
@@ -18482,6 +19729,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "187": {
@@ -18515,34 +19765,38 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CSessionStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -18593,6 +19847,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "189": {
@@ -18602,8 +19859,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Handshake_DynamicImgInfo",
-     "desc": "下發 fxdynimginfo.ssd 動態圖片資源",
+     "name": "Sync_fxdynimginfo",
+     "desc": "Stage B 資源同步：fxdynimginfo.ssd 動態圖片資源（u8 hasUpdate；TW 無此檔故為 0）",
      "stages": [
       "CStage"
      ],
@@ -18629,6 +19886,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "190": {
@@ -18653,10 +19913,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CGameStage"
+   ],
    "csys_hints": [
     {
      "key": "BadNetwork",
-     "text": ""
+     "text": "因網路不穩定，所以與遊戲連線中斷"
     }
    ]
   },
@@ -18667,8 +19930,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_191",
-     "desc": "",
+     "name": "AntiHack_Kick",
+     "desc": "外掛偵測斷線通知（u8 code，sub_4AD3CA；BannedByHack / BannedByHack2）",
      "stages": [
       "CChatStage",
       "CGameStage"
@@ -18691,14 +19954,18 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CGameStage"
+   ],
    "csys_hints": [
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     }
    ]
   },
@@ -18731,6 +19998,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "194": {
@@ -18787,6 +20057,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "195": {
@@ -18811,34 +20084,37 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -18874,6 +20150,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "197": {
@@ -18951,6 +20230,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "198": {
@@ -19040,6 +20322,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CShopStageNew"
    ]
   },
   "199": {
@@ -19155,6 +20440,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "201": {
@@ -19321,38 +20609,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "PresentLucci",
-     "text": ""
+     "text": "%s玩家贈送給%s玩家%dLucci"
     },
     {
      "key": "EventLucci",
-     "text": ""
+     "text": "%s玩家獲得活動商品%dLucci"
     },
     {
      "key": "ReceiveLucci",
-     "text": ""
+     "text": "%s玩家獲得%dLucci"
     },
     {
      "key": "PresentExp",
-     "text": ""
+     "text": "%s玩家贈送給%s玩家%d點經驗值"
     },
     {
      "key": "EventExp",
-     "text": ""
+     "text": "%s玩家獲得活動商品%d點經驗值"
     },
     {
      "key": "ReceiveExp2",
-     "text": ""
+     "text": "%s玩家獲得%d點經驗值"
     },
     {
      "key": "GivePresentTo",
-     "text": ""
+     "text": "[%s]送禮給[%s]道具：[‘%s’]%d個"
     },
     {
      "key": "ReceivePremium",
-     "text": ""
+     "text": "%s玩家獲得通行証頻道的通行券"
     }
    ]
   },
@@ -19402,34 +20693,38 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CShopStageNew",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -19437,11 +20732,11 @@
     },
     {
      "key": "UseItemCoupon",
-     "text": ""
+     "text": "使用道具優惠券獲得了"
     },
     {
      "key": "ValidFor",
-     "text": ""
+     "text": "%d天的"
     }
    ]
   },
@@ -19474,6 +20769,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "206": {
@@ -19505,6 +20803,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "207": {
@@ -19565,6 +20866,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "210": {
@@ -19596,6 +20900,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "211": {
@@ -19648,6 +20955,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "212": {
@@ -19679,34 +20989,37 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -19797,6 +21110,9 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CShopStageNew"
+   ],
    "csys_hints": [
     {
      "key": "QMarkSysMsgGetLucci",
@@ -19836,6 +21152,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CShopStageNew"
    ]
   },
   "220": {
@@ -19933,6 +21252,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "226": {
@@ -19974,6 +21296,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "227": {
@@ -20005,10 +21330,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "CantChangeZzangId",
-     "text": ""
+     "text": "???? ???? ?? ??? ??? ??? ? ????.\r\r\n"
     }
    ]
   },
@@ -20047,14 +21375,17 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "PmChangedOngameNet",
-     "text": ""
+     "text": "%s?? ??? ?????? ???????.\r\r\n"
     }
    ]
   },
@@ -20093,14 +21424,17 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "PmChangedNormalFromZzang",
-     "text": ""
+     "text": "%s?? ??? ??? ??? ???????.\r\r\n"
     }
    ]
   },
@@ -20139,6 +21473,9 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NotHaveMark",
@@ -20157,8 +21494,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_231",
-     "desc": "",
+     "name": "Room_PasswordChangeResult",
+     "desc": "房間密碼變更結果（u8 code，sub_4D3FD6；PwdChangedSuccess / PwdChangeFailed）",
      "stages": [
       "CPrepareStage"
      ],
@@ -20179,22 +21516,26 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CPrepareStage",
+    "CSessionStage"
+   ],
    "csys_hints": [
     {
      "key": "PwdChangedSuccess",
-     "text": ""
+     "text": "已變更密碼"
     },
     {
      "key": "PwdChangeFailed",
-     "text": ""
+     "text": "變更密碼失敗"
     },
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     }
    ]
   },
@@ -20273,34 +21614,37 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "SchoolZzangNonexistentId",
-     "text": ""
+     "text": "%s, ?? ??????.\r\n"
     },
     {
      "key": "SchoolZzangAlreadyHas",
-     "text": ""
+     "text": "%s, %s?(?) ?? ???? ????.\r\n"
     },
     {
      "key": "SchoolZzangDoesntHave",
-     "text": ""
+     "text": "%s, %s?(?) ?? ???? ????.\r\n"
     },
     {
      "key": "SchoolZzangGiveSuccess",
-     "text": ""
+     "text": "%s, %s?(?) ???????.\r\n"
     },
     {
      "key": "SchoolZzangTakeSuccess",
-     "text": ""
+     "text": "%s, %s?(?) ???????.\r\n"
     },
     {
      "key": "SchoolZzangGiveFail",
-     "text": ""
+     "text": "%s, %s?(? ???? ?????.\r\n"
     },
     {
      "key": "SchoolZzangTakeFail",
-     "text": ""
+     "text": "%s, %s?(?) ???? ?????.\r\n"
     }
    ]
   },
@@ -20338,6 +21682,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "235": {
@@ -20397,34 +21744,37 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -20480,6 +21830,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "238": {
@@ -20527,6 +21880,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CShopStageNew"
    ]
   },
   "239": {
@@ -20551,38 +21907,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -20642,38 +22002,42 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -20742,30 +22106,33 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "GradeNotice_InformGradeDown",
-     "text": ""
+     "text": "%d??? ???????.\r\r\n"
     },
     {
      "key": "GradeNotice_InformGradeUp",
-     "text": ""
+     "text": "恭喜您!已升段到%d!!\r\r\n"
     },
     {
      "key": "GradeNotice_InformLadderRank",
-     "text": ""
+     "text": "段位順序 : %d名 (沒有變動)\r\r\n\r\r\n"
     },
     {
      "key": "GradeNotice_InformLadderRank_Down",
-     "text": ""
+     "text": "段位順序 : %d名 (下滑%d位)\r\r\n\r\r\n"
     },
     {
      "key": "GradeNotice_InformLadderRank_Up",
-     "text": ""
+     "text": "段位順序 : %d名 (上升%d名)\r\r\n\r\r\n"
     },
     {
      "key": "GradeNotice_InformWPDecrease",
-     "text": ""
+     "text": "%d?? ??? ?? ??\r\r\n??? %d? ??????.\r\r\n%d? %d??? %d? %d?? ?????.\r\r\n*????? ?????? ???"
     }
    ]
   },
@@ -20950,6 +22317,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "249": {
@@ -20993,34 +22363,38 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -21076,10 +22450,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "LeaveCouple2",
-     "text": ""
+     "text": "%s的要求與 %s分手了."
     }
    ]
   },
@@ -21128,6 +22505,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "252": {
@@ -21183,6 +22563,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "253": {
@@ -21224,6 +22607,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "254": {
@@ -21255,10 +22641,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "LeaveCouple2",
-     "text": ""
+     "text": "%s的要求與 %s分手了."
     }
    ]
   },
@@ -21292,34 +22681,38 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CShopStageNew",
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "SSNMismatched",
-     "text": ""
+     "text": "身份證號碼不符合。"
     },
     {
      "key": "NexonPassMismatched",
-     "text": ""
+     "text": "NEXON 暱稱 密碼錯誤"
     },
     {
      "key": "ErrorWhileDeletingItems",
-     "text": ""
+     "text": "刪除道具時發生錯誤"
     },
     {
      "key": "ResellItemClose",
-     "text": ""
+     "text": "目前無法使用販賣功能。"
     },
     {
      "key": "ResellItemFail",
-     "text": ""
+     "text": "販賣時出現錯誤。"
     },
     {
      "key": "ResellItemSuccess",
-     "text": ""
+     "text": "%s, 因販賣Lucci%d物品，持有Lucci變更為%d"
     },
     {
      "key": "BuyItem",
-     "text": ""
+     "text": "購買了%s"
     },
     {
      "key": "ErrorBasketInfoEmpty",
@@ -21327,7 +22720,7 @@
     },
     {
      "key": "ErrorBuying",
-     "text": ""
+     "text": "購買商品時發生錯誤"
     }
    ]
   },
@@ -21390,6 +22783,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "257": {
@@ -21537,6 +22933,27 @@
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "ChatIgnoreToolTip",
+       "text": "拒絕該玩家密頻"
+      },
+      {
+       "key": "BannedWhileShop",
+       "text": ""
+      },
+      {
+       "key": "BanChiefWhileShop",
+       "text": "被踢出房間"
+      },
+      {
+       "key": "LoadingChannelInfo",
+       "text": "頻道連線中請稍候…"
+      }
      ]
     }
    ],
@@ -21564,10 +22981,16 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChattingStage",
+    "CLobbyStageGuild",
+    "CPrepareStage",
+    "CUserMarketStage"
+   ],
    "csys_hints": [
     {
      "key": "CannotConnectToShopServer",
-     "text": ""
+     "text": "目前無法進入購物商場"
     }
    ]
   },
@@ -21654,38 +23077,41 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CChatStage"
+   ],
    "csys_hints": [
     {
      "key": "NoSearchResult",
-     "text": ""
+     "text": "查詢結果不存在"
     },
     {
      "key": "DbErrOrNotExistId",
-     "text": ""
+     "text": "%s是不存在的玩家或者db發生錯誤."
     },
     {
      "key": "BannedByHack2",
-     "text": ""
+     "text": "[%s] 玩家無法再繼續進行遊戲"
     },
     {
      "key": "BannedByHack",
-     "text": ""
+     "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
     },
     {
      "key": "eventExpUp",
-     "text": ""
+     "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
     },
     {
      "key": "eventNiceLucciUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
     },
     {
      "key": "eventNiceExpUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
     },
     {
      "key": "eventNiceWinUp",
-     "text": ""
+     "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
     }
    ]
   },
@@ -21722,6 +23148,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CLobbyStageGuild"
    ]
   },
   "264": {
@@ -21768,6 +23197,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "265": {
@@ -21809,6 +23241,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "267": {
@@ -21862,6 +23297,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "269": {
@@ -21900,7 +23338,7 @@
         "0x53885C"
        ],
        "callers": [
-        "void __thiscall sub_53885C@0x53885C"
+        "CShopStageNew::void __thiscall sub_53885C@0x53885C"
        ],
        "fields": [
         {
@@ -21932,6 +23370,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CShopStageNew"
      ]
     }
    ],
@@ -21960,10 +23401,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CStage"
+   ],
    "csys_hints": [
     {
      "key": "UMCannotConnectToUserMarket",
-     "text": ""
+     "text": "暫時無法使用拍賣中心.\n詳細內容請參考官網的公告.\n造成不便,敬請見諒."
     }
    ]
   },
@@ -22034,6 +23478,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
    ]
   },
   "271": {
@@ -22053,7 +23500,7 @@
         "0x58013E"
        ],
        "callers": [
-        "void __thiscall sub_58013E@0x58013E"
+        "CInventoryWndStrategyMyInfo::void __thiscall sub_58013E@0x58013E"
        ],
        "fields": [
         {
@@ -22073,6 +23520,27 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CInventoryWndStrategyMyInfo"
+     ],
+     "csys_hints": [
+      {
+       "key": "WaitSvrConnect",
+       "text": "正連線到伺服器，請稍候"
+      },
+      {
+       "key": "SureToBoundEkey",
+       "text": ""
+      },
+      {
+       "key": "SureToDelMotionBlur",
+       "text": "如果刪除移行幻影，也不能使用加強版移行幻影，確定要刪除嗎?"
+      },
+      {
+       "key": "SureToDelete",
+       "text": "確定要刪除嗎？刪除不會回收點數或是Lucci"
       }
      ]
     }
@@ -22101,6 +23569,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
    ]
   },
   "272": {
@@ -22157,6 +23628,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
    ]
   },
   "273": {
@@ -22177,8 +23651,8 @@
         "0x536271"
        ],
        "callers": [
-        "void __fastcall sub_53614A@0x53614A",
-        "void __fastcall sub_536271@0x536271"
+        "CShopStageNew::void __fastcall sub_53614A@0x53614A",
+        "CShopStageNew::void __fastcall sub_536271@0x536271"
        ],
        "fields": [
         {
@@ -22324,7 +23798,7 @@
         "0x468FCA"
        ],
        "callers": [
-        "void __thiscall sub_468FCA@0x468FCA"
+        "CGlobalButtonDlg::void __thiscall sub_468FCA@0x468FCA"
        ],
        "fields": [
         {
@@ -23088,6 +24562,21 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGlobalButtonDlg",
+      "CMyPageDialog",
+      "CShopStageNew"
+     ],
+     "csys_hints": [
+      {
+       "key": "BuyItem",
+       "text": "購買了%s"
+      },
+      {
+       "key": "BuyItemPeriodChanger",
+       "text": ""
+      }
      ]
     }
    ],
@@ -23121,10 +24610,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
+   ],
    "csys_hints": [
     {
      "key": "UMSuccessRegisterItemToMarket",
-     "text": ""
+     "text": "[%s] 道具成功登錄."
     }
    ]
   },
@@ -23146,7 +24638,7 @@
         "0x594F84"
        ],
        "callers": [
-        "void __thiscall sub_594F84@0x594F84"
+        "CShopStageNew::void __thiscall sub_594F84@0x594F84"
        ],
        "fields": [
         {
@@ -23233,7 +24725,7 @@
         "0x541682"
        ],
        "callers": [
-        "void __thiscall sub_541682@0x541682"
+        "CEmotionWnd::CEmotionPopupDlg::void __thiscall sub_541682@0x541682"
        ],
        "fields": [
         {
@@ -23319,7 +24811,7 @@
         "0x5BBB54"
        ],
        "callers": [
-        "void __thiscall sub_5BBB54@0x5BBB54"
+        "CStage::void __thiscall sub_5BBB54@0x5BBB54"
        ],
        "fields": [
         {
@@ -23356,6 +24848,25 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CEmotionWnd::CEmotionPopupDlg",
+      "CShopStageNew",
+      "CStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "CurseWarnMsg",
+       "text": "請注意您使用的房間名稱，不要使用不雅言詞喔！"
+      },
+      {
+       "key": "LeaveCouple",
+       "text": "與 %s 分手了"
+      },
+      {
+       "key": "LeaveCouple2",
+       "text": "%s的要求與 %s分手了."
+      }
      ]
     }
    ],
@@ -23389,10 +24900,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
+   ],
    "csys_hints": [
     {
      "key": "UMSuccessStopSelling",
-     "text": ""
+     "text": "[%s] 的拍賣已終止.\n[%s] 可以到我的資訊頁面確認."
     }
    ]
   },
@@ -23479,6 +24993,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CShopTextDlg"
      ]
     }
    ],
@@ -23507,10 +25024,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
+   ],
    "csys_hints": [
     {
      "key": "UMItemNotFound",
-     "text": ""
+     "text": "無此商品"
     }
    ]
   },
@@ -23531,10 +25051,13 @@
         "0x594353"
        ],
        "callers": [
-        "void __thiscall sub_594353@0x594353"
+        "CLobbyStageGuild::void __thiscall sub_594353@0x594353"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CLobbyStageGuild"
      ]
     }
    ],
@@ -23573,10 +25096,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
+   ],
    "csys_hints": [
     {
      "key": "UMSuccessChageLucci",
-     "text": ""
+     "text": "領取LUCCI成功"
     }
    ]
   },
@@ -23597,10 +25123,13 @@
         "0x589D78"
        ],
        "callers": [
-        "int sub_589D78@0x589D78"
+        "CShopStageNew::int sub_589D78@0x589D78"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CShopStageNew"
      ]
     }
    ],
@@ -23645,10 +25174,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
+   ],
    "csys_hints": [
     {
      "key": "UMSuccessBuyItem",
-     "text": ""
+     "text": "已購買[%s] 道具."
     }
    ]
   },
@@ -23669,10 +25201,13 @@
         "0x59449A"
        ],
        "callers": [
-        "void __thiscall sub_59449A@0x59449A"
+        "CStage::void __thiscall sub_59449A@0x59449A"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -23716,14 +25251,17 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "UMItemExpired1",
-     "text": ""
+     "text": "%s 拍賣中的\n%s 道具的\n期限已滿."
     },
     {
      "key": "UMItemExpired2",
-     "text": ""
+     "text": "%s 拍賣中的道具\n%d 個期限已滿."
     }
    ]
   },
@@ -23840,6 +25378,48 @@
         }
        ]
       }
+     ],
+     "csys_hints": [
+      {
+       "key": "ProcessOther",
+       "text": "伺服器正在處理其他要求"
+      },
+      {
+       "key": "CantPresentPCRoom",
+       "text": "網咖的免費道具不可以贈送給他人"
+      },
+      {
+       "key": "LowLucci",
+       "text": "Lucci餘額不足"
+      },
+      {
+       "key": "PayUsingADSL",
+       "text": ""
+      },
+      {
+       "key": "LowCashBalance",
+       "text": "餘額不足，請先儲值"
+      },
+      {
+       "key": "ErrorBuying",
+       "text": "購買商品時發生錯誤"
+      },
+      {
+       "key": "ErrorBuying2",
+       "text": ""
+      },
+      {
+       "key": "CantBuyExceed2",
+       "text": "已持有或收到此道具%d個以上，無法再購買"
+      },
+      {
+       "key": "NotRegisteredUser",
+       "text": "未申請的玩家"
+      },
+      {
+       "key": "DuplicatedItem",
+       "text": "對方已經持有此物品"
+      }
      ]
     }
    ],
@@ -23916,10 +25496,13 @@
      ]
     }
    ],
+   "s2c_handler_classes": [
+    "CLobbyStageGuild"
+   ],
    "csys_hints": [
     {
      "key": "UMItemSold1",
-     "text": ""
+     "text": "%s 已登錄在拍賣中心\n%s 道具已售出.\n+%d LUCCI"
     }
    ]
   },
@@ -23940,7 +25523,7 @@
         "0x492CD9"
        ],
        "callers": [
-        "void __thiscall sub_492CD9@0x492CD9"
+        "CShopCouponDlg::void __thiscall sub_492CD9@0x492CD9"
        ],
        "fields": [
         {
@@ -23967,7 +25550,7 @@
         "0x492E5C"
        ],
        "callers": [
-        "void __thiscall sub_492E5C@0x492E5C"
+        "CShopCouponDlg::void __thiscall sub_492E5C@0x492E5C"
        ],
        "fields": [
         {
@@ -23987,6 +25570,23 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CShopCouponDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "NoEmptyItemSlotForCoupon",
+       "text": "包包已經滿了，所以無法兌換道具，要購買包包嗎？"
+      },
+      {
+       "key": "GiftWithCoupon",
+       "text": "優惠券序號不正確"
+      },
+      {
+       "key": "CantPresentSelf",
+       "text": "無法贈送給自己"
       }
      ]
     }
@@ -24020,6 +25620,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CUserMarketStage"
    ]
   },
   "281": {
@@ -24039,10 +25642,13 @@
         "0x5943FB"
        ],
        "callers": [
-        "void __thiscall sub_5943FB@0x5943FB"
+        "CStage::void __thiscall sub_5943FB@0x5943FB"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -24063,6 +25669,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "282": {
@@ -24118,6 +25727,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "283": {
@@ -24137,7 +25749,7 @@
         "0x58BFE0"
        ],
        "callers": [
-        "void __stdcall sub_58BFE0@0x58BFE0"
+        "CInventoryWndStrategyMyInfo::void __stdcall sub_58BFE0@0x58BFE0"
        ],
        "fields": [
         {
@@ -24157,6 +25769,19 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CInventoryWndStrategyMyInfo"
+     ],
+     "csys_hints": [
+      {
+       "key": "SureToSellThis",
+       "text": "%s? ????? LUCCI %d? ????? ? ????.\r\r\n?????????"
+      },
+      {
+       "key": "CantSellOverLucci",
+       "text": "Lucci已經保留到最高上限，所以不能再賣回該商品"
       }
      ]
     }
@@ -24190,6 +25815,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "284": {
@@ -24210,7 +25838,7 @@
         "0x4BCB70"
        ],
        "callers": [
-        "int __fastcall sub_4BCB70@0x4BCB70"
+        "CMyPageDialogBase::int __fastcall sub_4BCB70@0x4BCB70"
        ],
        "fields": [
         {
@@ -24245,7 +25873,7 @@
         "0x4BCB70"
        ],
        "callers": [
-        "int __fastcall sub_4BCB70@0x4BCB70"
+        "CMyPageDialogBase::int __fastcall sub_4BCB70@0x4BCB70"
        ],
        "fields": [
         {
@@ -24274,6 +25902,15 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CMyPageDialogBase"
+     ],
+     "csys_hints": [
+      {
+       "key": "VinaIDRegUrl",
+       "text": ""
+      }
      ]
     }
    ],
@@ -24294,6 +25931,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "285": {
@@ -24314,11 +25954,15 @@
         "0x5B76C2"
        ],
        "callers": [
-        "void __thiscall sub_536DB3@0x536DB3",
-        "void __thiscall sub_5B76C2@0x5B76C2"
+        "CShopStageNew::void __thiscall sub_536DB3@0x536DB3",
+        "CExchangeCouponDlg::void __thiscall sub_5B76C2@0x5B76C2"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CExchangeCouponDlg",
+      "CShopStageNew"
      ]
     }
    ],
@@ -24341,7 +25985,7 @@
         "0x5B621F"
        ],
        "callers": [
-        "void __stdcall sub_5B621F@0x5B621F"
+        "CMyCouponListDlg::void __stdcall sub_5B621F@0x5B621F"
        ],
        "fields": [
         {
@@ -24353,6 +25997,15 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CMyCouponListDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "DeleteDC",
+       "text": "%s的 %d%%優惠券要刪除嗎？"
       }
      ]
     }
@@ -24374,6 +26027,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "287": {
@@ -24397,6 +26053,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CDenyWhisperListDlg"
    ]
   },
   "288": {
@@ -24416,7 +26075,7 @@
         "0x53809C"
        ],
        "callers": [
-        "void __thiscall sub_53809C@0x53809C"
+        "CShopStageNew::void __thiscall sub_53809C@0x53809C"
        ],
        "fields": [
         {
@@ -24493,6 +26152,15 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CShopStageNew"
+     ],
+     "csys_hints": [
+      {
+       "key": "UpdateFxItem",
+       "text": ""
+      }
      ]
     }
    ],
@@ -24513,6 +26181,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CChatStage"
    ]
   },
   "289": {
@@ -24545,6 +26216,20 @@
         }
        ]
       }
+     ],
+     "csys_hints": [
+      {
+       "key": "Female",
+       "text": "女"
+      },
+      {
+       "key": "Male",
+       "text": "男"
+      },
+      {
+       "key": "Private",
+       "text": "不公開"
+      }
      ]
     }
    ],
@@ -24565,6 +26250,9 @@
       }
      ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "290": {
@@ -24642,6 +26330,12 @@
         }
        ]
       }
+     ],
+     "csys_hints": [
+      {
+       "key": "IsModifyInfo",
+       "text": "要變更個人資料嗎？"
+      }
      ]
     }
    ],
@@ -24701,10 +26395,13 @@
         "0x4C135B"
        ],
        "callers": [
-        "void sub_4C135B@0x4C135B"
+        "CLobbyStage::void sub_4C135B@0x4C135B"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
      ]
     }
    ],
@@ -24727,7 +26424,7 @@
         "0x5365B3"
        ],
        "callers": [
-        "void __thiscall sub_5365B3@0x5365B3"
+        "CShopStageNew::void __thiscall sub_5365B3@0x5365B3"
        ],
        "fields": [
         {
@@ -24746,7 +26443,7 @@
         "0x5365B3"
        ],
        "callers": [
-        "void __thiscall sub_5365B3@0x5365B3"
+        "CShopStageNew::void __thiscall sub_5365B3@0x5365B3"
        ],
        "fields": [
         {
@@ -24759,6 +26456,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CShopStageNew"
      ]
     }
    ],
@@ -24781,10 +26481,13 @@
         "0x4A49D8"
        ],
        "callers": [
-        "void sub_4A49D8@0x4A49D8"
+        "CLobbyStage::void sub_4A49D8@0x4A49D8"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
      ]
     }
    ],
@@ -24807,7 +26510,7 @@
         "0x4810F3"
        ],
        "callers": [
-        "void __thiscall sub_4810F3@0x4810F3"
+        "CSmsDlg::void __thiscall sub_4810F3@0x4810F3"
        ],
        "fields": [
         {
@@ -24836,6 +26539,27 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CSmsDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "DonotHaveMsg",
+       "text": "請輸入訊息內容"
+      },
+      {
+       "key": "CurseWarnMsg",
+       "text": "請注意您使用的房間名稱，不要使用不雅言詞喔！"
+      },
+      {
+       "key": "MsgLengthTooLong",
+       "text": "您的訊息過長喔！"
+      },
+      {
+       "key": "CannotSendMsgMySelf",
+       "text": "無法傳送訊息給自己喔！"
+      }
      ]
     }
    ],
@@ -24860,7 +26584,7 @@
         "0x5E415C"
        ],
        "callers": [
-        "void sub_5E415C@0x5E415C"
+        "CNMClientDlg::void sub_5E415C@0x5E415C"
        ],
        "fields": [
         {
@@ -24887,7 +26611,7 @@
         "0x47F58F"
        ],
        "callers": [
-        "void __thiscall sub_47F58F@0x47F58F"
+        "CSmsDlg::void __thiscall sub_47F58F@0x47F58F"
        ],
        "fields": [
         {
@@ -24908,6 +26632,10 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CNMClientDlg",
+      "CSmsDlg"
      ]
     }
    ],
@@ -24930,7 +26658,7 @@
         "0x47FDCB"
        ],
        "callers": [
-        "void __thiscall sub_47FDCB@0x47FDCB"
+        "CSmsDlg::void __thiscall sub_47FDCB@0x47FDCB"
        ],
        "fields": [
         {
@@ -24951,6 +26679,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CSmsDlg"
      ]
     }
    ],
@@ -24973,7 +26704,7 @@
         "0x47F5F7"
        ],
        "callers": [
-        "void __thiscall sub_47F5F7@0x47F5F7"
+        "CSmsDlg::void __thiscall sub_47F5F7@0x47F5F7"
        ],
        "fields": [
         {
@@ -24986,6 +26717,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CSmsDlg"
      ]
     }
    ],
@@ -25011,6 +26745,27 @@
         "int __thiscall CLobbyStage::sub_4C99DC@0x4C99DC"
        ],
        "fields": []
+      }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "ChatIgnoreToolTip",
+       "text": "拒絕該玩家密頻"
+      },
+      {
+       "key": "BannedWhileShop",
+       "text": ""
+      },
+      {
+       "key": "BanChiefWhileShop",
+       "text": "被踢出房間"
+      },
+      {
+       "key": "LoadingChannelInfo",
+       "text": "頻道連線中請稍候…"
       }
      ]
     }
@@ -25038,6 +26793,9 @@
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CChatStage"
      ]
     }
    ],
@@ -25063,7 +26821,7 @@
        ],
        "callers": [
         "int __thiscall CStage::sub_4BB107@0x4BB107",
-        "void __thiscall sub_55195E@0x55195E"
+        "CMyPageDialog::void __thiscall sub_55195E@0x55195E"
        ],
        "fields": [
         {
@@ -25084,9 +26842,24 @@
         "0x5382EA"
        ],
        "callers": [
-        "void __thiscall sub_5382EA@0x5382EA"
+        "CShopStageNew::void __thiscall sub_5382EA@0x5382EA"
        ],
        "fields": []
+      }
+     ],
+     "owner_classes": [
+      "CMyPageDialog",
+      "CShopStageNew",
+      "CStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "BuyItem",
+       "text": "購買了%s"
+      },
+      {
+       "key": "BuyItemPeriodChanger",
+       "text": ""
       }
      ]
     }
@@ -25110,7 +26883,7 @@
         "0x5BA82D"
        ],
        "callers": [
-        "void __thiscall sub_5BA82D@0x5BA82D"
+        "CCoupleProposeDlg::void __thiscall sub_5BA82D@0x5BA82D"
        ],
        "fields": [
         {
@@ -25139,6 +26912,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CCoupleProposeDlg"
      ]
     }
    ],
@@ -25161,7 +26937,7 @@
         "0x5B9FD6"
        ],
        "callers": [
-        "void __thiscall sub_5B9FD6@0x5B9FD6"
+        "CStage::void __thiscall sub_5B9FD6@0x5B9FD6"
        ],
        "fields": [
         {
@@ -25182,6 +26958,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -25216,6 +26995,12 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "csys_hints": [
+      {
+       "key": "LeaveCouple",
+       "text": "與 %s 分手了"
       }
      ]
     }
@@ -25252,6 +27037,19 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CGachaponDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "GachaponCouponNotFound",
+       "text": "您並未擁有這款樂爆卡，請在右方選擇您擁有的樂爆卡款式，或按右方的【買樂爆卡】購買這款樂爆卡！"
+      },
+      {
+       "key": "ItemBagLimitOver",
+       "text": "您的物品欄已經滿了,所以無法進行遊戲喔!"
+      }
      ]
     }
    ],
@@ -25275,11 +27073,15 @@
         "0x5C2A43"
        ],
        "callers": [
-        "void __thiscall sub_5BF559@0x5BF559",
+        "CBasketDlg::void __thiscall sub_5BF559@0x5BF559",
         "void __thiscall CGachaponDlg::sub_5C2A43@0x5C2A43"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CBasketDlg",
+      "CGachaponDlg"
      ]
     }
    ],
@@ -25315,6 +27117,40 @@
         }
        ]
       }
+     ],
+     "csys_hints": [
+      {
+       "key": "ErrorBuying",
+       "text": "購買商品時發生錯誤"
+      },
+      {
+       "key": "ErrorBuying2",
+       "text": ""
+      },
+      {
+       "key": "CantBuyExceed2",
+       "text": "已持有或收到此道具%d個以上，無法再購買"
+      },
+      {
+       "key": "NotRegisteredUser",
+       "text": "未申請的玩家"
+      },
+      {
+       "key": "DuplicatedItem",
+       "text": "對方已經持有此物品"
+      },
+      {
+       "key": "PresentFor2",
+       "text": "收件人已擁有此道具，要送出嗎？"
+      },
+      {
+       "key": "PresentFor1",
+       "text": "您送出的禮物中，有收件人已擁有的道具，要送出嗎？"
+      },
+      {
+       "key": "CantPresentExceed",
+       "text": "對方已持有此道具%d個以上，故無法贈送哦！"
+      }
      ]
     }
    ],
@@ -25337,10 +27173,13 @@
         "0x4A4A0F"
        ],
        "callers": [
-        "int __thiscall sub_4A4A0F@0x4A4A0F"
+        "CLobbyStage::int __thiscall sub_4A4A0F@0x4A4A0F"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CLobbyStage"
      ]
     }
    ],
@@ -25363,7 +27202,7 @@
         "0x5C1CBD"
        ],
        "callers": [
-        "void __thiscall sub_5C1CBD@0x5C1CBD"
+        "CBasketDlg::void __thiscall sub_5C1CBD@0x5C1CBD"
        ],
        "fields": [
         {
@@ -25408,6 +27247,27 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CBasketDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "BasketDlgBreakingEgg",
+       "text": "敲蛋中…祝您好運中大獎唷~o^^o"
+      },
+      {
+       "key": "BasketDlgBagIsFull",
+       "text": "包包已滿，所以無法進行敲蛋，請問要購買包包嗎？"
+      },
+      {
+       "key": "BasketDlgNoHaveHammer",
+       "text": "手上沒有敲破驚喜蛋的鎚子，請到購物商場購買驚喜槌哦~"
+      },
+      {
+       "key": "BasketDlgNoHaveBasket",
+       "text": "手上沒有彩蛋籃子唷！請先進遊戲中收集彩蛋籃子，再來試試唷~"
+      }
      ]
     }
    ],
@@ -25433,6 +27293,23 @@
         "void __thiscall CBasketDlg::sub_5C0C05@0x5C0C05"
        ],
        "fields": []
+      }
+     ],
+     "owner_classes": [
+      "CBasketDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "BasketDlgDefault00",
+       "text": "驚喜蛋內有很多超值寶物等著您拿來，請用驚喜槌來敲蛋吧！"
+      },
+      {
+       "key": "BasketDlgDefault01",
+       "text": "彩蛋籃子請在遊戲中收集，驚喜槌請到購物商場購買唷~"
+      },
+      {
+       "key": "BasketDlgDefault02",
+       "text": "驚喜蛋裡面有很多意想不到的寶物喔~請仔細挑選"
       }
      ]
     }
@@ -25470,6 +27347,23 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CBasketDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "BasketDlgDefault00",
+       "text": "驚喜蛋內有很多超值寶物等著您拿來，請用驚喜槌來敲蛋吧！"
+      },
+      {
+       "key": "BasketDlgDefault01",
+       "text": "彩蛋籃子請在遊戲中收集，驚喜槌請到購物商場購買唷~"
+      },
+      {
+       "key": "BasketDlgDefault02",
+       "text": "驚喜蛋裡面有很多意想不到的寶物喔~請仔細挑選"
+      }
      ]
     }
    ],
@@ -25492,7 +27386,7 @@
         "0x5BF4F8"
        ],
        "callers": [
-        "void __thiscall sub_5BF4F8@0x5BF4F8"
+        "CBasketDlg::void __thiscall sub_5BF4F8@0x5BF4F8"
        ],
        "fields": [
         {
@@ -25513,6 +27407,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CBasketDlg"
      ]
     }
    ],
@@ -25570,7 +27467,7 @@
         "0x529A40"
        ],
        "callers": [
-        "void __stdcall sub_529A40@0x529A40"
+        "CMyPageDialogBase::void __stdcall sub_529A40@0x529A40"
        ],
        "fields": [
         {
@@ -25583,6 +27480,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CMyPageDialogBase"
      ]
     }
    ],
@@ -25607,10 +27507,13 @@
         "0x529D8E"
        ],
        "callers": [
-        "int __thiscall sub_529D8E@0x529D8E"
+        "CChattingStage::int __thiscall sub_529D8E@0x529D8E"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CChattingStage"
      ]
     }
    ],
@@ -25633,7 +27536,7 @@
         "0x4BB408"
        ],
        "callers": [
-        "void __stdcall sub_4BB408@0x4BB408"
+        "CStage::void __stdcall sub_4BB408@0x4BB408"
        ],
        "fields": [
         {
@@ -25662,6 +27565,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -25705,6 +27611,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CUserMarketStage"
      ]
     }
    ],
@@ -25747,6 +27656,43 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CChatStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "NoSearchResult",
+       "text": "查詢結果不存在"
+      },
+      {
+       "key": "DbErrOrNotExistId",
+       "text": "%s是不存在的玩家或者db發生錯誤."
+      },
+      {
+       "key": "BannedByHack2",
+       "text": "[%s] 玩家無法再繼續進行遊戲"
+      },
+      {
+       "key": "BannedByHack",
+       "text": "與其他應用程式發生衝突，無法繼續進行遊戲"
+      },
+      {
+       "key": "eventExpUp",
+       "text": "經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動說明請到官網查詢。\r\n"
+      },
+      {
+       "key": "eventNiceLucciUp",
+       "text": "因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。"
+      },
+      {
+       "key": "eventNiceExpUp",
+       "text": "因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。"
+      },
+      {
+       "key": "eventNiceWinUp",
+       "text": "因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連勝"
       }
      ]
     }
@@ -25826,6 +27772,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CUserMarketStage"
      ]
     }
    ],
@@ -25848,7 +27797,7 @@
         "0x570B4D"
        ],
        "callers": [
-        "void __thiscall sub_570B4D@0x570B4D"
+        "CUserMarketStage::void __thiscall sub_570B4D@0x570B4D"
        ],
        "fields": [
         {
@@ -25885,6 +27834,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CUserMarketStage"
      ]
     }
    ],
@@ -25907,7 +27859,7 @@
         "0x5753E3"
        ],
        "callers": [
-        "void __thiscall sub_5753E3@0x5753E3"
+        "CRegisterItemDlg::void __thiscall sub_5753E3@0x5753E3"
        ],
        "fields": [
         {
@@ -25927,6 +27879,23 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CRegisterItemDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "UMConfirmUseMarketTicket",
+       "text": "只要登錄拍賣的道具,就會消耗一張拍賣証.\n確定要登錄販售嗎?"
+      },
+      {
+       "key": "UserMarketTicket",
+       "text": "拍賣証"
+      },
+      {
+       "key": "GoToShopToBuy",
+       "text": "您要移動到購物商場中購買%s嗎？"
       }
      ]
     }
@@ -25950,7 +27919,7 @@
         "0x56EE29"
        ],
        "callers": [
-        "void __thiscall sub_56EE29@0x56EE29"
+        "CUserMarketStage::void __thiscall sub_56EE29@0x56EE29"
        ],
        "fields": [
         {
@@ -25962,6 +27931,15 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CUserMarketStage"
+     ],
+     "csys_hints": [
+      {
+       "key": "UMConfirmStopSelling",
+       "text": "要中途取消道具的拍賣嗎?\n即使取消拍賣也無法退回拍賣証."
       }
      ]
     }
@@ -25985,7 +27963,7 @@
         "0x56EF5B"
        ],
        "callers": [
-        "void __thiscall sub_56EF5B@0x56EF5B"
+        "CUserMarketStage::void __thiscall sub_56EF5B@0x56EF5B"
        ],
        "fields": [
         {
@@ -26014,6 +27992,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CUserMarketStage"
      ]
     }
    ],
@@ -26036,7 +28017,7 @@
         "0x577C7E"
        ],
        "callers": [
-        "int __thiscall sub_577C7E@0x577C7E"
+        "CUserMarketBuyDlg::int __thiscall sub_577C7E@0x577C7E"
        ],
        "fields": [
         {
@@ -26048,6 +28029,15 @@
          "conds": []
         }
        ]
+      }
+     ],
+     "owner_classes": [
+      "CUserMarketBuyDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "UMErrNotEnoughLucci",
+       "text": "LUCCI不足而無法購買道具."
       }
      ]
     }
@@ -26071,7 +28061,7 @@
         "0x4B8F3F"
        ],
        "callers": [
-        "void sub_4B8F3F@0x4B8F3F"
+        "CStage::void sub_4B8F3F@0x4B8F3F"
        ],
        "fields": [
         {
@@ -26084,6 +28074,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -26106,7 +28099,7 @@
         "0x4BAE58"
        ],
        "callers": [
-        "void __stdcall sub_4BAE58@0x4BAE58"
+        "CStage::void __stdcall sub_4BAE58@0x4BAE58"
        ],
        "fields": [
         {
@@ -26119,6 +28112,9 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],
@@ -26143,7 +28139,7 @@
         "0x53809C"
        ],
        "callers": [
-        "void __thiscall sub_53809C@0x53809C"
+        "CShopStageNew::void __thiscall sub_53809C@0x53809C"
        ],
        "fields": [
         {
@@ -26171,7 +28167,7 @@
         "0x476AD6"
        ],
        "callers": [
-        "void __thiscall sub_476AD6@0x476AD6"
+        "CUserRestrictDlg::void __thiscall sub_476AD6@0x476AD6"
        ],
        "fields": [
         {
@@ -26219,6 +28215,45 @@
         }
        ]
       }
+     ],
+     "owner_classes": [
+      "CChatStage",
+      "CShopStageNew",
+      "CUserRestrictDlg"
+     ],
+     "csys_hints": [
+      {
+       "key": "ChoosePeriod",
+       "text": "請設定期限"
+      },
+      {
+       "key": "ChoosePermission",
+       "text": "請設定管理權限"
+      },
+      {
+       "key": "InsertReason",
+       "text": "請輸入理由"
+      },
+      {
+       "key": "AlreadyIgnored",
+       "text": "已封鎖玩家密語\r\r\n"
+      },
+      {
+       "key": "IgnoreAll",
+       "text": "將封鎖密語\r\r\n"
+      },
+      {
+       "key": "ReleaseMuteWhisper",
+       "text": "解除密語封鎖\r\r\n"
+      },
+      {
+       "key": "CanHearWhisper",
+       "text": "可接收密頻狀態\r\r\n"
+      },
+      {
+       "key": "UpdateFxItem",
+       "text": ""
+      }
      ]
     }
    ],
@@ -26241,10 +28276,13 @@
         "0x4B94A6"
        ],
        "callers": [
-        "void __stdcall sub_4B94A6@0x4B94A6"
+        "CStage::void __stdcall sub_4B94A6@0x4B94A6"
        ],
        "fields": []
       }
+     ],
+     "owner_classes": [
+      "CStage"
      ]
     }
    ],

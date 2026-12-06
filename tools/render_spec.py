@@ -160,6 +160,8 @@ def render(db: dict) -> str:
             lines.append(f"- **協定／名稱**：`{e['proto']}` · **{e['name']}**（{mode_txt}，共 {e['site_count']} 個發送點）")
             if e["desc"]:
                 lines.append(f"- **說明**：{e['desc']}")
+            if e.get("owner_classes"):
+                lines.append(f"- **RTTI 類別歸屬**：{', '.join('`' + c + '`' for c in e['owner_classes'])}")
             merged = {}
             for v in e["variants"]:
                 k = c2s_variant_key(v["fields"])
@@ -241,6 +243,8 @@ def render(db: dict) -> str:
                 lines.append(f"- **說明**：{e['desc']}")
             if e.get("stages"):
                 lines.append(f"- **直接處理 Stage**：{', '.join('`' + s + '`' for s in e['stages'])}")
+            if obj.get("s2c_handler_classes"):
+                lines.append(f"- **處理函式所屬類別**：{', '.join('`' + c + '`' for c in obj['s2c_handler_classes'])}")
             merged = {}
             for v in e["variants"]:
                 k = s2c_variant_key(v["fields"])

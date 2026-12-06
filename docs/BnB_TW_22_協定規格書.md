@@ -4,11 +4,14 @@
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
 > **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、MTUDP 封框與 P2P 前綴、兩階段握手、登入／分流／頻道轉移，以及 **297 個有效 opcode**（C→S 177 個、S→C 229 個、雙向共用 109 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、Stage 覆蓋範圍、欄位型別與條件）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件；已人工考證命名 C→S 40 / S→C 63 個）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
-> - `server/bnb_codec.py`：零第三方依賴的完整 Python 編解碼器
-> - `server/test_bnb_codec.py`：15 項單元測試（含真實 `.ssd`/`.ini` 解密對拍、golden bytes、雙向多封包狀態機、UDP 封框）
-> - `server/emu_server.py`：可啟動的 `asyncio` 參考伺服器骨架（含 `--self-test` 端到端握手與登入對拍）
+> - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
+> - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
+> - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr`）與 Stage B 封包產生器
+> - `server/emu_server.py`：可啟動的 `asyncio` 參考伺服器骨架（TX Mode 2 / RX Mode 3、Stage A/B 資源同步、登入與分流；含 `--self-test`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步與條件欄位解碼）
+> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**5/5**）、`test_bnb_inspect.py`（**5/5**），全部通過
 
 ## 可信度標記說明
 
@@ -98,6 +101,9 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 - `CPacketSocket::sub_699A50(this, 40, 40, 3, 3)` → `ctrR = 40`（`+52`）、`ctrS = 40`（`+56`）、`stepR = 3`（`+60`）、`stepS = 3`（`+64`）
 - `keyA = 0`（`+36`），`synced = 0`（`+120`，用戶端尚未從伺服器第一包學到 `keyA`）
 - 接收緩衝上限 `0x1FFFE`（131,070 bytes），發送緩衝 `0xC000`（49,152 bytes）
+- **TX 與 RX 模式互相獨立**：
+  - **接收（RX）模式**存在 `CPacketSocket+0x20`，由 `sub_6999F0`（vft `+28`）設定，**初始為 Mode 0**；收到 Stage A（`sub_5D86DD`）後設為 **Mode 3**，S→C op 2（`sub_5A1E40` 內）再次確認設為 **Mode 3**。
+  - **發送（TX）模式**存在每個 `CSendPacket` 物件的 `+0x1C`，由建構函式 `0x695D70` 預設為 **Mode 2**。因此進入遊戲階段後，真實客戶端是 **C→S 用 Mode 2、S→C 用 Mode 3**！
 
 ### 2.2 Check Byte（`buf[0]`）與 `keyA` 同步狀態機
 
@@ -117,7 +123,8 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
   - 若 `synced != 0`：驗證 `chk == ((keyA + k2) ^ (k0 + ctrR)) & 0xFF`（`ctrR == 0` 時預期值為 `k0`），不符則回傳錯誤碼 6。
 - **計數器推進**：每**成功組裝／成功解析並驗證**一個完整封包後，對應方向的計數器 `ctr += 3`（32-bit 整數遞增；Check Byte 計算只取低 8 bit，但**滾動 XOR 與 CRC 使用完整 32-bit `ctr`**）。
 - **伺服器視角**：與未修改客戶端對接時，伺服器發送（S→C）須使用客戶端接收公式 `((keyA+k2) ^ (k0+ctrSrvS)) & 0xFF`；伺服器接收（C→S）須驗證 `((keyA+k2) ^ (k1+ctrSrvR)) & 0xFF`。伺服器在送第一包前自行選定 `keyA`，並設為已同步。
-- 當收到長度超過 `recvMax`（`0x1FFFE`）或 check byte 不符時，`CClientSocket::sub_578A59/578A8C` 會以錯誤碼 `3, 5, 6, 7` 觸發 `sub_699A70/699A90` 重新計算狀態。Stage A（`sub_5D86DD`）與 Stage B（`sub_5D00B9` 後）會呼叫 `setKeyA(newKeyA)`。
+- 當收到長度超過 `recvMax`（`0x1FFFE`）或 check byte 不符時，`CClientSocket::sub_578A59/578A8C` 會以錯誤碼 `3, 5, 6, 7` 回報。Stage A（`sub_5D86DD`）讀出 `newKeyA` 後會呼叫 `sub_699A10`（vft `+32`）設定 `keyA = newKeyA & 0xFF` 並標記 `synced = 1`，同時將 RX 模式切換為 **Mode 3**。
+- **中途重同步（Mid-stream Resync）**：因 `step = 3` 且 `3 × 171 ≡ 1 (mod 256)`，若已知 `keyA` 與模式（1/2/3），可枚舉 `ctr ∈ {40 + 3k}`（利用模逆 `171` 由 check byte 在 O(1) 過濾至每 256 個僅 1 個候選）並驗證滾動 XOR 後的 CRC 找回計數器。Mode 0 無 CRC，無法可靠重同步。`server/bnb_inspect.py --resync` 已實作。
 
 ### 2.3 Normal 封包（`CSendPacket`，2-byte Big-Endian opcode）
 
@@ -127,16 +134,29 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 | `1` | `gap` (1B，保留/未用) | `gap` (1B) | `gap` (1B) | `gap` (1B) |
 | `2..` | `BE16(bodyLen)` @2 | `BE16(bodyLen ^ 0xA569)` @2 | `BE16(bodyLen ^ 0xA569)` @2 | `BE32(bodyLen ^ 0x96CA5395)` @2 |
 | Body 起點 | `@4` | `@4` | `@4` | `@6` |
-| Body 內容 | 明文（`ctr!=0` 時 opcode 經置換表） | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` |
+| Body 內容（純量階段） | `BE16(op)` + plain BE 欄位（`ctr!=0` 時 op 經置換表） | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op)` + plain BE 欄位 |
+| Body 線路加密 | 無 | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` |
 | Trailer | 無 | **`BE32(crc32_bnb(ctr, body))`**（**純 BE32，不 XOR**，`sub_669030`） | `u8 crc8_bnb(ctr & 0xFF, body)` | `u8 crc8_bnb(ctr & 0xFF, body)` |
 | 總長度 `N` | `4 + bodyLen` | `8 + bodyLen` | `5 + bodyLen` | `7 + bodyLen` |
 | 最小合法長度 | `6`（含 2B op） | `10` | `7` | `9` |
 
-> **重要勘誤提醒**：Mode 1 尾端 CRC-32 由 `sub_669030` 寫入，是**純 Big-Endian u32**（不要套用 `^0x96CA5395`）；Mode 3 雖然基本型別（u8/u16/u32）與 raw block **不做純量 XOR**（同 Mode 0），但 **Body 仍做滾動 XOR、長度欄仍 XOR `0x96CA5395`、尾端仍有 CRC-8**。
+> **極重要：Opcode 也先做純量 XOR，再參與滾動 XOR 與 CRC** [已驗證]
+> 發送端 `CSendPacket::sub_695650` 寫入 opcode 時呼叫的是虛擬槽 `vft+68`（`at_u16(0, op)`）；接收端 `sub_697510` 亦經 `sub_6693C0`（`BE16 ^ 0xA569`）還原。因此在 Mode 1/2 中，**body 的前 2 bytes 是 `op ^ 0xA569` 而非原始 `op`**，CRC 亦涵蓋此已 XOR 的 opcode。Connect 封包同理為 `u8 op ^ 0x5A`。若只對欄位做純量 XOR 而漏掉 opcode，自寫的編解碼器彼此對拍會通過，但**真實客戶端會解出錯誤 opcode（差 `0xA569`）**。
+>
+> **其他重要提醒**：
+> 1. Mode 1 尾端 CRC-32 由 `sub_669030` 寫入，是**純 Big-Endian u32**（不要套用 `^0x96CA5395`）。
+> 2. Mode 3 雖然基本型別（含 opcode、u8/u16/u32）與 raw block **不做純量 XOR**（同 Mode 0），但 **Body 仍做滾動 XOR、長度欄仍 XOR `0x96CA5395`、尾端仍有 CRC-8**。
+> 3. Mode 0/1/2 長度欄為 16-bit（`bodyLen ≤ 65,535`）；Mode 3 為 32-bit（上限 `0x1FFFE`）。例如壓縮後的 `csysstr` Stage B 封包 body 長達 **82,473 B**，**只能用 Mode 3 傳送**，用 Mode 2 會溢出。
+
+**Golden Frame（初始 C→S Normal Mode 2，`ctr=40`，`keyA=0`，`chk=0x0F`）**：
+- op **14** + `u32(12345)`（8B 負載，截斷心跳）：`0f 00 a56f 117aa399c6cb 04`（共 11B）
+  - `len = 6 ^ 0xA569 = 0xA56F`；純量階段 body = `a567 96ca63ac`（`14^0xA569 = 0xA567`，`12345^0x96CA5395 = 0x96CA63AC`）
+  - 滾動 XOR（`seed=40`）後 = `11 7a a3 99 c6 cb`；CRC-8（poly `0x07`, init `40`）= `0x04`
+- op **14** + `u32(12345)` + `u32(7)`（完整心跳）：`0f 00 a563 117aa39997326def30 3eb4`（共 15B）
 
 ### 2.4 Connect 封包（`CSendPacketConnect`，1-byte opcode，無 gap byte）
 
-用於連線初始階段（如 Stage A S→C、C→S op 2 等 `CSendPacketBase` 早期變體）：
+用於連線初始階段（如 **Stage A S→C op 0**）。注意：**`CSendPacketBase`（`sub_57B628` / `sub_57B68E`）仍是 Normal u16-opcode 封包**，不是 Connect 封包；登入階段的 C→S op 0/2/6/9/11/31 全部使用 Normal（u16 opcode）：
 
 | 項目 | Mode 0 | Mode 1 | Mode 2 | Mode 3 |
 |---|---|---|---|---|
@@ -161,6 +181,8 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 
 | 型別 | Mode 0 / 3 | Mode 1 / 2 |
 |---|---|---|
+| **Normal opcode**（`u16`） | `BE16(op)` | `BE16(op ^ 0xA569)` |
+| **Connect opcode**（`u8`） | `op` | `op ^ 0x5A` |
 | `u8` | `v` | `v ^ 0x5A` |
 | `u16` / `i16` | `BE16(v)` | `BE16(v ^ 0xA569)` |
 | `u32` / `i32` | `BE32(v)` | `BE32(v ^ 0x96CA5395)` |
@@ -204,8 +226,8 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 
 | 名稱 | 函式位址 | 多項式 / 參數 | 初始值 | 反射 / 最終 XOR | 計算範圍 | 線路輸出 |
 |---|---|---|---|---|---|---|
-| **BnB CRC-32** | `sub_668E80` | `0x04C11DB7`（MSB-first，同 CRC-32/MPEG-2 表） | `seed = ctr`（完整 32-bit） | 無反射、無最終 XOR | **解密前（即明文）Body**（含 opcode） | Mode 1 尾端 **純 BE32** |
-| **BnB CRC-8** | `sub_668F90` | `0x07`（MSB-first，`crc = tbl[crc ^ b]`） | `seed & 0xFF`（TCP 為 `ctr & 0xFF`；UDP 為 `0`） | 無反射、無最終 XOR | TCP：明文 Body；UDP：`len` byte + payload | Mode 2/3 尾端 1B；UDP 尾端 1B |
+| **BnB CRC-32** | `sub_668E80` | `0x04C11DB7`（MSB-first，同 CRC-32/MPEG-2 表） | `seed = ctr`（完整 32-bit） | 無反射、無最終 XOR | **滾動 XOR 之前（已完成純量 XOR）的 Body**（含已 XOR opcode） | Mode 1 尾端 **純 BE32** |
+| **BnB CRC-8** | `sub_668F90` | `0x07`（MSB-first，`crc = tbl[crc ^ b]`） | `seed & 0xFF`（TCP 為 `ctr & 0xFF`；UDP 為 `0`） | 無反射、無最終 XOR | TCP：**滾動 XOR 之前（已完成純量 XOR）的 Body**；UDP：`len` byte + payload | Mode 2/3 尾端 1B；UDP 尾端 1B |
 | **Adler-32** | `sub_658610` | `mod 65521 (0xFFF1)`，每 5552 bytes 取模 | 由呼叫者給定（`ssi1` 用 **`0`**；空指標回傳 `1`） | 標準 Adler-32 | `ssi1`：整個 `COSmartStream` 緩衝（自 `0x18` 起） | `ssi1+4` 處 **LE u32** |
 
 - Golden 檢查值：`crc32_bnb(0xFFFFFFFF, b"123456789") == 0x0376E6E7`；`crc8_bnb(0, b"123456789") == 0xF4`。
@@ -244,9 +266,20 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 "ssi1" (4B ASCII) + [u32 LE adler32_bnb(seed=0, smartstream_bytes)] + [COSmartStream 內層緩衝]
 ```
 
-解壓後的 `COSmartStream` 負載使用 **`CISmartStream` Little-Endian 原語**（`sub_6995F0` = LE u16；`sub_6997B0` = `u32 LE len` + bytes，含結尾 `NUL`）：
-- **`csysstr.ssd`**：`u16 LE count`（**5335**），接著重複 `count` 次 `{ u32 LE keyLen; key[keyLen]; u32 LE valLen; val[valLen] }`。`CStringMan::sub_5CFE6C` 讀入後經 `sub_6682F0` 正規化鍵名（原始鍵首字元常帶分類前綴如 `?`、`2`、`!`）。已完整匯出至 `protocol/csysstr.json`。
-- **`stringtable.ini`**：道具說明文字表（解壓後 9,801 bytes；若本地版本不符，客戶端發送 **C→S 278** 空封包向伺服器索取新版）。
+解壓後的 `COSmartStream` 負載使用 **`CISmartStream` Little-Endian 原語**（`sub_6995D0` = u8；`sub_6995F0` = LE u16；`sub_699610` = LE u32；`sub_6997B0` = `u32 LE len` + bytes，讀入 `std::string` 時以第一個 `NUL` 截斷）。`server/bnb_resources.py` 提供雙向讀寫器，各資源結構如下：
+
+| 資源 | 磁碟檔 | 解壓後 LE 結構 | 本 build 數量 / 大小 | 版本雜湊 `adler32_bnb(0, payload)` |
+|---|---|---|---|---|
+| `csysstr` | `csysstr.ssd`（82,481 B） | `u16 n` × `{ str key, str val }` | **5,335** 筆；226,599 B（壓縮後內層 **82,473 B**） | `0x4C234FF1` |
+| `stringtable` | `stringtable.ini`（3,961 B） | `u16 n` × `{ u32 id, str text }` | **114** 筆；9,801 B | `0x7E604D13` |
+| `filterstr` | `filterstr.ssd`（173 B） | `u16 n` × `{ u8 flag, str word, str replacement }` | **30** 筆；410 B | `0xBDB356FC` |
+| `multisvr` | 由 S→C op 1 下發（無本地 `.ssd`） | `u8 nGrp` × `{ str grpName, str desc, u32 val }; u16 nSvr` × `{ u32 ipLE, u16 port, u8 flag }; u8 defaultGrp` | 依伺服器組態（`emu_server.py` 預設 1 群組 / 1 伺服器） | 對序列化後 LE payload 計算 Adler-32 |
+| `fxdynimginfo` | `fxdynimginfo.ssd`（**本 build 不存在**） | 動態圖片資源表 | 無 → S→C 189 送 `hasUpdate=0` | `0`（本地版本 `[dword_92AAF8+8] = 0`） |
+| `esfn`（彩蛋籃名稱） | `esfn.ssd`（39 B） | `u8 count` + `str name`（如 `"Basket00 "`）等 | 25 B | `0x491E0722` |
+
+- **`csysstr`**：`CStringMan::sub_5CFE6C` 讀入後經 `sub_6682F0` 正規化鍵名（原始鍵首字元常帶分類前綴如 `?`、`2`、`!`）。已完整匯出至 `protocol/csysstr.json`。
+- **`stringtable`**：若本地版本不符，客戶端發送 **C→S 278** 空封包向伺服器索取新版（S→C 278）。
+- **`multisvr` IP 位元組序陷阱**：`u32 ipLE` 在 `CISmartStream` 中以 LE 讀入，例如 `127.0.0.1` 在 payload 中的 4 bytes 為 **`7F 00 00 01`**（對應整數 `0x0100007F`），後接 `port = 8510 (0x213E)` LE bytes `3E 21`、`flag = 08`。
 
 ---
 
@@ -303,31 +336,44 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 
 ### 6.1 Stage A：伺服器問候（S→C Connect，`sub_5D86DD`）
 
-客戶端以 Connect reader（`0x6977E0/697840/6978B0`）依序讀取：
+伺服器發送此封包時使用 **Connect Mode 0**（因客戶端初始 RX 為 Mode 0；Mode 0 下 `str` 長度為純 BE16、字元不做 raw XOR）。客戶端以 Connect reader（`0x6977E0/697840/6978B0`）依序讀取：
 
 | # | 型別 | 名稱 | 條件 / 說明 |
 |---:|---|---|---|
-| 1 | `u8` | `status` | 後續分支依據 |
+| 1 | `u8` | `status` | 通常為 `0` |
 | 2 | `i16` | `a3` | |
 | 3 | `i16` | `a4` | 若為 `-1` 或 `-2` 則中止連線 |
 | 4 | `u32` | `newKeyA` | 用於更新 socket `keyA`（低 8 bit 參與 Check Byte） |
 | 5 | `str` | `msg` | 系統訊息／公告 |
-| 6 | `u8` | `extFlag` | 僅 `status == 1` 且地區開關成立時讀取 |
-| 7 | `str` | `extStr` | 同上 |
-| 8 | `u32` | `extVal` | 同上 |
+| 6 | `u8` | `extFlag` | **無條件必讀**（即使 `status == 0` 也必須附上！通常送 `0`） |
+| 7 | `u8` | `extByte` | 僅 `extFlag == 1` 時讀取 |
+| 8 | `str` | `extStr` | 僅 `extFlag == 1` 時讀取 |
+| 9 | `u32` | `extVal` | 僅 `extFlag == 1` 時讀取 |
+| 10 | `u8` | `extBool` | `extFlag == 1` 尾段（中間穿插 Region/Feat 條件欄位） |
 
-完成後呼叫 `setHeaderType(3)` 與 `setKeyA(newKeyA)`。
+完成後呼叫 **`sub_6999F0(conn, 3)`（RX → Mode 3）** 與 **`sub_699A10(conn, newKeyA & 0xFF)`（設定 `keyA` 並標記已同步）**。
 
-### 6.2 Stage B：版本交換與資源同步
+### 6.2 Stage B：版本交換與資源同步（`sub_5A1E40`）
 
-1. **C→S op 0**（`sub_5A1E40`，Normal Mode 2）：固定寫入 **4 × `u32`**（台版跳過第 5 個 u32）：
-   - `[*g_DynamicImgContext + 8]`
-   - `[*g_StringMan + 88]`
-   - `[*g_MultiServer + 108]`
-   - `ret(sub_5C8224)`（客戶端版本／組建值）
-2. **S→C op 189**：`fxdynimginfo.ssd`（`smartstream` 負載）。
-3. **S→C op 2**（`sub_5D00B9`）：完成後再次 `setHeaderType(3)`。
-4. **S→C op 1**（`sub_5D7E8E`）、**S→C op 53**（`sub_5C8BE3`）。
+1. **C→S op 0**（**Normal Mode 2**，TX 預設即為 2）：寫入 **4 × `u32`**：
+   - `vers[0] = dword_92AAF8[2]`：**`fxdynimginfo` 版本**（對應 S→C **189**；台版無檔 → `0`）
+   - `vers[1] = *(dword_929D68 + 88)`：**`csysstr` 版本**（對應 S→C **2**）
+   - `vers[2] = *(dword_92D9EC + 108)`：**`multisvr` 版本**（對應 S→C **1**）
+   - `vers[3] = sub_5C8224(dword_974D94) = *(filterMgr + 68)`：**`filterstr` 版本**（對應 S→C **53**）
+   - `[僅 Region(4)=True（中國）] vers[4] = *(dword_92D9EC + 112)`：台版 `Region(4)=False`，**不寫入**（恆為 4 個 u32）。
+2. 客戶端隨即以 `sub_5D80FF(conn, pkt, 10000, 100)` **依序同步阻塞**接收以下 4 包（每包逾時 10 秒，**opcode 順序必須完全一致**，否則跳至失敗分支）：
+   - **S→C op 189** → `sub_49E093`（`fxdynimginfo`）
+   - **S→C op 2** → `sub_5D00B9`（`csysstr`），隨後再次呼叫 `vft+28(conn, 3)` 確保 RX = Mode 3
+   - **S→C op 1** → `sub_5D7E8E`（`multisvr`；僅 `Region(4)` 會在尾端多讀 1 個 `u8`，台版無）
+   - **S→C op 53** → `sub_5C8BE3`（`filterstr`）
+3. **4 包 S→C 均為 Normal Mode 3**，格式統一為：
+   ```text
+   u8 hasUpdate                        ; 0 = 本地已是最新（到此結束）；1 = 後接 smartstream
+   if hasUpdate == 1:
+       smartstream                     ; Mode 3 外層仍為 BE32(innerLen ^ 0x96CA5395) + [0x18 ...]
+                                       ; 解壓後為上表 4.3 的 CISmartStream LE payload
+   ```
+   > **為何必須用 Mode 3？** `csysstr` 壓縮後內層為 **82,473 bytes**（加 opcode、`hasUpdate` 與外層長度後 body 為 82,482 bytes），超過 Mode 2 的 16-bit `bodyLen` 上限（65,535），且客戶端在 Stage A 後已將 RX 切為 Mode 3。`emu_server.py` 全程以 Mode 3 發送 S→C，並以 `bnb_codec.PacketCodecError` 防止誤用 Mode 2 造成 u16 溢出。
 
 ### 6.3 登入驗證（C→S）
 
@@ -478,6 +524,7 @@ u8  g668
 | `64` | 越南 VN | 1258 |
 
 例如 `Region(72) = 64|8`（台灣＋越南）在台版為 **True**；`Region(4)`（中國）與 `Region(2)`（日本）在台版為 **False**。
+> 注意：`sub_5A1E40`（C→S op 0 第 5 個 u32、S→C op 1 尾端 u8）與 `PUserInfoResult` 中的 `sub_5CDBF2(4)` 判斷的是 **Region(4)（中國地區遮罩）**，不是 `Feat(4)`；兩者在台版皆為 False。
 
 ### 7.2 XML 功能開關（`sub_5CEA88(id)` ← `extracted/Fx/XML/init.txt` 的 `<nation name="taiwan"/>`）
 
@@ -508,27 +555,27 @@ u8  g668
 |---:|---:|---|---|---:|---|
 | 0 | `0x00` | TCP/UDP | [TCP] Handshake_ClientHello：TCP 握手：用戶端資源/版本雜湊（4×u32，sub_5A1E40）; [UDP] UDP_C2S_0：遊戲 UDP 上行（Mode 0 plain BE） | 3 | `u32`([*u32(g_DynamicImgContext)+8]) → `u32`([*u32(g_StringMan)+88]) → `u32`([*u32(g_MultiServer)+108]) → `… |
 | 1 | `0x01` | UDP | [UDP] UDP_C2S_1：遊戲 UDP 上行（Mode 0 plain BE） | 2 | `u8`(localSlot) → `u8`(?) → `u8`(?) → `u8`(?) → `u16`(?) → `u16`(?) → `u8`(?) → `u8`(?) → `u8`(?) |
-| 2 | `0x02` | BASE/UDP | [BASE] Handshake_Phase2：連線階段封包 2（sub_5D8BD8）; [UDP] UDP_C2S_2：遊戲 UDP 上行（Mode 0 plain BE） | 2 | `u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` … |
+| 2 | `0x02` | TCP/UDP | [TCP] Handshake_Phase2：連線階段封包 2（sub_5D8BD8）; [UDP] UDP_C2S_2：遊戲 UDP 上行（Mode 0 plain BE） | 2 | `u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` … |
 | 3 | `0x03` | TCP/UDP | [TCP] TCP_C2S_3; [UDP] UDP_C2S_3：遊戲 UDP 上行（Mode 0 plain BE） | 5 | `str` → `u8`(local) |
 | 4 | `0x04` | UDP | [UDP] UDP_C2S_4：遊戲 UDP 上行（Mode 0 plain BE） | 3 | `u8`(localSlot) → `u16`(?) |
 | 5 | `0x05` | TCP | [TCP] Channel_SelectOrAction：選擇頻道/伺服器操作（依發送點） | 1 | `u8`(ret(sub_44525F)) → `u32`(ret(sub_5D40F5)) |
-| 6 | `0x06` | BASE/TCP | [BASE] Channel_TransferAuth：多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D）; [TCP] Channel_TransferAuth：多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D） | 4 | `u8`(ret(sub_5D949D)) → `str` → `u32`(ret(sub_5D92A8)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → … |
+| 6 | `0x06` | TCP | [TCP] Channel_TransferAuth：多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D） | 4 | `u8`(ret(sub_5D949D)) → `str` → `u32`(ret(sub_5D92A8)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → … |
 | 7 | `0x07` | TCP | [TCP] CrashInfo_Or_ServerReq：上傳 CA_Crash_info.nfo（str）或伺服器請求 | 2 | `str` |
 | 8 | `0x08` | TCP | [TCP] TCP_C2S_8 | 2 | `u8`(**1**) → `u32`(local) → `raw[len]` |
 | 9 | `0x09` | TCP | [TCP] PostLogin_EnterSelect：登入成功後進入選伺服器（u32 sub_5D3C81，sub_566E08 尾端） | 4 | `u32`(ret(sub_5D3C81)) |
 | 10 | `0x0A` | TCP | [TCP] Login_CheckIdOrKick：帶 str：檢查帳號可用性（對應 S→C 5）；空負載：確認踢除重複登入（sub_567400 code 2） | 5 | `str` |
-| 11 | `0x0B` | BASE | [BASE] Login_WebTokenAuth：單帳號網頁登入 GI= token 驗證（sub_5D85A0） | 1 | `encstr(seed=0x11223344)` → `encstr(seed=0xAABBCCDD)` → `raw[16]` → `u32`(arg3) |
+| 11 | `0x0B` | TCP | [TCP] Login_WebTokenAuth：單帳號網頁登入 GI= token 驗證（sub_5D85A0） | 1 | `encstr(seed=0x11223344)` → `encstr(seed=0xAABBCCDD)` → `raw[16]` → `u32`(arg3) |
 | 12 | `0x0C` | TCP | [TCP] Login_RegisterAccount：註冊新帳號（u8=1 + 5×str + 2×u32，對應 S→C 6） | 1 | `u8`(**1**) → `str` → `str` → `str` → `str` → `str` → `u32`(ret(sub_4A0462)) → `u32`(?) |
 | 13 | `0x0D` | TCP | [TCP] Lobby_StageEnter：進入 Lobby/Session 階段通知（空負載，sub_4BF661/0x4C1944） | 2 | （空負載，僅 opcode） |
 | 14 | `0x0E` | TCP | [TCP] Ping_KeepAlive：心跳（u32 timeGetTime, u32 counter，sub_5AA9CC） | 1 | `u32`(?) → `u32`(pingCounter) |
-| 16 | `0x10` | TCP | [TCP] TCP_C2S_16 | 3 | `str` |
-| 20 | `0x14` | TCP | [TCP] TCP_C2S_20 | 1 | `str` → `str` → **⟳ 迴圈開始** → **⟲ 迴圈結束** |
-| 21 | `0x15` | TCP | [TCP] TCP_C2S_21 | 4 | `u16`(ret(sub_4B1695)) → `u32`([g+368]) → `str` → `u8`(**1**) |
+| 16 | `0x10` | TCP | [TCP] Chat_Public：公開聊天/一般喇叭（str msg，經 filterstr 過濾；防洗頻累計 6 次禁言 30 秒 CantChat30Sec，sub_4AD598） | 3 | `str` |
+| 20 | `0x14` | TCP | [TCP] Chat_Whisper：密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg） | 1 | `str` → `str` → **⟳ 迴圈開始** → **⟲ 迴圈結束** |
+| 21 | `0x15` | TCP | [TCP] Room_Invite：邀請入房（u16 roomNo, u32 roomId, str 目標暱稱, [u8 flag]，CChattingStage::sub_4B4F83 / CPrepareStage::sub_4DB16C） | 4 | `u16`(ret(sub_4B1695)) → `u32`([g+368]) → `str` → `u8`(**1**) |
 | 22 | `0x16` | TCP | [TCP] TCP_C2S_22 | 12 | `u8`(ret(sub_43827E)) → `str` |
 | 27 | `0x1B` | TCP | [TCP] TCP_C2S_27 | 1 | `u32`(arg1) → `u16`(arg2) |
 | 28 | `0x1C` | TCP | [TCP] TCP_C2S_28 | 1 | `u32`(arg1) → `u16`(arg2) |
 | 29 | `0x1D` | TCP | [TCP] TCP_C2S_29 | 1 | `str` → `str` |
-| 31 | `0x1F` | BASE | [BASE] Handshake_AccountList：帳號清單（u8 count≤2，每筆 encStr(0x11223344)+encStr(0x44332211)，sub_5D8494） | 1 | `u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` … |
+| 31 | `0x1F` | TCP | [TCP] Handshake_AccountList：帳號清單（u8 count≤2，每筆 encStr(0x11223344)+encStr(0x44332211)，sub_5D8494） | 1 | `u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` … |
 | 32 | `0x20` | TCP | [TCP] TCP_C2S_32 | 1 | `u8`(?) → `str` → `u8`(?) → `u32`(?) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u8`(?) → ↳ `u32`(?) → **⟲ 迴圈結束** |
 | 33 | `0x21` | TCP | [TCP] TCP_C2S_33 | 1 | `u8`(?) → `u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → `str` → `u8`(?) → **⟳ 迴圈開始** → … |
 | 34 | `0x22` | TCP | [TCP] TCP_C2S_34 | 2 | `u8`(?) → `str` |
@@ -543,21 +590,21 @@ u8  g668
 | 64 | `0x40` | TCP | [TCP] TCP_C2S_64 | 1 | `u16`(?) |
 | 65 | `0x41` | TCP | [TCP] TCP_C2S_65 | 1 | `u8`(?) → `str` → `str` → `u8`(?) → `str` → `u8`(?) → `str` → `u16`(**0**) → `str` → `u8`(ret(sub_543D38)) |
 | 66 | `0x42` | TCP | [TCP] TCP_C2S_66 | 7 | `str` → `u8`(**0**) |
-| 67 | `0x43` | TCP | [TCP] TCP_C2S_67 | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) |
+| 67 | `0x43` | TCP | [TCP] Lobby_QuickJoin：大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4） | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) |
 | 68 | `0x44` | TCP | [TCP] TCP_C2S_68 | 5 | `str` |
 | 69 | `0x45` | TCP | [TCP] TCP_C2S_69 | 1 | `u32`(arg1) |
 | 70 | `0x46` | TCP | [TCP] UserInfo_Request：查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult） | 4 | `u8`(**2**) → `str` |
-| 71 | `0x47` | TCP | [TCP] TCP_C2S_71 | 1 | `u8`(arg1) |
-| 72 | `0x48` | TCP | [TCP] TCP_C2S_72 | 1 | `u8`(arg1) → `u8`(local) → `str` |
+| 71 | `0x47` | TCP | [TCP] User_WhereIs：查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71） | 1 | `u8`(arg1) |
+| 72 | `0x48` | TCP | [TCP] Chat_MegaphoneColor：彩色喇叭（u8 1..5 喇叭種類, u8 15=喇叭道具類型, str msg，sub_4A3E36；無庫存彈 CNoSpeakerDlg） | 1 | `u8`(arg1) → `u8`(local) → `str` |
 | 73 | `0x49` | TCP | [TCP] TCP_C2S_73 | 2 | `u8`(?) → `u8`(ret(sub_4879BC)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_4879BC)) → **⟲ 迴圈結束** |
 | 74 | `0x4A` | TCP | [TCP] TCP_C2S_74 | 1 | `u8`(arg1) → `u8`(arg2) |
 | 75 | `0x4B` | TCP | [TCP] TCP_C2S_75 | 5 | `u8`(arg3) → `str` → `str` → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u8`(?) → **⟲ 迴圈結束** |
-| 76 | `0x4C` | TCP | [TCP] TCP_C2S_76 | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) → `u8`(**1**) → `str` → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0… |
+| 76 | `0x4C` | TCP | [TCP] Lobby_JoinRoom：加入房間（u16 roomNo, u32 roomId, [u8 128旗標]，sub_4C4D93） | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) → `u8`(**1**) → `str` → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0… |
 | 77 | `0x4D` | TCP | [TCP] TCP_C2S_77 | 1 | `u8`(arg1) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** |
 | 78 | `0x4E` | TCP | [TCP] TCP_C2S_78 | 1 | （空負載，僅 opcode） |
-| 79 | `0x4F` | TCP | [TCP] TCP_C2S_79 | 1 | `str` → `u8`(arg2) → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u8`(arg3) → ↳ `u32`(ret(su… |
-| 80 | `0x50` | TCP | [TCP] TCP_C2S_80 | 1 | `u16`(?) |
-| 81 | `0x51` | TCP | [TCP] TCP_C2S_81 | 1 | `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u32`(ret(sub_4DF1D3)) → **⟲ 迴圈結束** |
+| 79 | `0x4F` | TCP | [TCP] Room_UpdateSetting：房長修改房間設定（str, u8, u8 count…，sub_4C070B） | 1 | `str` → `u8`(arg2) → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u8`(arg3) → ↳ `u32`(ret(su… |
+| 80 | `0x50` | TCP | [TCP] Lobby_RoomAction80：大廳房間操作（u16，sub_4A496F） | 1 | `u16`(?) |
+| 81 | `0x51` | TCP | [TCP] Room_CreateOrEnterNormal：一般大廳建立/進入房間（u8 玩家數 + 每玩家配備檢查，CNormalLobbyStrategy::sub_4CCCE2） | 1 | `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u32`(ret(sub_4DF1D3)) → **⟲ 迴圈結束** |
 | 82 | `0x52` | TCP | [TCP] TCP_C2S_82 | 2 | `u16`(ret(sub_4B1695)) → `u32`([*u32(dword_929A74)+7880]) |
 | 83 | `0x53` | TCP | [TCP] TCP_C2S_83 | 2 | （空負載，僅 opcode） |
 | 84 | `0x54` | TCP | [TCP] TCP_C2S_84 | 2 | `str` → `str` → `u8`(arg3) → `u8`(arg4) |
@@ -566,12 +613,12 @@ u8  g668
 | 88 | `0x58` | TCP | [TCP] TCP_C2S_88 | 2 | `u8`(?) |
 | 89 | `0x59` | TCP | [TCP] TCP_C2S_89 | 3 | `u8`(arg1) → `u8`(arg2) |
 | 90 | `0x5A` | TCP | [TCP] TCP_C2S_90 | 2 | `u8`(?) |
-| 91 | `0x5B` | TCP | [TCP] TCP_C2S_91 | 2 | `u32`(?) → `u8`(ret(sub_5A6483)) |
-| 92 | `0x5C` | TCP | [TCP] TCP_C2S_92 | 2 | `u32`(local) → `u8`(**0**) |
-| 94 | `0x5E` | TCP | [TCP] TCP_C2S_94 | 3 | `str` |
+| 91 | `0x5B` | TCP | [TCP] Room_BanVoteStart：發起強制退場投票（u32 目標UID, u8 原因，sub_4B4A3E / sub_4DAE65；SureToBan） | 2 | `u32`(?) → `u8`(ret(sub_5A6483)) |
+| 92 | `0x5C` | TCP | [TCP] Room_BanVoteCast：強制退場投票表決（u32 目標UID, u8 是否同意，sub_4B3310；BanAgree） | 2 | `u32`(local) → `u8`(**0**) |
+| 94 | `0x5E` | TCP | [TCP] Room_SetTitle：修改房間名稱（str 房名，InvalidRoomName / CurseWarnMsg） | 3 | `str` |
 | 95 | `0x5F` | TCP | [TCP] TCP_C2S_95 | 6 | `u8`(?) → `u8`(arg2) → `u8`(arg3) → `u16`(arg4) |
 | 96 | `0x60` | TCP | [TCP] TCP_C2S_96 | 1 | `u8`(arg1) → `u8`(arg2) |
-| 97 | `0x61` | TCP | [TCP] TCP_C2S_97 | 1 | `str` → **⟳ 迴圈開始** → **⟲ 迴圈結束** |
+| 97 | `0x61` | TCP | [TCP] Chat_SecondaryTab：第二聊天分頁訊息（str msg，sub_4AD598） | 1 | `str` → **⟳ 迴圈開始** → **⟲ 迴圈結束** |
 | 98 | `0x62` | TCP | [TCP] TCP_C2S_98 | 1 | `u8`(arg1) |
 | 99 | `0x63` | TCP | [TCP] TCP_C2S_99 | 1 | `u8`(local) → `u16`(?) → **⟳ 迴圈開始** → ↳ `u32`([local]) → ↳ `u32`([local+4]) → ↳ `u32`([local+8]) → **⟲ 迴圈結束** |
 | 100 | `0x64` | TCP | [TCP] TCP_C2S_100 | 1 | `u8`(arg1) → **⟳ 迴圈開始** → **⟲ 迴圈結束** |
@@ -606,21 +653,21 @@ u8  g668
 | 133 | `0x85` | TCP | [TCP] TCP_C2S_133 | 1 | `u8`(?) → `u32`(?) → `u32`(?) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** |
 | 134 | `0x86` | TCP | [TCP] TCP_C2S_134 | 1 | `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u16`(?) |
 | 135 | `0x87` | TCP | [TCP] TCP_C2S_135 | 1 | `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628… |
-| 136 | `0x88` | TCP | [TCP] TCP_C2S_136 | 1 | `u16`(arg1) → `raw[20]` |
-| 137 | `0x89` | TCP | [TCP] TCP_C2S_137 | 1 | `u16`(arg1) → `u32`(arg2) |
+| 136 | `0x88` | TCP | [TCP] Game_MapAction：地圖腳本動作同步（u16 actionType, raw[20]，sub_578D03；CMapActionCreateScriptObj 等） | 1 | `u16`(arg1) → `raw[20]` |
+| 137 | `0x89` | TCP | [TCP] Game_ObjInteract：遊戲物件/NPC/外魂互動（u16 objId, u32 arg，sub_579EE3） | 1 | `u16`(arg1) → `u32`(arg2) |
 | 138 | `0x8A` | TCP | [TCP] TCP_C2S_138 | 1 | `u8`(arg1) → `u8`(?) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** |
 | 139 | `0x8B` | TCP | [TCP] TCP_C2S_139 | 1 | `u8`(local) → `u8`(?) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟳ 迴圈開始** → ↳… |
 | 140 | `0x8C` | TCP | [TCP] TCP_C2S_140 | 1 | `u8`(?) |
-| 141 | `0x8D` | TCP | [TCP] TCP_C2S_141 | 1 | `u8`(arg1) → `u8`(arg2) → `u8`(arg3) |
-| 142 | `0x8E` | TCP | [TCP] TCP_C2S_142 | 1 | `u8`(arg1) → `u8`(?) → `u8`(?) → `u8`(?) |
-| 143 | `0x8F` | TCP | [TCP] TCP_C2S_143 | 1 | `str` → `u8`(arg1) → `u8`(arg2) |
+| 141 | `0x8D` | TCP | [TCP] Game_ObjGridSync：遊戲物件（魂/怪物）格點移動同步（u8 objIdx, u8 y, u8 x，sub_58585E） | 1 | `u8`(arg1) → `u8`(arg2) → `u8`(arg3) |
+| 142 | `0x8E` | TCP | [TCP] Game_TileUpdate：地圖格子/道具狀態更新（u8 slot, u8 b1, u8 b2, u8 b3，sub_4E8A8A） | 1 | `u8`(arg1) → `u8`(?) → `u8`(?) → `u8`(?) |
+| 143 | `0x8F` | TCP | [TCP] Game_ItemEvent：遊戲道具事件/黃金旗（str itemKey 如 Item/ItemGoldFlag, u8 idx, u8 val，sub_587967） | 1 | `str` → `u8`(arg1) → `u8`(arg2) |
 | 144 | `0x90` | TCP | [TCP] TCP_C2S_144 | 2 | `u8`(?) |
-| 145 | `0x91` | TCP | [TCP] TCP_C2S_145 | 1 | `u8`(**1**) |
+| 145 | `0x91` | TCP | [TCP] Game_LoadReadyAck：回覆 S→C 182 遊戲載入/開局確認（u8=1，sub_4EA141） | 1 | `u8`(**1**) |
 | 146 | `0x92` | TCP | [TCP] PTimebombClient：時間炸彈活動（C→S，u8 cmd...） | 7 | `u8`(**4**) |
-| 147 | `0x93` | TCP | [TCP] TCP_C2S_147 | 1 | `u8`(?) → `u32`(?) → `u8`(?) |
-| 148 | `0x94` | TCP | [TCP] TCP_C2S_148 | 1 | `u8`(arg1) → `u32`(ret(sub_5D92A8)) → `u8`(arg2) |
+| 147 | `0x93` | TCP | [TCP] Game_UdpFallbackSync：UDP 對等節點逾時回退 TCP（u8 peerInfo, u32 elapsedMs, u8 flag，CUDPPeerMan::sub_57BEF6） | 1 | `u8`(?) → `u32`(?) → `u8`(?) |
+| 148 | `0x94` | TCP | [TCP] Game_PlayerStateEvent：角色受困/死亡/復活等狀態事件（u8 slot(-1=自己), u32 uid, u8 code(0/5/7…)，sub_4EAB99） | 1 | `u8`(arg1) → `u32`(ret(sub_5D92A8)) → `u8`(arg2) |
 | 149 | `0x95` | TCP | [TCP] TCP_C2S_149 | 1 | `u8`(?) |
-| 150 | `0x96` | TCP | [TCP] TCP_C2S_150 | 1 | （空負載，僅 opcode） |
+| 150 | `0x96` | TCP | [TCP] Room_GameStartAck：準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3） | 1 | （空負載，僅 opcode） |
 | 153 | `0x99` | TCP | [TCP] TCP_C2S_153 | 1 | `u8`(?) → `u8`(?) → `u8`(ret(sub_44525F)) |
 | 261 | `0x105` | TCP | [TCP] TCP_C2S_261 | 1 | （空負載，僅 opcode） |
 | 269 | `0x10D` | TCP | [TCP] TCP_C2S_269 | 3 | `u8`(**1**) |
@@ -708,22 +755,25 @@ u8  g668
 
 #### C→S 2 (`0x02`)
 
-- **協定／名稱**：`BASE` · **Handshake_Phase2**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Handshake_Phase2**（Mode 2，共 1 個發送點）
 - **說明**：連線階段封包 2（sub_5D8BD8）
+- **RTTI 類別歸屬**：`CLoginStage`
 - **變體 1** ：`u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` → ↳ `encstr(seed=0x44332211)` → ↳ `raw[16]` → ↳ `u32`(local) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_5D8BD8@0x5D8BD8`
+  - 呼叫者：`CLoginStage::void __thiscall sub_5D8BD8@0x5D8BD8`
 - **協定／名稱**：`UDP` · **UDP_C2S_2**（plain BE，共 1 個發送點）
 - **說明**：遊戲 UDP 上行（Mode 0 plain BE）
+- **RTTI 類別歸屬**：`CGOGhost`
 - **變體 1** ：`u8`(localSlot) → `u8`(?) → `u8`(?) → `u16`(?) → `u16`(?)
-  - 呼叫者：`void __thiscall sub_4E8FDD@0x4E8FDD`
+  - 呼叫者：`CGOGhost::void __thiscall sub_4E8FDD@0x4E8FDD`
 
 #### C→S 3 (`0x03`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_3**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CNewUserDlg`, `CNewUserDlgChina`
 - **變體 1** ：`str` → `u8`(local)
-  - 呼叫者：`void __thiscall sub_496AA6@0x496AA6`
+  - 呼叫者：`CNewUserDlgChina::void __thiscall sub_496AA6@0x496AA6`
 - **變體 2** ：`str`
-  - 呼叫者：`void __thiscall sub_498367@0x498367`
+  - 呼叫者：`CNewUserDlg::void __thiscall sub_498367@0x498367`
 - **協定／名稱**：`UDP` · **UDP_C2S_3**（plain BE，共 3 個發送點）
 - **說明**：遊戲 UDP 上行（Mode 0 plain BE）
 - **變體 1** ：`u8`(?) → `raw[4]` → `raw[16]` → `u8`(?) → `u8`(?) → `u8`(keyState)
@@ -739,31 +789,29 @@ u8  g668
   - 呼叫者：`void __stdcall sub_57928D@0x57928D`, `bool __thiscall sub_579AA2@0x579AA2`
 - **變體 2** ：`u8`(localSlot) → `u16`([[ret(sub_5F3CD0)+16]+104])
   - 呼叫者：`bool __thiscall sub_579AA2@0x579AA2`
-- **系統字串線索**：`ErrLoginConnectionForbiddenUntil`（）；`ErrLoginConnectionForbidden`（）；`ErrLoginUnknown`（）；`ErrLoginAlready`（）
+- **系統字串線索**：`ErrLoginConnectionForbiddenUntil`（這個帳號目前是鎖定狀態，%d月%d號後將會解除鎖）；`ErrLoginConnectionForbidden`（此帳號無法連線）；`ErrLoginUnknown`（登入失敗）；`ErrLoginAlready`（帳號已在使用中，要中斷連線嗎？）
 
 #### C→S 5 (`0x05`)
 
 - **協定／名稱**：`TCP` · **Channel_SelectOrAction**（Mode 2，共 1 個發送點）
 - **說明**：選擇頻道/伺服器操作（依發送點）
+- **RTTI 類別歸屬**：`CSelectServerStage`
 - **變體 1** ：`u8`(ret(sub_44525F)) → `u32`(ret(sub_5D40F5))
-  - 呼叫者：`void __thiscall sub_56AF39@0x56AF39`
-- **系統字串線索**：`ErrInCheckingId`（）；`ErrAlreadyId`（）；`ErrIdOk`（）
+  - 呼叫者：`CSelectServerStage::void __thiscall sub_56AF39@0x56AF39`
+- **系統字串線索**：`ErrInCheckingId`（帳號確認中發生錯誤）；`ErrAlreadyId`（已有此帳號）；`ErrIdOk`（可以使用的帳號）
 
 #### C→S 6 (`0x06`)
 
-- **協定／名稱**：`BASE` · **Channel_TransferAuth**（Mode 2，共 3 個發送點）
+- **協定／名稱**：`TCP` · **Channel_TransferAuth**（Mode 2，共 4 個發送點）
 - **說明**：多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D）
+- **RTTI 類別歸屬**：`CChattingStage`, `CLobbyStageGuild`, `CSelectServerStage`
 - **變體 1** ：`u8`(ret(sub_5D949D)) → `str` → `u32`(ret(sub_5D92A8)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_5D8879@0x5D8879`
+  - 呼叫者：`CLobbyStageGuild::void __thiscall sub_4C55BA@0x4C55BA`, `void __thiscall sub_5D8879@0x5D8879`
 - **變體 2** ：`u8`(ret(sub_5D949D)) → `str` → `u32`(ret(sub_5D92A8)) → `u32`(ret(sub_5D92F2)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → ↳ `u32`(ret(sub_5D92F2)) → ↳ `u8`(?) → ↳ `u32`(arg1) → ↳ `u32`(arg2) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_5D893D@0x5D893D`
+  - 呼叫者：`CSelectServerStage::void __thiscall sub_5D893D@0x5D893D`
 - **變體 3** ：`u8`(ret(sub_5D949D)) → `str` → `u32`(ret(sub_5D92A8)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → ↳ `u8`(arg1) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_5D8A3F@0x5D8A3F`
-- **協定／名稱**：`TCP` · **Channel_TransferAuth**（Mode 2，共 1 個發送點）
-- **說明**：多帳號(1P/2P)登入/分流轉移驗證：帳號清單 + SessionKey（sub_5D893D）
-- **變體 1** ：`u8`(ret(sub_5D949D)) → `str` → `u32`(ret(sub_5D92A8)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4C55BA@0x4C55BA`
-- **系統字串線索**：`ErrInRegisteringId`（）；`ErrAlreadyId`（）
+  - 呼叫者：`CChattingStage::void __thiscall sub_5D8A3F@0x5D8A3F`
+- **系統字串線索**：`ErrInRegisteringId`（申請帳號時發生錯誤）；`ErrAlreadyId`（已有此帳號）
 
 #### C→S 7 (`0x07`)
 
@@ -771,13 +819,14 @@ u8  g668
 - **說明**：上傳 CA_Crash_info.nfo（str）或伺服器請求
 - **變體 1** ：`str`
   - 呼叫者：`void sub_5A885A@0x5A885A`, `void sub_5D090B@0x5D090B`
-- **系統字串線索**：`ServerDisconneted`（）；`CantConnectChannel`（）；`ConnFailedOnWait`（）；`errError`（）
+- **系統字串線索**：`ServerDisconneted`（與伺服器的連線中斷）；`CantConnectChannel`（無法連線至選擇的頻道）；`ConnFailedOnWait`（暫時性的無法連到伺服器.）；`errError`（發生錯誤）
 
 #### C→S 8 (`0x08`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_8**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：`u8`(**1**) → `u32`(local) → `raw[len]`
-  - 呼叫者：`HANDLE __stdcall sub_5D06FA@0x5D06FA`
+  - 呼叫者：`CStage::HANDLE __stdcall sub_5D06FA@0x5D06FA`
 - **變體 2** ：`u8`(**0**) → `u32`(local)
   - 呼叫者：`void sub_5D137C@0x5D137C`
 
@@ -785,38 +834,42 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **PostLogin_EnterSelect**（Mode 2，共 4 個發送點）
 - **說明**：登入成功後進入選伺服器（u32 sub_5D3C81，sub_566E08 尾端）
+- **RTTI 類別歸屬**：`CLoginStage`, `CLoginStageChina`, `CStage`
 - **變體 1** ：`u32`(ret(sub_5D3C81))
-  - 呼叫者：`void __stdcall sub_4B94A6@0x4B94A6`, `void __thiscall sub_563721@0x563721`, `void __thiscall sub_566E08@0x566E08`, `void __thiscall sub_5B21B5@0x5B21B5`
+  - 呼叫者：`CStage::void __stdcall sub_4B94A6@0x4B94A6`, `CLoginStageChina::void __thiscall sub_563721@0x563721`, `CLoginStage::void __thiscall sub_566E08@0x566E08`, `void __thiscall sub_5B21B5@0x5B21B5`
 
 #### C→S 10 (`0x0A`)
 
 - **協定／名稱**：`TCP` · **Login_CheckIdOrKick**（Mode 2，共 5 個發送點）
 - **說明**：帶 str：檢查帳號可用性（對應 S→C 5）；空負載：確認踢除重複登入（sub_567400 code 2）
+- **RTTI 類別歸屬**：`CLoginStage`, `CLoginStageChina`
 - **變體 1** ：`str`
-  - 呼叫者：`void __thiscall sub_563721@0x563721`, `void __thiscall sub_5B2878@0x5B2878`
+  - 呼叫者：`CLoginStageChina::void __thiscall sub_563721@0x563721`, `void __thiscall sub_5B2878@0x5B2878`
 - **變體 2** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_567400@0x567400`
+  - 呼叫者：`CLoginStage::void __thiscall sub_567400@0x567400`
 
 #### C→S 11 (`0x0B`)
 
-- **協定／名稱**：`BASE` · **Login_WebTokenAuth**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Login_WebTokenAuth**（Mode 2，共 1 個發送點）
 - **說明**：單帳號網頁登入 GI= token 驗證（sub_5D85A0）
 - **變體 1** ：`encstr(seed=0x11223344)` → `encstr(seed=0xAABBCCDD)` → `raw[16]` → `u32`(arg3)
   - 呼叫者：`void __thiscall sub_5D85A0@0x5D85A0`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）
 
 #### C→S 12 (`0x0C`)
 
 - **協定／名稱**：`TCP` · **Login_RegisterAccount**（Mode 2，共 1 個發送點）
 - **說明**：註冊新帳號（u8=1 + 5×str + 2×u32，對應 S→C 6）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：`u8`(**1**) → `str` → `str` → `str` → `str` → `str` → `u32`(ret(sub_4A0462)) → `u32`(?)
-  - 呼叫者：`void sub_4C667A@0x4C667A`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）
+  - 呼叫者：`CLobbyStage::void sub_4C667A@0x4C667A`
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）
 
 #### C→S 13 (`0x0D`)
 
 - **協定／名稱**：`TCP` · **Lobby_StageEnter**（Mode 2，共 2 個發送點）
 - **說明**：進入 Lobby/Session 階段通知（空負載，sub_4BF661/0x4C1944）
+- **RTTI 類別歸屬**：`CLobbyStage`, `CLobbyStageGuild`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`void CLobbyStageGuild::sub_4BF661@0x4BF661`, `void CLobbyStage::sub_4C1944@0x4C1944`
 
@@ -829,62 +882,71 @@ u8  g668
 
 #### C→S 16 (`0x10`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_16**（Mode 2，共 3 個發送點）
+- **協定／名稱**：`TCP` · **Chat_Public**（Mode 2，共 3 個發送點）
+- **說明**：公開聊天/一般喇叭（str msg，經 filterstr 過濾；防洗頻累計 6 次禁言 30 秒 CantChat30Sec，sub_4AD598）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str`
-  - 呼叫者：`int __cdecl sub_4A3E36@0x4A3E36`, `void __thiscall sub_4AD598@0x4AD598`
+  - 呼叫者：`CChatStage::int __cdecl sub_4A3E36@0x4A3E36`, `CChatStage::void __thiscall sub_4AD598@0x4AD598`
 
 #### C→S 20 (`0x14`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_20**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Chat_Whisper**（Mode 2，共 1 個發送點）
+- **說明**：密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str` → `str` → **⟳ 迴圈開始** → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4AD598@0x4AD598`
+  - 呼叫者：`CChatStage::void __thiscall sub_4AD598@0x4AD598`
 
 #### C→S 21 (`0x15`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_21**（Mode 2，共 4 個發送點）
+- **協定／名稱**：`TCP` · **Room_Invite**（Mode 2，共 4 個發送點）
+- **說明**：邀請入房（u16 roomNo, u32 roomId, str 目標暱稱, [u8 flag]，CChattingStage::sub_4B4F83 / CPrepareStage::sub_4DB16C）
+- **RTTI 類別歸屬**：`CChattingStage`, `CExchangeStage`, `CNMPopupDlg`, `CPrepareStageGuild`
 - **變體 1** ：`u16`(ret(sub_4B1695)) → `u32`([g+368]) → `str` → `u8`(**1**)
   - 呼叫者：`int __thiscall CChattingStage::sub_4B4F83@0x4B4F83`
 - **變體 2** ：`u16`(ret(sub_4B1695)) → `u32`([g+368]) → `str`
-  - 呼叫者：`int __thiscall CPrepareStage::sub_4DB16C@0x4DB16C`, `void __thiscall sub_5E9F86@0x5E9F86`
+  - 呼叫者：`int __thiscall CPrepareStage::sub_4DB16C@0x4DB16C`, `CNMPopupDlg::void __thiscall sub_5E9F86@0x5E9F86`
 - **變體 3** ：`u16`(ret(sub_4B1695)) → `u32`([g+368]) → `str` → `u8`(?)
   - 呼叫者：`int __thiscall CExchangeStage::sub_55AAF0@0x55AAF0`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）
 
 #### C→S 22 (`0x16`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_22**（Mode 2，共 12 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`, `CPrepareStageGuild`
 - **變體 1** ：`u8`(ret(sub_43827E)) → `str`
   - 呼叫者：`void __thiscall sub_44E8A1@0x44E8A1`
 - **變體 2** ：`u8`(arg1) → `str`
-  - 呼叫者：`void __thiscall sub_4B2B37@0x4B2B37`, `void __thiscall sub_4D3EED@0x4D3EED`, `int __thiscall CItemBoxOwner::sub_4EF58C@0x4EF58C`
+  - 呼叫者：`CChattingStage::void __thiscall sub_4B2B37@0x4B2B37`, `CPrepareStageGuild::void __thiscall sub_4D3EED@0x4D3EED`, `int __thiscall CItemBoxOwner::sub_4EF58C@0x4EF58C`
 - **變體 3** ：`u8`(local) → `str`
   - 呼叫者：`void __thiscall sub_4F18E1@0x4F18E1`
 - **變體 4** ：`u8`(?) → `str`
   - 呼叫者：`void __thiscall CChattingStage::sub_4B3EB0@0x4B3EB0`, `void __thiscall CPrepareStage::sub_4D9A28@0x4D9A28`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 27 (`0x1B`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_27**（Mode 2，共 1 個發送點）
 - **變體 1** ：`u32`(arg1) → `u16`(arg2)
   - 呼叫者：`int __stdcall sub_59A700@0x59A700`
-- **系統字串線索**：`eventGoldFlag`（）；`eventCoupon`（）
+- **系統字串線索**：`eventGoldFlag`（恭喜%s獲得了黃金旗幟，詳細活動說明可以到官網查）；`eventCoupon`（）
 
 #### C→S 28 (`0x1C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_28**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`u32`(arg1) → `u16`(arg2)
-  - 呼叫者：`void __stdcall sub_59B5A2@0x59B5A2`
+  - 呼叫者：`CChatStage::void __stdcall sub_59B5A2@0x59B5A2`
 
 #### C→S 29 (`0x1D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_29**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CNexonClubDlg`
 - **變體 1** ：`str` → `str`
-  - 呼叫者：`void __thiscall sub_46BABD@0x46BABD`
+  - 呼叫者：`CNexonClubDlg::void __thiscall sub_46BABD@0x46BABD`
 
 #### C→S 31 (`0x1F`)
 
-- **協定／名稱**：`BASE` · **Handshake_AccountList**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Handshake_AccountList**（Mode 2，共 1 個發送點）
 - **說明**：帳號清單（u8 count≤2，每筆 encStr(0x11223344)+encStr(0x44332211)，sub_5D8494）
 - **變體 1** ：`u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` → ↳ `encstr(seed=0x44332211)` → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall sub_5D8494@0x5D8494`
@@ -892,33 +954,40 @@ u8  g668
 #### C→S 32 (`0x20`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_32**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLoginStageChina`
 - **變體 1** ：`u8`(?) → `str` → `u8`(?) → `u32`(?) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u8`(?) → ↳ `u32`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_55FB0B@0x55FB0B`
+  - 呼叫者：`CLoginStageChina::void __thiscall sub_55FB0B@0x55FB0B`
 
 #### C→S 33 (`0x21`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_33**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLoginStageChina`
 - **變體 1** ：`u8`(?) → `u8`(?) → `encstr(seed=0x11223344)` → `encstr(seed=0x44332211)` → `str` → `u8`(?) → **⟳ 迴圈開始** → ↳ `encstr(seed=0x11223344)` → ↳ `encstr(seed=0x44332211)` → ↳ `str` → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_561394@0x561394`
+  - 呼叫者：`CLoginStageChina::void __thiscall sub_561394@0x561394`
 
 #### C→S 34 (`0x22`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_34**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CNewUserWithPTDlg`
 - **變體 1** ：`u8`(?) → `str`
-  - 呼叫者：`void __thiscall sub_49A5CA@0x49A5CA`, `void __thiscall sub_49A7F4@0x49A7F4`
-- **系統字串線索**：`NCFailed`（）；`NCStolenSSN`（）；`NCBlockByParentAuthen`（）；`NCBlockByWarning`（）
+  - 呼叫者：`CNewUserWithPTDlg::void __thiscall sub_49A5CA@0x49A5CA`, `CNewUserWithPTDlg::void __thiscall sub_49A7F4@0x49A7F4`
+- **系統字串線索**：`NCFailed`（發生錯誤）；`NCStolenSSN`（）；`NCBlockByParentAuthen`（這是沒有父母許可的角色名稱。
+請先經過父母的同意）；`NCBlockByWarning`（這個角色名稱曾被警告，
+必須等到警告解除後才能使）
 
 #### C→S 35 (`0x23`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_35**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLoginStageChina`
 - **變體 1** ：`str` → `str` → `str` → `str` → `str` → `u8`(?) → `str` → `str`
-  - 呼叫者：`void __thiscall sub_49AB07@0x49AB07`
+  - 呼叫者：`CLoginStageChina::void __thiscall sub_49AB07@0x49AB07`
 
 #### C→S 36 (`0x24`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_36**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CNewUserWithPTDlg`
 - **變體 1** ：`str` → `str` → `u8`(?)
-  - 呼叫者：`void __thiscall sub_49B6E4@0x49B6E4`
+  - 呼叫者：`CNewUserWithPTDlg::void __thiscall sub_49B6E4@0x49B6E4`
 
 #### C→S 37 (`0x25`)
 
@@ -929,39 +998,45 @@ u8  g668
 #### C→S 38 (`0x26`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_38**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`
 - **變體 1** ：`u8`(?) → `u8`(?) → `str` → `u32`(ret(sub_5D92A8)) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → ↳ `u8`(?) → ↳ `u32`([*u32(dword_92AAF4)+8]) → **⟲ 迴圈結束**
-  - 呼叫者：`int __thiscall sub_529D8E@0x529D8E`
+  - 呼叫者：`CChattingStage::int __thiscall sub_529D8E@0x529D8E`
 
 #### C→S 40 (`0x28`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_40**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CSelectServerStage`
 - **變體 1** ：`u8`(**0**)
-  - 呼叫者：`void __thiscall sub_4A29A1@0x4A29A1`
+  - 呼叫者：`CSelectServerStage::void __thiscall sub_4A29A1@0x4A29A1`
 
 #### C→S 44 (`0x2C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_44**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CQuestWnd`
 - **變體 1** ：`u8`(?) → `u32`(?) → `u32`(?)
   - 呼叫者：`void __thiscall CQuestWnd::sub_551AE2@0x551AE2`
 
 #### C→S 46 (`0x2E`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_46**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CFindPasswordDlg`
 - **變體 1** ：`str` → `str` → `str`
-  - 呼叫者：`void __thiscall sub_495C32@0x495C32`
+  - 呼叫者：`CFindPasswordDlg::void __thiscall sub_495C32@0x495C32`
 
 #### C→S 47 (`0x2F`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_47**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CCheckSSNDlg`
 - **變體 1** ：`str` → `str`
-  - 呼叫者：`void __thiscall sub_493A3F@0x493A3F`
+  - 呼叫者：`CCheckSSNDlg::void __thiscall sub_493A3F@0x493A3F`
 
 #### C→S 64 (`0x40`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_64**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：`u16`(?)
-  - 呼叫者：`int __thiscall sub_4A48F2@0x4A48F2`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）
+  - 呼叫者：`CLobbyStage::int __thiscall sub_4A48F2@0x4A48F2`
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）
 
 #### C→S 65 (`0x41`)
 
@@ -972,6 +1047,7 @@ u8  g668
 #### C→S 66 (`0x42`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_66**（Mode 2，共 7 個發送點）
+- **RTTI 類別歸屬**：`CChatStage`, `CCoupleProposeMsgDlg`, `CCreditStage`, `CGameIdListDlg`, `CRoomDetailInfoDialog`
 - **變體 1** ：`str` → `u8`(**0**)
   - 呼叫者：`int __thiscall CGameIdListDlg::sub_465373@0x465373`, `int __thiscall CRoomDetailInfoDialog::sub_47E9F0@0x47E9F0`, `void __thiscall CCoupleProposeMsgDlg::sub_5BDD85@0x5BDD85`
 - **變體 2** ：`str` → `u8`(**1**) → `u8`(?)
@@ -981,14 +1057,17 @@ u8  g668
 
 #### C→S 67 (`0x43`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_67**（Mode 2，共 2 個發送點）
+- **協定／名稱**：`TCP` · **Lobby_QuickJoin**（Mode 2，共 2 個發送點）
+- **說明**：大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4）
+- **RTTI 類別歸屬**：`CLobbyStageGuild`
 - **變體 1** ：`u16`(ret(sub_4B1695)) → `u32`(?)
-  - 呼叫者：`void __thiscall sub_4C266D@0x4C266D`, `int __thiscall CLobbyStage::sub_4C50C4@0x4C50C4`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+  - 呼叫者：`CLobbyStageGuild::void __thiscall sub_4C266D@0x4C266D`, `int __thiscall CLobbyStage::sub_4C50C4@0x4C50C4`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 68 (`0x44`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_68**（Mode 2，共 5 個發送點）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str`
   - 呼叫者：`void __thiscall sub_53DEEA@0x53DEEA`, `void __thiscall sub_53DF86@0x53DF86`, `void __thiscall sub_54ABB7@0x54ABB7`, `void __thiscall CChatStage::sub_4AEB10@0x4AEB10`
 
@@ -1002,6 +1081,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **UserInfo_Request**（Mode 2，共 4 個發送點）
 - **說明**：查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`u8`(**2**) → `str`
   - 呼叫者：`void __thiscall CChatStage::sub_4AF840@0x4AF840`
 - **變體 2** ：`u8`(?) → `str`
@@ -1011,24 +1091,30 @@ u8  g668
 
 #### C→S 71 (`0x47`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_71**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **User_WhereIs**（Mode 2，共 1 個發送點）
+- **說明**：查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`u8`(arg1)
-  - 呼叫者：`void __stdcall sub_4A63C9@0x4A63C9`
-- **系統字串線索**：`LoggedToLoginServer2`（）；`LoggedToBnBShopServer2`（）；`UsingChannelWaitRoom`（）；`UsingGameNow`（）
+  - 呼叫者：`CChatStage::void __stdcall sub_4A63C9@0x4A63C9`
+- **系統字串線索**：`LoggedToLoginServer2`（）；`LoggedToBnBShopServer2`（）；`UsingChannelWaitRoom`（目前位於頻道等待室）；`UsingGameNow`（%s玩家與[%s]連線中
+）
 
 #### C→S 72 (`0x48`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_72**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Chat_MegaphoneColor**（Mode 2，共 1 個發送點）
+- **說明**：彩色喇叭（u8 1..5 喇叭種類, u8 15=喇叭道具類型, str msg，sub_4A3E36；無庫存彈 CNoSpeakerDlg）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`u8`(arg1) → `u8`(local) → `str`
-  - 呼叫者：`int __cdecl sub_4A3E36@0x4A3E36`
+  - 呼叫者：`CChatStage::int __cdecl sub_4A3E36@0x4A3E36`
 
 #### C→S 73 (`0x49`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_73**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CMyPageDialogBase`
 - **變體 1** ：`u8`(?) → `u8`(ret(sub_4879BC)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_4879BC)) → **⟲ 迴圈結束**
   - 呼叫者：`void sub_4BABFF@0x4BABFF`
 - **變體 2** ：`u8`(ret(sub_5D949D)) → `u8`(ret(sub_4879BC)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_4879BC)) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_54728B@0x54728B`
+  - 呼叫者：`CMyPageDialogBase::void __thiscall sub_54728B@0x54728B`
 
 #### C→S 74 (`0x4A`)
 
@@ -1039,31 +1125,35 @@ u8  g668
 #### C→S 75 (`0x4B`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_75**（Mode 2，共 5 個發送點）
+- **RTTI 類別歸屬**：`CExchangeLobbyStrategy`, `CLadderLobbyStrategy`, `CMissionLobbyStrategy`, `CNormalLobbyStrategy`
 - **變體 1** ：`u8`(arg3) → `str` → `str` → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4CAC9F@0x4CAC9F`
+  - 呼叫者：`CExchangeLobbyStrategy::void __thiscall sub_4CAC9F@0x4CAC9F`
 - **變體 2** ：`u8`(**0**) → `str` → `u8`(ret(sub_5D949D)) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4CAC9F@0x4CAC9F`
+  - 呼叫者：`CExchangeLobbyStrategy::void __thiscall sub_4CAC9F@0x4CAC9F`
 - **變體 3** ：`str` → `str` → `u8`(arg3) → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u32`(ret(sub_4DF1D3)) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4CB60D@0x4CB60D`
+  - 呼叫者：`CLadderLobbyStrategy::void __thiscall sub_4CB60D@0x4CB60D`
 - **變體 4** ：`str` → `str` → `u8`(arg3) → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u8`(**0**) → ↳ `u32`(**0**) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4CC28E@0x4CC28E`
+  - 呼叫者：`CMissionLobbyStrategy::void __thiscall sub_4CC28E@0x4CC28E`
 - **變體 5** ：`str` → `str` → `u8`(arg3) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(arg4) → ↳ `u32`(ret(sub_43827E)) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4CD379@0x4CD379`
+  - 呼叫者：`CNormalLobbyStrategy::void __thiscall sub_4CD379@0x4CD379`
 
 #### C→S 76 (`0x4C`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_76**（Mode 2，共 2 個發送點）
+- **協定／名稱**：`TCP` · **Lobby_JoinRoom**（Mode 2，共 2 個發送點）
+- **說明**：加入房間（u16 roomNo, u32 roomId, [u8 128旗標]，sub_4C4D93）
+- **RTTI 類別歸屬**：`CLobbyStageGuild`
 - **變體 1** ：`u16`(ret(sub_4B1695)) → `u32`(?) → `u8`(**1**) → `str` → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4C4D93@0x4C4D93`
+  - 呼叫者：`CLobbyStageGuild::void __thiscall sub_4C4D93@0x4C4D93`
 - **變體 2** ：`u16`(ret(sub_4B1695)) → `u32`([g+368]) → `u8`(?) → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4C7D37@0x4C7D37`
+  - 呼叫者：`CLobbyStageGuild::void __thiscall sub_4C7D37@0x4C7D37`
 
 #### C→S 77 (`0x4D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_77**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStageGuild`
 - **變體 1** ：`u8`(arg1) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4C83BA@0x4C83BA`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）
+  - 呼叫者：`CLobbyStageGuild::void __thiscall sub_4C83BA@0x4C83BA`
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）
 
 #### C→S 78 (`0x4E`)
 
@@ -1073,56 +1163,66 @@ u8  g668
 
 #### C→S 79 (`0x4F`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_79**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_UpdateSetting**（Mode 2，共 1 個發送點）
+- **說明**：房長修改房間設定（str, u8, u8 count…，sub_4C070B）
 - **變體 1** ：`str` → `u8`(arg2) → `u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u8`(arg3) → ↳ `u32`(ret(sub_4DF1D3)) → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall sub_4C070B@0x4C070B`
-- **系統字串線索**：`SameRoomExist`（）；`NoEmptySlot`（）；`CantCreateRoom`（）；`NoAuthority`（）
+- **系統字串線索**：`SameRoomExist`（已存在的房間名稱，請使用其他名稱）；`NoEmptySlot`（房間不足，無法建立遊戲房間，請稍後再試）；`CantCreateRoom`（無法建立房間，請稍後再試）；`NoAuthority`（沒有開設房間的權限）
 
 #### C→S 80 (`0x50`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_80**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Lobby_RoomAction80**（Mode 2，共 1 個發送點）
+- **說明**：大廳房間操作（u16，sub_4A496F）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：`u16`(?)
-  - 呼叫者：`int __thiscall sub_4A496F@0x4A496F`
-- **系統字串線索**：`WrongPassword`（）；`CantJoinRoom`（）；`InvalidGrade`（）；`InvalidLucci`（）
+  - 呼叫者：`CLobbyStage::int __thiscall sub_4A496F@0x4A496F`
+- **系統字串線索**：`WrongPassword`（密碼錯誤，
+無法進入房間）；`CantJoinRoom`（無法進入房間）；`InvalidGrade`（因您身上的LUCCI不足 因此無法開啟房間參加遊）；`InvalidLucci`（）
 
 #### C→S 81 (`0x51`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_81**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_CreateOrEnterNormal**（Mode 2，共 1 個發送點）
+- **說明**：一般大廳建立/進入房間（u8 玩家數 + 每玩家配備檢查，CNormalLobbyStrategy::sub_4CCCE2）
+- **RTTI 類別歸屬**：`CNormalLobbyStrategy`
 - **變體 1** ：`u8`(?) → `u8`(**0xC**) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → ↳ `u32`(ret(sub_4DF1D3)) → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall CNormalLobbyStrategy::sub_4CCCE2@0x4CCCE2`
-- **系統字串線索**：`DontHaveTMItemJoin`（）；`InvalidGachapon`（）；`InvalidLucci`（）；`InvalidGrade`（）
+- **系統字串線索**：`DontHaveTMItemJoin`（因為您身上沒有「指定道具」因此無法加入房間進行遊）；`InvalidGachapon`（）；`InvalidLucci`（）；`InvalidGrade`（因您身上的LUCCI不足 因此無法開啟房間參加遊）
 
 #### C→S 82 (`0x52`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_82**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CShopStageNew`, `CUserMarketStage`
 - **變體 1** ：`u16`(ret(sub_4B1695)) → `u32`([*u32(dword_929A74)+7880])
-  - 呼叫者：`void __stdcall sub_536E2E@0x536E2E`, `void __stdcall sub_57271B@0x57271B`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+  - 呼叫者：`CShopStageNew::void __stdcall sub_536E2E@0x536E2E`, `CUserMarketStage::void __stdcall sub_57271B@0x57271B`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 83 (`0x53`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_83**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __stdcall sub_4B94A6@0x4B94A6`
-- **系統字串線索**：`NotValidRoomInfo`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）
+  - 呼叫者：`CStage::void __stdcall sub_4B94A6@0x4B94A6`
+- **系統字串線索**：`NotValidRoomInfo`（無效的房間，無法確認房間資料）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）
 
 #### C→S 84 (`0x54`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_84**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CPrepareStageGuild`
 - **變體 1** ：`str` → `str` → `u8`(arg3) → `u8`(arg4)
-  - 呼叫者：`void __stdcall sub_4D688D@0x4D688D`
+  - 呼叫者：`CPrepareStageGuild::void __stdcall sub_4D688D@0x4D688D`
 - **變體 2** ：`str` → `str`
   - 呼叫者：`void __stdcall sub_4D696C@0x4D696C`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 86 (`0x56`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_86**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`
 - **變體 1** ：`u8`(local)
-  - 呼叫者：`void __thiscall sub_4B2350@0x4B2350`
+  - 呼叫者：`CChattingStage::void __thiscall sub_4B2350@0x4B2350`
 - **變體 2** ：`u8`(local) → `u32`([*u32(dword_96EB20)+136])
   - 呼叫者：`void __thiscall sub_4D5B2F@0x4D5B2F`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 87 (`0x57`)
 
@@ -1131,52 +1231,61 @@ u8  g668
   - 呼叫者：`void __thiscall sub_4B247D@0x4B247D`
 - **變體 2** ：`u16`(arg1) → `u32`(ret(sub_4DF1D3))
   - 呼叫者：`void __thiscall sub_4D1E59@0x4D1E59`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 88 (`0x58`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_88**（Mode 2，共 2 個發送點）
 - **變體 1** ：`u8`(?)
   - 呼叫者：`void __thiscall sub_4B8475@0x4B8475`, `void __thiscall sub_4D2A67@0x4D2A67`
-- **系統字串線索**：`DontHaveTMItemCreate`（）；`CantCreateRoom`（）；`NoEmptySlot`（）；`NoSearchResult`（）
+- **系統字串線索**：`DontHaveTMItemCreate`（因為您身上沒有「指定道具」因此無法進行遊戲。）；`CantCreateRoom`（無法建立房間，請稍後再試）；`NoEmptySlot`（房間不足，無法建立遊戲房間，請稍後再試）；`NoSearchResult`（查詢結果不存在）
 
 #### C→S 89 (`0x59`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_89**（Mode 2，共 3 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`, `CPrepareStageGuild`, `CPrepareStagePractice`
 - **變體 1** ：`u8`(arg1) → `u8`(arg2)
-  - 呼叫者：`void __thiscall sub_4B8065@0x4B8065`, `void __thiscall sub_4D0813@0x4D0813`
+  - 呼叫者：`CChattingStage::void __thiscall sub_4B8065@0x4B8065`, `CPrepareStagePractice::void __thiscall sub_4D0813@0x4D0813`
 - **變體 2** ：`u8`(?) → `u8`(arg2)
-  - 呼叫者：`void __thiscall sub_4D2AFD@0x4D2AFD`
+  - 呼叫者：`CPrepareStageGuild::void __thiscall sub_4D2AFD@0x4D2AFD`
 
 #### C→S 90 (`0x5A`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_90**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`
 - **變體 1** ：`u8`(?)
-  - 呼叫者：`void __thiscall sub_4B84FF@0x4B84FF`, `void __thiscall sub_4D2BB8@0x4D2BB8`
+  - 呼叫者：`CChattingStage::void __thiscall sub_4B84FF@0x4B84FF`, `void __thiscall sub_4D2BB8@0x4D2BB8`
 
 #### C→S 91 (`0x5B`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_91**（Mode 2，共 2 個發送點）
+- **協定／名稱**：`TCP` · **Room_BanVoteStart**（Mode 2，共 2 個發送點）
+- **說明**：發起強制退場投票（u32 目標UID, u8 原因，sub_4B4A3E / sub_4DAE65；SureToBan）
+- **RTTI 類別歸屬**：`CChattingStage`, `CPrepareStageGuild`
 - **變體 1** ：`u32`(?) → `u8`(ret(sub_5A6483))
-  - 呼叫者：`int __thiscall sub_4B4A3E@0x4B4A3E`, `int __thiscall sub_4DAE65@0x4DAE65`
+  - 呼叫者：`CChattingStage::int __thiscall sub_4B4A3E@0x4B4A3E`, `CPrepareStageGuild::int __thiscall sub_4DAE65@0x4DAE65`
 
 #### C→S 92 (`0x5C`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_92**（Mode 2，共 2 個發送點）
+- **協定／名稱**：`TCP` · **Room_BanVoteCast**（Mode 2，共 2 個發送點）
+- **說明**：強制退場投票表決（u32 目標UID, u8 是否同意，sub_4B3310；BanAgree）
+- **RTTI 類別歸屬**：`CChattingStage`, `CPrepareStage`
 - **變體 1** ：`u32`(local) → `u8`(**0**)
-  - 呼叫者：`void __stdcall sub_4B3310@0x4B3310`, `void __stdcall sub_4D54B1@0x4D54B1`
+  - 呼叫者：`CChattingStage::void __stdcall sub_4B3310@0x4B3310`, `CPrepareStage::void __stdcall sub_4D54B1@0x4D54B1`
 
 #### C→S 94 (`0x5E`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_94**（Mode 2，共 3 個發送點）
+- **協定／名稱**：`TCP` · **Room_SetTitle**（Mode 2，共 3 個發送點）
+- **說明**：修改房間名稱（str 房名，InvalidRoomName / CurseWarnMsg）
+- **RTTI 類別歸屬**：`CChattingStage`, `CExchangeStage`, `CPrepareStageGuild`
 - **變體 1** ：`str`
   - 呼叫者：`int __thiscall CChattingStage::sub_4B4F83@0x4B4F83`, `int __thiscall CPrepareStage::sub_4DB16C@0x4DB16C`, `int __thiscall CExchangeStage::sub_55AAF0@0x55AAF0`
 
 #### C→S 95 (`0x5F`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_95**（Mode 2，共 6 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`, `CPrepareStageGuild`
 - **變體 1** ：`u8`(?) → `u8`(arg2) → `u8`(arg3) → `u16`(arg4)
-  - 呼叫者：`void __thiscall sub_4B1A3A@0x4B1A3A`, `void __thiscall sub_4D2716@0x4D2716`
+  - 呼叫者：`CChattingStage::void __thiscall sub_4B1A3A@0x4B1A3A`, `CPrepareStageGuild::void __thiscall sub_4D2716@0x4D2716`
 - **變體 2** ：`u8`(arg2) → `u8`(ret(sub_43827E)) → `u8`(ret(sub_43827E)) → `u16`(ret(sub_43827E))
   - 呼叫者：`BOOL __thiscall CItemBoxOwner::sub_4EC003@0x4EC003`, `int __thiscall CItemBoxOwner::sub_4EF58C@0x4EF58C`
 - **變體 3** ：`u8`(arg1) → `u8`(ret(sub_43827E)) → `u8`(ret(sub_43827E)) → `u16`(ret(sub_43827E))
@@ -1187,14 +1296,17 @@ u8  g668
 #### C→S 96 (`0x60`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_96**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CPrepareStagePractice`
 - **變體 1** ：`u8`(arg1) → `u8`(arg2)
-  - 呼叫者：`void __thiscall sub_4D0627@0x4D0627`
+  - 呼叫者：`CPrepareStagePractice::void __thiscall sub_4D0627@0x4D0627`
 
 #### C→S 97 (`0x61`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_97**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Chat_SecondaryTab**（Mode 2，共 1 個發送點）
+- **說明**：第二聊天分頁訊息（str msg，sub_4AD598）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str` → **⟳ 迴圈開始** → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4AD598@0x4AD598`
+  - 呼叫者：`CChatStage::void __thiscall sub_4AD598@0x4AD598`
 
 #### C→S 98 (`0x62`)
 
@@ -1205,14 +1317,16 @@ u8  g668
 #### C→S 99 (`0x63`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_99**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`
 - **變體 1** ：`u8`(local) → `u16`(?) → **⟳ 迴圈開始** → ↳ `u32`([local]) → ↳ `u32`([local+4]) → ↳ `u32`([local+8]) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4B24F6@0x4B24F6`
+  - 呼叫者：`CChattingStage::void __thiscall sub_4B24F6@0x4B24F6`
 
 #### C→S 100 (`0x64`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_100**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CExchangeStage`
 - **變體 1** ：`u8`(arg1) → **⟳ 迴圈開始** → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_558142@0x558142`
+  - 呼叫者：`CExchangeStage::void __thiscall sub_558142@0x558142`
 
 #### C→S 101 (`0x65`)
 
@@ -1223,30 +1337,33 @@ u8  g668
 #### C→S 103 (`0x67`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_103**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CMyPageDialog`
 - **變體 1** ：`u8`(?) → `u8`(ret(sub_5ED23E))
   - 呼叫者：`void __thiscall CMyPageDialog::sub_54467A@0x54467A`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 104 (`0x68`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_104**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CAdminPopupDlg`
 - **變體 1** ：`u16`([this_arg+520]) → `u32`([this_arg+524]) → `u8`(arg1)
-  - 呼叫者：`void __thiscall sub_4BE3C5@0x4BE3C5`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+  - 呼叫者：`CAdminPopupDlg::void __thiscall sub_4BE3C5@0x4BE3C5`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 105 (`0x69`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_105**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserRestrictDlg`
 - **變體 1** ：`str` → `u16`(local) → `u8`(local) → `str`
-  - 呼叫者：`void __thiscall sub_476AD6@0x476AD6`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+  - 呼叫者：`CUserRestrictDlg::void __thiscall sub_476AD6@0x476AD6`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 106 (`0x6A`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_106**（Mode 2，共 1 個發送點）
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`void sub_49DC34@0x49DC34`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 107 (`0x6B`)
 
@@ -1255,46 +1372,48 @@ u8  g668
   - 呼叫者：`int __userpurge sub_4E8AEF@<eax>@0x4E8AEF`
 - **變體 2** ：`u8`(arg1) → `u32`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u16`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u16`(?) → `u8`(?)
   - 呼叫者：`int __userpurge sub_4E8AEF@<eax>@0x4E8AEF`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 108 (`0x6C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_108**（Mode 2，共 1 個發送點）
 - **變體 1** ：`u8`(?) → `u16`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u16`(?)
   - 呼叫者：`int __thiscall sub_4E8DC1@0x4E8DC1`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 109 (`0x6D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_109**（Mode 2，共 7 個發送點）
+- **RTTI 類別歸屬**：`CGOBomb`, `CGOBomber`, `CMapActionBomberBomb`
 - **變體 1** ：`u16`(ret(sub_438168)) → `u8`(ret(sub_43827E)) → `u8`(ret(sub_43827E)) → `u16`(**0**)
-  - 呼叫者：`int __thiscall CGOBomb::sub_443339@0x443339`, `int __thiscall sub_44846F@0x44846F`
+  - 呼叫者：`int __thiscall CGOBomb::sub_443339@0x443339`, `CGOBomber::int __thiscall sub_44846F@0x44846F`
 - **變體 2** ：`u16`(ret(sub_438168)) → `u8`(ret(sub_43827E)) → `u8`(ret(sub_43827E)) → `u16`(?)
-  - 呼叫者：`int __thiscall sub_44846F@0x44846F`, `int *__thiscall sub_4F0C84@0x4F0C84`
+  - 呼叫者：`CGOBomber::int __thiscall sub_44846F@0x44846F`, `CMapActionBomberBomb::int *__thiscall sub_4F0C84@0x4F0C84`
 - **變體 3** ：`u16`(ret(sub_438168)) → `u8`(?) → `u8`(?) → `u16`(**0**)
   - 呼叫者：`int __thiscall sub_44B172@0x44B172`
 - **變體 4** ：`u16`(ret(sub_438168)) → `u8`(arg3) → `u8`(arg4) → `u16`(**0x12C**)
   - 呼叫者：`void __thiscall sub_4EE238@0x4EE238`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 110 (`0x6E`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_110**（Mode 2，共 1 個發送點）
 - **變體 1** ：`u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → `u8`(arg1)
   - 呼叫者：`int __thiscall sub_4E8D41@0x4E8D41`
-- **系統字串線索**：`BanAgree`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）
+- **系統字串線索**：`BanAgree`（室長建議強制踢出 %s玩家，您同意嗎？）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）
 
 #### C→S 113 (`0x71`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_113**（Mode 2，共 23 個發送點）
+- **RTTI 類別歸屬**：`CGOBomber`, `CGONpcBasicMon`, `CGOStageClearBomber`, `CGOSurvivalBomber`, `CGameStage`
 - **變體 1** ：`u8`(?) → `u16`([ret(sub_4E0949)]) → `u16`([ret(sub_4E0949)]) → `u8`(local) → `u32`(ret(sub_43827E))
   - 呼叫者：`void __thiscall sub_44E8A1@0x44E8A1`
 - **變體 2** ：`u8`(?) → `u16`(?) → `u16`(?)
-  - 呼叫者：`void __thiscall sub_449DEF@0x449DEF`, `int __thiscall sub_4EDB76@0x4EDB76`, `void __thiscall CGameStage::sub_4EDF1F@0x4EDF1F`
+  - 呼叫者：`void __thiscall sub_449DEF@0x449DEF`, `CGameStage::int __thiscall sub_4EDB76@0x4EDB76`, `void __thiscall CGameStage::sub_4EDF1F@0x4EDF1F`
 - **變體 3** ：`u8`(?) → `u16`(?) → `u16`(?) → `u32`(local) → `u32`(ret(sub_4E06CB))
-  - 呼叫者：`int __thiscall sub_4EDB76@0x4EDB76`
+  - 呼叫者：`CGameStage::int __thiscall sub_4EDB76@0x4EDB76`
 - **變體 4** ：`u8`(?) → `u16`(?) → `u16`(?) → `u32`(arg1) → `u32`(ret(sub_4E06CB))
-  - 呼叫者：`void __thiscall sub_4F3D22@0x4F3D22`
+  - 呼叫者：`CGameStage::void __thiscall sub_4F3D22@0x4F3D22`
 - **變體 5** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(local) → `u8`(arg1) → `u8`(?) → `u32`(ret(sub_43827E))
   - 呼叫者：`int __thiscall CGOSurvivalBomber::sub_508BE0@0x508BE0`, `int __thiscall CGOStageClearBomber::sub_51D02B@0x51D02B`, `void __thiscall CGOBomber::sub_44E498@0x44E498`
 - **變體 6** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(ret(sub_43827E)) → `u8`(**1**)
@@ -1306,100 +1425,106 @@ u8  g668
 - **變體 9** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(local) → `u8`(arg1) → `u8`(?) → `u32`(ret(sub_43827E)) → `u8`(ret(sub_43827E)) → `str`
   - 呼叫者：`void __thiscall sub_44EB32@0x44EB32`
 - **變體 10** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(**0xFF**) → **⟳ 迴圈開始** → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_586BC9)) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4EE839@0x4EE839`
+  - 呼叫者：`CGONpcBasicMon::void __thiscall sub_4EE839@0x4EE839`
 - **變體 11** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(**0xFF**) → `u8`(**1**)
-  - 呼叫者：`void __thiscall sub_4F3C7B@0x4F3C7B`
+  - 呼叫者：`CGameStage::void __thiscall sub_4F3C7B@0x4F3C7B`
 - **變體 12** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(local) → **⟳ 迴圈開始** → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_586BC9)) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4F3D22@0x4F3D22`
+  - 呼叫者：`CGameStage::void __thiscall sub_4F3D22@0x4F3D22`
 - **變體 13** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(local) → **⟳ 迴圈開始** → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4F3D22@0x4F3D22`
+  - 呼叫者：`CGameStage::void __thiscall sub_4F3D22@0x4F3D22`
 - **變體 14** ：`u8`(?) → `u16`(?) → `u16`(?) → `u8`(local) → `u8`(**0**)
-  - 呼叫者：`void __thiscall sub_4F3D22@0x4F3D22`
-- **系統字串線索**：`InvalidMapReturnToLobby`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+  - 呼叫者：`CGameStage::void __thiscall sub_4F3D22@0x4F3D22`
+- **系統字串線索**：`InvalidMapReturnToLobby`（不正確的地圖。回到等候室。）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 114 (`0x72`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_114**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CStageClearComponent`
 - **變體 1** ：`u16`([this_arg+372]) → `u16`([this_arg+376]) → `u16`(?) → `u8`([local]) → `u8`([local+4]) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_50EA21@0x50EA21`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+  - 呼叫者：`CStageClearComponent::void __thiscall sub_50EA21@0x50EA21`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 115 (`0x73`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_115**（Mode 2，共 4 個發送點）
+- **RTTI 類別歸屬**：`CGONpcAttackMon`, `CGONpcBasicMon`, `CGONpcIceMon`, `CGONpcPudadakMon`
 - **變體 1** ：`u16`(?) → `u16`(arg1)
   - 呼叫者：`void __thiscall CGONpcAttackMon::sub_5193BA@0x5193BA`, `void __thiscall CGONpcBasicMon::sub_51A5D8@0x51A5D8`
 - **變體 2** ：`u16`([this_arg]) → `u16`(arg1)
-  - 呼叫者：`void __thiscall sub_51B4A0@0x51B4A0`, `void __thiscall sub_51C412@0x51C412`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+  - 呼叫者：`CGONpcIceMon::void __thiscall sub_51B4A0@0x51B4A0`, `CGONpcPudadakMon::void __thiscall sub_51C412@0x51C412`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 116 (`0x74`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_116**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGONpcAttackMon`
 - **變體 1** ：`u8`([this_arg]) → `u16`(arg1)
   - 呼叫者：`void __thiscall CGONpcAttackMon::sub_518C4F@0x518C4F`
-- **系統字串線索**：`BanChiefWarning`（）；`BanChiefOddSlotWarning`（）；`BanChiefNoPlay`（）；`BanChiefOddSlot`（）
+- **系統字串線索**：`BanChiefWarning`（室長長時間沒有開始遊戲，會在%d秒後自動退出房間）；`BanChiefOddSlotWarning`（如果室長沒有開啟雙數的遊戲人數，在%d秒後會自動）；`BanChiefNoPlay`（長時間沒有參與遊戲，將會自動退出此房間，請到其它）；`BanChiefOddSlot`（因房間內長時間遊戲人數為單數，將會自動退出此房間）
 
 #### C→S 117 (`0x75`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_117**（Mode 2，共 21 個發送點）
+- **RTTI 類別歸屬**：`CGONpcIceMon`, `CGONpcPudadakMon`, `CMapActionAttack`, `CMapActionObjState`, `CMapActionSay`
 - **變體 1** ：`u16`(?) → `u16`(**0xA**) → `u16`(?) → `u16`(?)
   - 呼叫者：`int __thiscall CMapActionObjState::sub_51F5CD@0x51F5CD`
 - **變體 2** ：`u16`(?) → `u16`(**8**) → `u16`(?) → `u16`(?)
   - 呼叫者：`int __thiscall CMapActionObjState::sub_51F5CD@0x51F5CD`
 - **變體 3** ：`u16`(?) → `u16`(ret(sub_43827E))
-  - 呼叫者：`void __thiscall CGONpcIceMon::sub_51BBDA@0x51BBDA`, `void __thiscall sub_51C5C4@0x51C5C4`, `void __thiscall sub_51C657@0x51C657`
+  - 呼叫者：`void __thiscall CGONpcIceMon::sub_51BBDA@0x51BBDA`, `CGONpcPudadakMon::void __thiscall sub_51C5C4@0x51C5C4`, `CGONpcPudadakMon::void __thiscall sub_51C657@0x51C657`
 - **變體 4** ：`u16`(?) → `u16`(**9**) → `u16`(?) → `u16`(?)
   - 呼叫者：`int __thiscall CMapActionObjState::sub_51F5CD@0x51F5CD`
 - **變體 5** ：`u16`(?) → `u16`(**0**) → `str`
   - 呼叫者：`void __thiscall CScriptObject::sub_45B999@0x45B999`, `int __thiscall CMapActionSay::sub_51FFA0@0x51FFA0`
 - **變體 6** ：`u16`(arg1) → `u16`(ret(sub_43827E))
-  - 呼叫者：`void __cdecl sub_51B933@0x51B933`
+  - 呼叫者：`CGONpcIceMon::void __cdecl sub_51B933@0x51B933`
 - **變體 7** ：`u16`(?) → `u16`(**2**) → `u32`(*u32(dword_970B50)) → `u16`(?) → `u16`(?) → `u16`(?)
-  - 呼叫者：`void __thiscall sub_51D5C5@0x51D5C5`
+  - 呼叫者：`CMapActionAttack::void __thiscall sub_51D5C5@0x51D5C5`
 - **變體 8** ：`u16`(?) → `u16`(**1**) → `u8`(?)
   - 呼叫者：`int __thiscall CMapActionObjState::sub_51F5CD@0x51F5CD`
-- **系統字串線索**：`BanCauseNoChief`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）
+- **系統字串線索**：`BanCauseNoChief`（擁有房間卡的房主退出了）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）
 
 #### C→S 118 (`0x76`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_118**（Mode 2，共 4 個發送點）
+- **RTTI 類別歸屬**：`CGONpcAttackMon`, `CGOSealBomb`, `CMapActionAttack`
 - **變體 1** ：`u8`(arg1) → `u8`(**1**) → `u8`(arg2) → `u8`(arg5) → `u8`(arg4) → `u8`(arg3)
-  - 呼叫者：`void __thiscall sub_4EA34D@0x4EA34D`
+  - 呼叫者：`CGONpcAttackMon::void __thiscall sub_4EA34D@0x4EA34D`
 - **變體 2** ：`u8`(arg1) → `u8`(**4**) → `u8`(arg4) → `u8`(arg3) → `u8`(arg2)
-  - 呼叫者：`void __thiscall sub_4EA3CD@0x4EA3CD`
+  - 呼叫者：`CGOSealBomb::void __thiscall sub_4EA3CD@0x4EA3CD`
 - **變體 3** ：`u8`(arg1) → `u8`(**2**) → `u8`(arg4) → `u8`(arg3) → `u8`(arg2)
-  - 呼叫者：`void __thiscall sub_4EA457@0x4EA457`
+  - 呼叫者：`CMapActionAttack::void __thiscall sub_4EA457@0x4EA457`
 - **變體 4** ：`u8`(arg1) → `u8`(**3**) → `u8`(?) → `u8`(arg5) → `u8`(local) → `u8`(local) → `u16`(local) → `u8`(arg3) → `u8`(arg2)
   - 呼叫者：`void __thiscall sub_4EA4E1@0x4EA4E1`
-- **系統字串線索**：`LadderWait`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`LadderWait`（正在搜尋對手中）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 119 (`0x77`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_119**（Mode 2，共 4 個發送點）
+- **RTTI 類別歸屬**：`CGORabbit`
 - **變體 1** ：`u16`(**1**) → `u32`([this_arg]) → `u16`(local) → `u16`(arg1)
   - 呼叫者：`int __thiscall sub_5222B5@0x5222B5`
 - **變體 2** ：`u16`(**0**) → `u16`(**1**) → `u32`([this_arg]) → `u32`(local) → `u16`(ret(sub_45B24D)) → `u16`(ret(sub_45B215))
-  - 呼叫者：`int __thiscall sub_5223AF@0x5223AF`
+  - 呼叫者：`CGORabbit::int __thiscall sub_5223AF@0x5223AF`
 - **變體 3** ：`u16`(**4**) → `u32`([this_arg]) → `u16`(ret(sub_45B24D)) → `u16`(ret(sub_45B215))
   - 呼叫者：`int __thiscall sub_522252@0x522252`
 - **變體 4** ：`u16`(**2**) → `u16`([this_arg])
   - 呼叫者：`int __thiscall sub_52230E@0x52230E`
-- **系統字串線索**：`LadderCancel`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`LadderCancel`（沒有找到適合的對手）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 120 (`0x78`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_120**（Mode 2，共 1 個發送點）
 - **變體 1** ：`u8`(**0**) → `u16`(?) → `u16`(?) → `u8`(?) → `u16`(?)
   - 呼叫者：`DWORD __thiscall sub_4E8CCC@0x4E8CCC`
-- **系統字串線索**：`eventExpUp`（）；`eventNiceLucciUp`（）；`eventNiceExpUp`（）；`eventNiceWinUp`（）
+- **系統字串線索**：`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗）；`eventNiceLucciUp`（因打敗了使用購物商場道具的玩家，所以贈送Lucc）；`eventNiceExpUp`（因打敗了使用購物商場道具的玩家，所以贈送%d經驗）；`eventNiceWinUp`（因打敗了使用購物商場道具的玩家，所以獲勝時會在戰）
 
 #### C→S 121 (`0x79`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_121**（Mode 2，共 1 個發送點）
 - **變體 1** ：`u8`(arg4) → `u8`(?) → `u8`(?)
   - 呼叫者：`int __thiscall sub_44B89A@0x44B89A`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 122 (`0x7A`)
 
@@ -1416,59 +1541,68 @@ u8  g668
 #### C→S 125 (`0x7D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_125**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGOBomb`
 - **變體 1** ：`u8`(arg1) → `u8`(arg2) → `u8`(?) → `u8`(arg3)
-  - 呼叫者：`void __thiscall sub_4EE3C0@0x4EE3C0`
+  - 呼叫者：`CGOBomb::void __thiscall sub_4EE3C0@0x4EE3C0`
 
 #### C→S 126 (`0x7E`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_126**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGameStage`
 - **變體 1** ：`u8`(local)
-  - 呼叫者：`void __thiscall sub_4F3D22@0x4F3D22`
-- **系統字串線索**：`SelectItemToExchange`（）；`ExchangeStageTip2`（）；`ExchangeStageTip3`（）；`ExchangeStageTip4`（）
+  - 呼叫者：`CGameStage::void __thiscall sub_4F3D22@0x4F3D22`
+- **系統字串線索**：`SelectItemToExchange`（ ???? ??? ???? ????? ???）；`ExchangeStageTip2`（）；`ExchangeStageTip3`（）；`ExchangeStageTip4`（）
 
 #### C→S 127 (`0x7F`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_127**（Mode 2，共 1 個發送點）
 - **變體 1** ：`u8`(arg1)
   - 呼叫者：`void __stdcall sub_4EA2F2@0x4EA2F2`
-- **系統字串線索**：`ExUnlocked`（）；`ExUnlockPlzInvite`（）；`ExUnlockWait`（）；`ExConfirm`（）
+- **系統字串線索**：`ExUnlocked`（ %s??? ???? ?????.
+）；`ExUnlockPlzInvite`（ ???? ??? ???????. ??? ?）；`ExUnlockWait`（ ???? ??? ???????. ???? ）；`ExConfirm`（%s玩家確認了要交換的道具）
 
 #### C→S 128 (`0x80`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_128**（Mode 2，共 3 個發送點）
+- **RTTI 類別歸屬**：`CGOBomber`
 - **變體 1** ：`u8`(ret(sub_43827E)) → `u8`(?) → `u8`(?)
-  - 呼叫者：`int __thiscall sub_44F803@0x44F803`, `int __thiscall sub_44FED9@0x44FED9`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+  - 呼叫者：`CGOBomber::int __thiscall sub_44F803@0x44F803`, `int __thiscall sub_44FED9@0x44FED9`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 129 (`0x81`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_129**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGameStage`
 - **變體 1** ：`u8`(?)
-  - 呼叫者：`void __thiscall sub_4F588D@0x4F588D`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+  - 呼叫者：`CGameStage::void __thiscall sub_4F588D@0x4F588D`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 130 (`0x82`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_130**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGameStage`
 - **變體 1** ：`u8`(**1**)
-  - 呼叫者：`void __thiscall sub_4F574C@0x4F574C`
-- **系統字串線索**：`SSNMismatched`（）
+  - 呼叫者：`CGameStage::void __thiscall sub_4F574C@0x4F574C`
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）
 
 #### C→S 131 (`0x83`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_131**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CGameStage`, `CMapActionAirplane`
 - **變體 1** ：`u8`(?) → `u8`(?) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4F1525@0x4F1525`, `void __thiscall sub_4F17A1@0x4F17A1`
+  - 呼叫者：`CGameStage::void __thiscall sub_4F1525@0x4F1525`, `CMapActionAirplane::void __thiscall sub_4F17A1@0x4F17A1`
 
 #### C→S 132 (`0x84`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_132**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CMapActionBomb`
 - **變體 1** ：`u8`(?) → `u16`(arg4) → `u16`(arg3) → `u8`(arg1) → `u16`(local) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4F165D@0x4F165D`
+  - 呼叫者：`CMapActionBomb::void __thiscall sub_4F165D@0x4F165D`
 
 #### C→S 133 (`0x85`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_133**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGOTileStaticLucci`
 - **變體 1** ：`u8`(?) → `u32`(?) → `u32`(?) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
   - 呼叫者：`int __thiscall CGOTileStaticLucci::sub_50CC40@0x50CC40`
 
@@ -1486,13 +1620,15 @@ u8  g668
 
 #### C→S 136 (`0x88`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_136**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_MapAction**（Mode 2，共 1 個發送點）
+- **說明**：地圖腳本動作同步（u16 actionType, raw[20]，sub_578D03；CMapActionCreateScriptObj 等）
 - **變體 1** ：`u16`(arg1) → `raw[20]`
   - 呼叫者：`void __stdcall sub_578D03@0x578D03`
 
 #### C→S 137 (`0x89`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_137**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_ObjInteract**（Mode 2，共 1 個發送點）
+- **說明**：遊戲物件/NPC/外魂互動（u16 objId, u32 arg，sub_579EE3）
 - **變體 1** ：`u16`(arg1) → `u32`(arg2)
   - 呼叫者：`void __thiscall sub_579EE3@0x579EE3`
 
@@ -1505,58 +1641,67 @@ u8  g668
 #### C→S 139 (`0x8B`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_139**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CBulaComponent`
 - **變體 1** ：`u8`(local) → `u8`(?) → `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`([local+8]) → ↳ `u8`([local]) → ↳ `u8`([local+4]) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_4FAF56@0x4FAF56`
+  - 呼叫者：`CBulaComponent::void __thiscall sub_4FAF56@0x4FAF56`
 
 #### C→S 140 (`0x8C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_140**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CBulaComponent`
 - **變體 1** ：`u8`(?)
-  - 呼叫者：`int __thiscall sub_4FB764@0x4FB764`
+  - 呼叫者：`CBulaComponent::int __thiscall sub_4FB764@0x4FB764`
 
 #### C→S 141 (`0x8D`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_141**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_ObjGridSync**（Mode 2，共 1 個發送點）
+- **說明**：遊戲物件（魂/怪物）格點移動同步（u8 objIdx, u8 y, u8 x，sub_58585E）
 - **變體 1** ：`u8`(arg1) → `u8`(arg2) → `u8`(arg3)
   - 呼叫者：`void __stdcall sub_58585E@0x58585E`
 
 #### C→S 142 (`0x8E`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_142**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_TileUpdate**（Mode 2，共 1 個發送點）
+- **說明**：地圖格子/道具狀態更新（u8 slot, u8 b1, u8 b2, u8 b3，sub_4E8A8A）
 - **變體 1** ：`u8`(arg1) → `u8`(?) → `u8`(?) → `u8`(?)
   - 呼叫者：`int __thiscall sub_4E8A8A@0x4E8A8A`
 
 #### C→S 143 (`0x8F`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_143**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_ItemEvent**（Mode 2，共 1 個發送點）
+- **說明**：遊戲道具事件/黃金旗（str itemKey 如 Item/ItemGoldFlag, u8 idx, u8 val，sub_587967）
 - **變體 1** ：`str` → `u8`(arg1) → `u8`(arg2)
   - 呼叫者：`void __stdcall sub_587967@0x587967`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 144 (`0x90`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_144**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CStageClearComponent`, `CSurvivalComponent`
 - **變體 1** ：`u8`(?)
-  - 呼叫者：`int __thiscall sub_506A9B@0x506A9B`, `int __thiscall sub_50E5BE@0x50E5BE`
+  - 呼叫者：`CSurvivalComponent::int __thiscall sub_506A9B@0x506A9B`, `CStageClearComponent::int __thiscall sub_50E5BE@0x50E5BE`
 
 #### C→S 145 (`0x91`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_145**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_LoadReadyAck**（Mode 2，共 1 個發送點）
+- **說明**：回覆 S→C 182 遊戲載入/開局確認（u8=1，sub_4EA141）
+- **RTTI 類別歸屬**：`CGameStage`
 - **變體 1** ：`u8`(**1**)
-  - 呼叫者：`void __stdcall sub_4EA141@0x4EA141`
+  - 呼叫者：`CGameStage::void __stdcall sub_4EA141@0x4EA141`
 
 #### C→S 146 (`0x92`)
 
 - **協定／名稱**：`TCP` · **PTimebombClient**（Mode 2，共 7 個發送點）
 - **說明**：時間炸彈活動（C→S，u8 cmd...）
+- **RTTI 類別歸屬**：`CGOTimebombBomber`, `CTimebombDetermined`, `CTimebombDetermining`, `CTimebombNondetermined`
 - **變體 1** ：`u8`(**4**)
-  - 呼叫者：`void __thiscall sub_50AA67@0x50AA67`, `void __thiscall sub_50B7D0@0x50B7D0`
+  - 呼叫者：`CGOTimebombBomber::void __thiscall sub_50AA67@0x50AA67`, `CTimebombDetermined::void __thiscall sub_50B7D0@0x50B7D0`
 - **變體 2** ：`u8`(**3**) → `u8`(arg1)
   - 呼叫者：`void __stdcall sub_50977F@0x50977F`
 - **變體 3** ：`u8`(**6**) → `str`
   - 呼叫者：`void __stdcall sub_509822@0x509822`
 - **變體 4** ：`u8`(**5**) → `u32`(?)
-  - 呼叫者：`int __thiscall sub_50B6D7@0x50B6D7`
+  - 呼叫者：`CTimebombDetermined::int __thiscall sub_50B6D7@0x50B6D7`
 - **變體 5** ：`u8`(**2**)
   - 呼叫者：`void __thiscall CTimebombDetermining::sub_50BA30@0x50BA30`
 - **變體 6** ：`u8`(**1**)
@@ -1564,53 +1709,63 @@ u8  g668
 
 #### C→S 147 (`0x93`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_147**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_UdpFallbackSync**（Mode 2，共 1 個發送點）
+- **說明**：UDP 對等節點逾時回退 TCP（u8 peerInfo, u32 elapsedMs, u8 flag，CUDPPeerMan::sub_57BEF6）
+- **RTTI 類別歸屬**：`CUDPPeerMan`
 - **變體 1** ：`u8`(?) → `u32`(?) → `u8`(?)
   - 呼叫者：`void __thiscall CUDPPeerMan::sub_57BEF6@0x57BEF6`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 148 (`0x94`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_148**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_PlayerStateEvent**（Mode 2，共 1 個發送點）
+- **說明**：角色受困/死亡/復活等狀態事件（u8 slot(-1=自己), u32 uid, u8 code(0/5/7…)，sub_4EAB99）
 - **變體 1** ：`u8`(arg1) → `u32`(ret(sub_5D92A8)) → `u8`(arg2)
   - 呼叫者：`void __stdcall sub_4EAB99@0x4EAB99`
 
 #### C→S 149 (`0x95`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_149**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUDPPeerMan`
 - **變體 1** ：`u8`(?)
   - 呼叫者：`void __thiscall CUDPPeerMan::sub_57BEF6@0x57BEF6`
 
 #### C→S 150 (`0x96`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_150**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_GameStartAck**（Mode 2，共 1 個發送點）
+- **說明**：準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3）
+- **RTTI 類別歸屬**：`CPrepareStageGuild`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void sub_4D18B3@0x4D18B3`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+  - 呼叫者：`CPrepareStageGuild::void sub_4D18B3@0x4D18B3`
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### C→S 153 (`0x99`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_153**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CStageClearComponent`
 - **變體 1** ：`u8`(?) → `u8`(?) → `u8`(ret(sub_44525F))
-  - 呼叫者：`void __stdcall sub_50E705@0x50E705`
+  - 呼叫者：`CStageClearComponent::void __stdcall sub_50E705@0x50E705`
 
 #### C→S 261 (`0x105`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_261**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`int __thiscall CLobbyStage::sub_4C99DC@0x4C99DC`
-- **系統字串線索**：`CannotConnectToShopServer`（）
+- **系統字串線索**：`CannotConnectToShopServer`（目前無法進入購物商場）
 
 #### C→S 269 (`0x10D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_269**（Mode 2，共 3 個發送點）
+- **RTTI 類別歸屬**：`CShopStageNew`
 - **變體 1** ：`u8`(**1**)
   - 呼叫者：`int __thiscall CShopStageNew::sub_536555@0x536555`
 - **變體 2** ：`u8`(?)
-  - 呼叫者：`void __thiscall sub_53885C@0x53885C`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_53885C@0x53885C`
 - **變體 3** ：`u8`(**0**)
   - 呼叫者：`int sub_589DB9@0x589DB9`
-- **系統字串線索**：`UMCannotConnectToUserMarket`（）
+- **系統字串線索**：`UMCannotConnectToUserMarket`（暫時無法使用拍賣中心.
+詳細內容請參考官網的公告）
 
 #### C→S 270 (`0x10E`)
 
@@ -1621,14 +1776,16 @@ u8  g668
 #### C→S 271 (`0x10F`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_271**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CInventoryWndStrategyMyInfo`
 - **變體 1** ：`u32`(ret(sub_57D9C6)) → `u32`(local)
-  - 呼叫者：`void __thiscall sub_58013E@0x58013E`
+  - 呼叫者：`CInventoryWndStrategyMyInfo::void __thiscall sub_58013E@0x58013E`
 
 #### C→S 273 (`0x111`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_273**（Mode 2，共 7 個發送點）
+- **RTTI 類別歸屬**：`CGlobalButtonDlg`, `CMyPageDialog`, `CShopStageNew`
 - **變體 1** ：`u8`(**0**) → `u8`(?) → `u16`(**0**) → `u8`(ret(sub_44525F)) → `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `at_u16`(local, &local) → **⟲ 迴圈結束**
-  - 呼叫者：`void __fastcall sub_53614A@0x53614A`, `void __fastcall sub_536271@0x536271`, `void __thiscall sub_468FCA@0x468FCA`
+  - 呼叫者：`CShopStageNew::void __fastcall sub_53614A@0x53614A`, `CShopStageNew::void __fastcall sub_536271@0x536271`, `CGlobalButtonDlg::void __thiscall sub_468FCA@0x468FCA`
 - **變體 2** ：`u8`(**2**) → `u8`(?) → `u16`(**0**) → `u8`(ret(sub_44525F)) → `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `at_u16`(local, &local) → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall CShopStageNew::sub_53C550@0x53C550`
 - **變體 3** ：`u8`(**4**) → `u8`(?) → `u16`(**0**) → `u8`(ret(sub_44525F)) → `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `at_u16`(local, &local) → ↳ `u8`(ret(sub_5D949D)) → ↳ `u8`(**0**) → **⟲ 迴圈結束**
@@ -1637,51 +1794,60 @@ u8  g668
   - 呼叫者：`void __thiscall CShopStageNew::sub_5363A0@0x5363A0`
 - **變體 5** ：`u8`(**4**) → `u8`(?) → `u16`(**0**) → `u8`(ret(sub_44525F)) → `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_44525F)) → ↳ `u32`(ret(sub_43827E)) → ↳ `at_u16`(local, &local) → ↳ `u8`(ret(sub_5D949D)) → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall CMyPageDialog::sub_54467A@0x54467A`
-- **系統字串線索**：`UMSuccessRegisterItemToMarket`（）
+- **系統字串線索**：`UMSuccessRegisterItemToMarket`（[%s] 道具成功登錄.）
 
 #### C→S 274 (`0x112`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_274**（Mode 2，共 7 個發送點）
+- **RTTI 類別歸屬**：`CEmotionWnd::CEmotionPopupDlg`, `CShopStageNew`, `CStage`
 - **變體 1** ：`u8`(arg1) → `u8`(?) → `u32`(**0**) → `str`
-  - 呼叫者：`void __thiscall sub_594F84@0x594F84`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_594F84@0x594F84`
 - **變體 2** ：`u8`(arg1) → `u8`(**7**) → `u32`(**0**) → `str`
   - 呼叫者：`void __thiscall sub_5BA899@0x5BA899`
 - **變體 3** ：`u8`(?) → `u8`(?) → `u32`(?) → `str`
-  - 呼叫者：`void __thiscall sub_541682@0x541682`
+  - 呼叫者：`CEmotionWnd::CEmotionPopupDlg::void __thiscall sub_541682@0x541682`
 - **變體 4** ：`u8`(?) → `u8`(**7**) → `u32`(?) → `str`
   - 呼叫者：`void __thiscall sub_5BA899@0x5BA899`
 - **變體 5** ：`u8`(arg1) → `u8`(**7**) → `u32`(?) → `str`
-  - 呼叫者：`void __thiscall sub_5BBB54@0x5BBB54`
-- **系統字串線索**：`UMSuccessStopSelling`（）
+  - 呼叫者：`CStage::void __thiscall sub_5BBB54@0x5BBB54`
+- **系統字串線索**：`UMSuccessStopSelling`（[%s] 的拍賣已終止.
+[%s] 可以到我的資）
 
 #### C→S 275 (`0x113`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_275**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CShopTextDlg`
 - **變體 1** ：`u8`([*u32(dword_929A74)+7000]) → **⟳ 迴圈開始** → ↳ `u8`(local) → ↳ `u32`(ret(sub_43827E)) → ↳ `str` → **⟳ 迴圈開始** → ↳ `u32`(ret(sub_43827E)) → ↳ `str` → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall CShopTextDlg::sub_48ED44@0x48ED44`
-- **系統字串線索**：`UMItemNotFound`（）
+- **系統字串線索**：`UMItemNotFound`（無此商品）
 
 #### C→S 276 (`0x114`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_276**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStageGuild`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_594353@0x594353`
-- **系統字串線索**：`UMSuccessChageLucci`（）
+  - 呼叫者：`CLobbyStageGuild::void __thiscall sub_594353@0x594353`
+- **系統字串線索**：`UMSuccessChageLucci`（領取LUCCI成功）
 
 #### C→S 277 (`0x115`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_277**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CShopStageNew`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`int sub_589D78@0x589D78`
-- **系統字串線索**：`UMSuccessBuyItem`（）
+  - 呼叫者：`CShopStageNew::int sub_589D78@0x589D78`
+- **系統字串線索**：`UMSuccessBuyItem`（已購買[%s] 道具.）
 
 #### C→S 278 (`0x116`)
 
 - **協定／名稱**：`TCP` · **Resource_TableRequest**（Mode 2，共 1 個發送點）
 - **說明**：請求伺服器下發 fxstock/stringtable/packagemap（空負載，sub_59449A）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_59449A@0x59449A`
-- **系統字串線索**：`UMItemExpired1`（）；`UMItemExpired2`（）
+  - 呼叫者：`CStage::void __thiscall sub_59449A@0x59449A`
+- **系統字串線索**：`UMItemExpired1`（%s 拍賣中的
+%s 道具的
+期限已滿.）；`UMItemExpired2`（%s 拍賣中的道具
+%d 個期限已滿.）
 
 #### C→S 279 (`0x117`)
 
@@ -1690,19 +1856,23 @@ u8  g668
   - 呼叫者：`void __thiscall sub_52C5A2@0x52C5A2`
 - **變體 2** ：`u32`(?) → `str` → `str` → `str` → `u8`(?)
   - 呼叫者：`int __thiscall sub_58EBFE@0x58EBFE`
-- **系統字串線索**：`UMItemSold1`（）
+- **系統字串線索**：`UMItemSold1`（%s 已登錄在拍賣中心
+%s 道具已售出.
++%）
 
 #### C→S 280 (`0x118`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_280**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CShopCouponDlg`
 - **變體 1** ：`str` → `str`
-  - 呼叫者：`void __thiscall sub_492CD9@0x492CD9`, `void __thiscall sub_492E5C@0x492E5C`
+  - 呼叫者：`CShopCouponDlg::void __thiscall sub_492CD9@0x492CD9`, `CShopCouponDlg::void __thiscall sub_492E5C@0x492E5C`
 
 #### C→S 281 (`0x119`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_281**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_5943FB@0x5943FB`
+  - 呼叫者：`CStage::void __thiscall sub_5943FB@0x5943FB`
 
 #### C→S 282 (`0x11A`)
 
@@ -1713,32 +1883,37 @@ u8  g668
 #### C→S 283 (`0x11B`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_283**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CInventoryWndStrategyMyInfo`
 - **變體 1** ：`u32`(ret(sub_43827E)) → `u32`(arg2)
-  - 呼叫者：`void __stdcall sub_58BFE0@0x58BFE0`
+  - 呼叫者：`CInventoryWndStrategyMyInfo::void __stdcall sub_58BFE0@0x58BFE0`
 
 #### C→S 284 (`0x11C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_284**（Mode 2，共 3 個發送點）
+- **RTTI 類別歸屬**：`CMyPageDialogBase`
 - **變體 1** ：`u8`(local) → `str` → `str`
-  - 呼叫者：`int __fastcall sub_4BCB70@0x4BCB70`
+  - 呼叫者：`CMyPageDialogBase::int __fastcall sub_4BCB70@0x4BCB70`
 
 #### C→S 285 (`0x11D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_285**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CExchangeCouponDlg`, `CShopStageNew`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_536DB3@0x536DB3`, `void __thiscall sub_5B76C2@0x5B76C2`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_536DB3@0x536DB3`, `CExchangeCouponDlg::void __thiscall sub_5B76C2@0x5B76C2`
 
 #### C→S 286 (`0x11E`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_286**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CMyCouponListDlg`
 - **變體 1** ：`u32`(local)
-  - 呼叫者：`void __stdcall sub_5B621F@0x5B621F`
+  - 呼叫者：`CMyCouponListDlg::void __stdcall sub_5B621F@0x5B621F`
 
 #### C→S 288 (`0x120`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_288**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CShopStageNew`
 - **變體 1** ：`u32`([this_arg+112664]) → `u32`(?) → `u32`(ret(sub_43827E)) → `u32`(ret(sub_43827E)) → `u32`(ret(sub_43827E)) → **⟳ 迴圈開始** → ↳ `u32`(ret(sub_43827E)) → ↳ `u32`(ret(sub_43827E)) → ↳ `u32`(ret(sub_43827E)) → **⟲ 迴圈結束**
-  - 呼叫者：`void __thiscall sub_53809C@0x53809C`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_53809C@0x53809C`
 
 #### C→S 289 (`0x121`)
 
@@ -1767,80 +1942,92 @@ u8  g668
 #### C→S 294 (`0x126`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_294**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void sub_4C135B@0x4C135B`
+  - 呼叫者：`CLobbyStage::void sub_4C135B@0x4C135B`
 
 #### C→S 295 (`0x127`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_295**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CShopStageNew`
 - **變體 1** ：`u8`([this_arg+112664])
-  - 呼叫者：`void __thiscall sub_5365B3@0x5365B3`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_5365B3@0x5365B3`
 - **變體 2** ：`u8`(?)
-  - 呼叫者：`void __thiscall sub_5365B3@0x5365B3`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_5365B3@0x5365B3`
 
 #### C→S 296 (`0x128`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_296**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void sub_4A49D8@0x4A49D8`
+  - 呼叫者：`CLobbyStage::void sub_4A49D8@0x4A49D8`
 
 #### C→S 297 (`0x129`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_297**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CSmsDlg`
 - **變體 1** ：`str` → `str` → `str`
-  - 呼叫者：`void __thiscall sub_4810F3@0x4810F3`
+  - 呼叫者：`CSmsDlg::void __thiscall sub_4810F3@0x4810F3`
 
 #### C→S 298 (`0x12A`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_298**（Mode 2，共 4 個發送點）
+- **RTTI 類別歸屬**：`CNMClientDlg`, `CSmsDlg`
 - **變體 1** ：`str` → `u8`(**1**)
-  - 呼叫者：`void sub_5E415C@0x5E415C`
+  - 呼叫者：`CNMClientDlg::void sub_5E415C@0x5E415C`
 - **變體 2** ：`str` → `u8`(**0**)
-  - 呼叫者：`void __thiscall sub_47F58F@0x47F58F`
+  - 呼叫者：`CSmsDlg::void __thiscall sub_47F58F@0x47F58F`
 
 #### C→S 299 (`0x12B`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_299**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CSmsDlg`
 - **變體 1** ：`str` → `u32`(?)
-  - 呼叫者：`void __thiscall sub_47FDCB@0x47FDCB`
+  - 呼叫者：`CSmsDlg::void __thiscall sub_47FDCB@0x47FDCB`
 
 #### C→S 300 (`0x12C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_300**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CSmsDlg`
 - **變體 1** ：`str`
-  - 呼叫者：`void __thiscall sub_47F5F7@0x47F5F7`
+  - 呼叫者：`CSmsDlg::void __thiscall sub_47F5F7@0x47F5F7`
 
 #### C→S 301 (`0x12D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_301**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`int __thiscall CLobbyStage::sub_4C99DC@0x4C99DC`
 
 #### C→S 302 (`0x12E`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_302**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`void __thiscall CStage::sub_4BC236@0x4BC236`
 
 #### C→S 303 (`0x12F`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_303**（Mode 2，共 6 個發送點）
+- **RTTI 類別歸屬**：`CMyPageDialog`, `CShopStageNew`, `CStage`
 - **變體 1** ：`u8`(?)
-  - 呼叫者：`int __thiscall CStage::sub_4BB107@0x4BB107`, `void __thiscall sub_55195E@0x55195E`
+  - 呼叫者：`int __thiscall CStage::sub_4BB107@0x4BB107`, `CMyPageDialog::void __thiscall sub_55195E@0x55195E`
 - **變體 2** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_5382EA@0x5382EA`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_5382EA@0x5382EA`
 
 #### C→S 304 (`0x130`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_304**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CCoupleProposeDlg`
 - **變體 1** ：`u8`(arg1) → `str` → `str`
-  - 呼叫者：`void __thiscall sub_5BA82D@0x5BA82D`
+  - 呼叫者：`CCoupleProposeDlg::void __thiscall sub_5BA82D@0x5BA82D`
 
 #### C→S 305 (`0x131`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_305**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：`u8`(?) → `u8`(arg2)
-  - 呼叫者：`void __thiscall sub_5B9FD6@0x5B9FD6`
+  - 呼叫者：`CStage::void __thiscall sub_5B9FD6@0x5B9FD6`
 
 #### C→S 306 (`0x132`)
 
@@ -1851,14 +2038,16 @@ u8  g668
 #### C→S 307 (`0x133`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_307**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CGachaponDlg`
 - **變體 1** ：`u32`(ret(sub_43827E))
   - 呼叫者：`void __thiscall CGachaponDlg::sub_5C3330@0x5C3330`
 
 #### C→S 308 (`0x134`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_308**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CBasketDlg`, `CGachaponDlg`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __thiscall sub_5BF559@0x5BF559`, `void __thiscall CGachaponDlg::sub_5C2A43@0x5C2A43`
+  - 呼叫者：`CBasketDlg::void __thiscall sub_5BF559@0x5BF559`, `void __thiscall CGachaponDlg::sub_5C2A43@0x5C2A43`
 
 #### C→S 310 (`0x136`)
 
@@ -1869,32 +2058,37 @@ u8  g668
 #### C→S 311 (`0x137`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_311**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`int __thiscall sub_4A4A0F@0x4A4A0F`
+  - 呼叫者：`CLobbyStage::int __thiscall sub_4A4A0F@0x4A4A0F`
 
 #### C→S 312 (`0x138`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_312**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CBasketDlg`
 - **變體 1** ：`u8`(?) → `u32`([ret(sub_5BF2CB)+8]) → `u32`([ret(sub_5BF2CB)+4]) → `u32`([ret(sub_5BF2CB)]) → `u32`(?)
-  - 呼叫者：`void __thiscall sub_5C1CBD@0x5C1CBD`
+  - 呼叫者：`CBasketDlg::void __thiscall sub_5C1CBD@0x5C1CBD`
 
 #### C→S 313 (`0x139`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_313**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CBasketDlg`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`void __thiscall CBasketDlg::sub_5C0C05@0x5C0C05`
 
 #### C→S 314 (`0x13A`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_314**（Mode 2，共 2 個發送點）
+- **RTTI 類別歸屬**：`CBasketDlg`
 - **變體 1** ：`u8`(?)
   - 呼叫者：`void __thiscall CBasketDlg::sub_5C0C05@0x5C0C05`
 
 #### C→S 315 (`0x13B`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_315**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CBasketDlg`
 - **變體 1** ：`u32`([ret(sub_5BF2CB)]) → `u8`([this_arg+172])
-  - 呼叫者：`void __thiscall sub_5BF4F8@0x5BF4F8`
+  - 呼叫者：`CBasketDlg::void __thiscall sub_5BF4F8@0x5BF4F8`
 
 #### C→S 316 (`0x13C`)
 
@@ -1905,31 +2099,36 @@ u8  g668
 #### C→S 317 (`0x13D`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_317**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CMyPageDialogBase`
 - **變體 1** ：`u8`(arg1)
-  - 呼叫者：`void __stdcall sub_529A40@0x529A40`
+  - 呼叫者：`CMyPageDialogBase::void __stdcall sub_529A40@0x529A40`
 
 #### C→S 318 (`0x13E`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_318**（Mode 2，共 3 個發送點）
+- **RTTI 類別歸屬**：`CChattingStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`int __thiscall sub_529D8E@0x529D8E`
+  - 呼叫者：`CChattingStage::int __thiscall sub_529D8E@0x529D8E`
 
 #### C→S 320 (`0x140`)
 
 - **協定／名稱**：`TCP` · **Challenge265_Reply**（Mode 2，共 1 個發送點）
 - **說明**：回覆 S→C 265（u32, str, u32，sub_4BB408）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：`u32`(?) → `str` → `u32`(?)
-  - 呼叫者：`void __stdcall sub_4BB408@0x4BB408`
+  - 呼叫者：`CStage::void __stdcall sub_4BB408@0x4BB408`
 
 #### C→S 321 (`0x141`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_321**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserMarketStage`
 - **變體 1** ：`u8`(ret(sub_5D949D)) → `u8`(?)
   - 呼叫者：`void __thiscall CUserMarketStage::sub_5723F6@0x5723F6`
 
 #### C→S 322 (`0x142`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_322**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str` → `str`
   - 呼叫者：`void __thiscall CChatStage::sub_4B0A63@0x4B0A63`
 
@@ -1942,63 +2141,73 @@ u8  g668
 #### C→S 324 (`0x144`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_324**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserMarketStage`
 - **變體 1** ：`u8`(?)
   - 呼叫者：`int __thiscall CUserMarketStage::sub_5722B3@0x5722B3`
 
 #### C→S 325 (`0x145`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_325**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserMarketStage`
 - **變體 1** ：`u8`(?) → `u8`(?) → `u16`(?) → `u8`(?)
-  - 呼叫者：`void __thiscall sub_570B4D@0x570B4D`
+  - 呼叫者：`CUserMarketStage::void __thiscall sub_570B4D@0x570B4D`
 
 #### C→S 326 (`0x146`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_326**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CRegisterItemDlg`
 - **變體 1** ：`u32`(ret(sub_43827E)) → `u32`(?)
-  - 呼叫者：`void __thiscall sub_5753E3@0x5753E3`
+  - 呼叫者：`CRegisterItemDlg::void __thiscall sub_5753E3@0x5753E3`
 
 #### C→S 327 (`0x147`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_327**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserMarketStage`
 - **變體 1** ：`u32`(local)
-  - 呼叫者：`void __thiscall sub_56EE29@0x56EE29`
+  - 呼叫者：`CUserMarketStage::void __thiscall sub_56EE29@0x56EE29`
 
 #### C→S 328 (`0x148`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_328**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserMarketStage`
 - **變體 1** ：`str` → `u16`(?) → `u8`(?)
-  - 呼叫者：`void __thiscall sub_56EF5B@0x56EF5B`
+  - 呼叫者：`CUserMarketStage::void __thiscall sub_56EF5B@0x56EF5B`
 
 #### C→S 330 (`0x14A`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_330**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CUserMarketBuyDlg`
 - **變體 1** ：`u32`(?)
-  - 呼叫者：`int __thiscall sub_577C7E@0x577C7E`
+  - 呼叫者：`CUserMarketBuyDlg::int __thiscall sub_577C7E@0x577C7E`
 
 #### C→S 332 (`0x14C`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_332**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：`u32`(ret(sub_4B8B1B))
-  - 呼叫者：`void sub_4B8F3F@0x4B8F3F`
+  - 呼叫者：`CStage::void sub_4B8F3F@0x4B8F3F`
 
 #### C→S 333 (`0x14D`)
 
 - **協定／名稱**：`TCP` · **Challenge284_Reply**（Mode 2，共 1 個發送點）
 - **說明**：回覆 S→C 284（u32，sub_4BAE58）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：`u32`(ret(sub_4A237F))
-  - 呼叫者：`void __stdcall sub_4BAE58@0x4BAE58`
+  - 呼叫者：`CStage::void __stdcall sub_4BAE58@0x4BAE58`
 
 #### C→S 337 (`0x151`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_337**（Mode 2，共 6 個發送點）
+- **RTTI 類別歸屬**：`CChatStage`, `CShopStageNew`, `CUserRestrictDlg`
 - **變體 1** ：`str` → `str`
-  - 呼叫者：`void __thiscall sub_53809C@0x53809C`, `void __thiscall sub_476AD6@0x476AD6`, `void __thiscall CChatStage::sub_4AEE8E@0x4AEE8E`
+  - 呼叫者：`CShopStageNew::void __thiscall sub_53809C@0x53809C`, `CUserRestrictDlg::void __thiscall sub_476AD6@0x476AD6`, `void __thiscall CChatStage::sub_4AEE8E@0x4AEE8E`
 
 #### C→S 338 (`0x152`)
 
 - **協定／名稱**：`TCP` · **TCP_C2S_338**（Mode 2，共 1 個發送點）
+- **RTTI 類別歸屬**：`CStage`
 - **變體 1** ：（空負載，僅 opcode）
-  - 呼叫者：`void __stdcall sub_4B94A6@0x4B94A6`
+  - 呼叫者：`CStage::void __stdcall sub_4B94A6@0x4B94A6`
 
 ### 8.3 動態 Opcode 發送點（`op` 於執行期決定）
 
@@ -2032,18 +2241,18 @@ u8  g668
 | 13 | `0x0D` | [TCP] Stage_Virt192：Stage 虛擬槽 +192 | C | `u8` |
 | 14 | `0x0E` | [TCP] Stage_Virt200：Stage 虛擬槽 +200 | C | （空負載，僅 u16 opcode） |
 | 15 | `0x0F` | [TCP] Stage_Common_15：通用狀態封包 15 | CLobby, CSelectServer, C | （空負載，僅 u16 opcode） |
-| 16 | `0x10` | [TCP] TCP_S2C_16 | CGame, C | `u8` → `u8` → `u32` → `u32` → `u32` → `u32` → `u32` |
-| 17 | `0x11` | [TCP] TCP_S2C_17_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | C | （空負載，僅 u16 opcode） |
+| 16 | `0x10` | [TCP] Lobby_EnterInfo：進入大廳完成資訊（u8 world, u8 ch, 6×u32, str 暱稱…；切換 stage=14，sub_4BB82A；注意與 C→S 16 聊天不同） | CGame, C | `u8` → `u8` → `u32` → `u32` → `u32` → `u32` → `u32` |
+| 17 | `0x11` | [TCP] Stage_Enter16：切換至 stage 16（無負載，sub_4B96E5） | C | （空負載，僅 u16 opcode） |
 | 18 | `0x12` | [TCP] TCP_S2C_18 | C | `u32` → `u32` |
 | 19 | `0x13` | [TCP] Stage_Virt220：Stage 虛擬槽 +220 | C | （空負載，僅 u16 opcode） |
-| 20 | `0x14` | [TCP] TCP_S2C_20 | C | `u8` → `u32` → `u16` |
-| 21 | `0x15` | [TCP] Chat_Or_Stage_Msg：聊天/系統訊息（依 Stage；常見為 str, str, u8 或 str, u8） | CChat, CExchange, CGame, CSession, C | `str` → `str` → `u8` |
+| 20 | `0x14` | [TCP] Ranking_Top10：排行榜前 10 名（u8 n × (u32, u16)，sub_4B9D2B；注意與 C→S 20 密語不同） | C | `u8` → `u32` → `u16` |
+| 21 | `0x15` | [TCP] Chat_Broadcast：聊天/系統廣播（sub_4B070C：str from；若 from 以 "//" 開頭再讀 str msg；u8 colorFlag≠0 為金黃公告） | CChat, CExchange, CGame, CSession, C | `str` → `str` → `u8` |
 | 22 | `0x16` | [TCP] Stage_Virt212：Stage 虛擬槽 +212 | CChat, CGame, C | `u16` → `u16` → `u32` |
 | 23 | `0x17` | [TCP] TCP_S2C_23 | CChat, CGame | `u16` → `u16` → `u32` |
-| 24 | `0x18` | [TCP] TCP_S2C_24 | CChat | `u8` → `str` |
-| 25 | `0x19` | [TCP] TCP_S2C_25 | CChat, CLobby | `u16` → `u32` → `str` → `u8` → `str` → `u8` → `str` |
+| 24 | `0x18` | [TCP] Chat_WhisperNotify：密語通知/不在同頻道（u8 code, str nick，sub_4AE106；NotInSameChannel） | CChat | `u8` → `str` |
+| 25 | `0x19` | [TCP] Room_InviteNotify：房間邀請/邀請房已解散通知（ReceiveInvite / RoomDestroyed / ReceiveInviteExchange） | CChat, CLobby | `u16` → `u32` → `str` → `u8` → `str` → `u8` → `str` |
 | 26 | `0x1A` | [TCP] TCP_S2C_26 | CChat | `str` → `u8` |
-| 27 | `0x1B` | [TCP] TCP_S2C_27 | CChat | `u8` → `str` |
+| 27 | `0x1B` | [TCP] Event_Notice：活動公告（u8, str，sub_4AC9BE；eventGoldFlag / eventCoupon） | CChat | `u8` → `str` |
 | 28 | `0x1C` | [TCP] TCP_S2C_28 | CChat | `str` |
 | 29 | `0x1D` | [TCP] TCP_S2C_29 | CLobby | `str` → `str` → `u16` → `u16` |
 | 31 | `0x1F` | [TCP] TCP_S2C_31 | CChat | `u16` → `str` |
@@ -2067,16 +2276,16 @@ u8  g668
 | 67 | `0x43` | [TCP] TCP_S2C_67_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CLobby | （空負載，僅 u16 opcode） |
 | 69 | `0x45` | [TCP] TCP_S2C_69 | C | `u16` → `u8` → `str` → `u8` → `u8` → `u32` |
 | 70 | `0x46` | [TCP] PUserInfoResult：玩家個人資訊查詢結果（CPacket 模板，~130 欄位） | TemplatePacket | `u32` `his0x24` → `u32` `his0x1c` → `u8` `his0x20` → `str` `his0x44` → `u8` `his0x8c` → `str` `hi… |
-| 71 | `0x47` | [TCP] TCP_S2C_71 | CChat | `u8` |
+| 71 | `0x47` | [TCP] User_WhereIsResult：玩家位置查詢結果（u8 state，sub_4ACB63：LoginServer / UsingChannelWaitRoom / UsingGameNow / Exchange / Practice） | CChat | `u8` |
 | 72 | `0x48` | [TCP] TCP_S2C_72_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChat | （空負載，僅 u16 opcode） |
 | 73 | `0x49` | [TCP] TCP_S2C_73_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChat | （空負載，僅 u16 opcode） |
 | 75 | `0x4B` | [TCP] TCP_S2C_75 | C | `u32` → `u32` → `str` |
 | 76 | `0x4C` | [TCP] TCP_S2C_76 | C | `u32` → `u8` `if (f#1(u32)!=?` |
 | 77 | `0x4D` | [TCP] TCP_S2C_77 | CChat, C | `u8` → `str` |
 | 78 | `0x4E` | [TCP] TCP_S2C_78 | C | `u32` → `u8` → `u32` → `str` |
-| 79 | `0x4F` | [TCP] TCP_S2C_79 | CLobby | `u8` |
-| 80 | `0x50` | [TCP] TCP_S2C_80 | CLobby | `u8` |
-| 81 | `0x51` | [TCP] TCP_S2C_81 | CLobby | `u8` |
+| 79 | `0x4F` | [TCP] Room_CreateResult：建立房間結果（u8 code；SameRoomExist / NoEmptySlot / CantCreateRoom / NoAuthority） | CLobby | `u8` |
+| 80 | `0x50` | [TCP] Room_JoinResult：加入房間結果（u8 code；WrongPassword / CantJoinRoom / InvalidGrade / InvalidLucci） | CLobby | `u8` |
+| 81 | `0x51` | [TCP] Room_EnterCheckResult：進房裝備/等級檢查結果（u8 code；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade） | CLobby | `u8` |
 | 82 | `0x52` | [TCP] TCP_S2C_82 | CLobby | `u16` → `u32` → `str` → `u8` → `u8` → `u8` → `u16` → `u8` → `u8` → `u8` |
 | 83 | `0x53` | [TCP] TCP_S2C_83 | CLobby | `u8` |
 | 84 | `0x54` | [TCP] TCP_S2C_84 | CLobby | `u16` → `u32` → `str` → `u8` → `u8` → `u8` → `u8` → `u8` → `u32` |
@@ -2085,7 +2294,7 @@ u8  g668
 | 87 | `0x57` | [TCP] TCP_S2C_87 | CLobby, CPrepareGuild | `u32` → `u32` |
 | 88 | `0x58` | [TCP] TCP_S2C_88 | CLobby | `u8` |
 | 89 | `0x59` | [TCP] TCP_S2C_89 | C | `u8` → `u32` |
-| 93 | `0x5D` | [TCP] TCP_S2C_93 | CPrepare | `str` → `str` |
+| 93 | `0x5D` | [TCP] Room_TitleChanged：房間名稱/資訊變更通知（str, str；RoomInfoChanged） | CPrepare | `str` → `str` |
 | 99 | `0x63` | [TCP] TCP_S2C_99 | CShopNew, C, CUserMarket | `u16` |
 | 102 | `0x66` | [TCP] Buddy_List：好友名單 | CChatting, CExchange, CSession | `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if (f#3(u8)==0` → `raw[3]` `if (f#3(u8)==0` → `s… |
 | 103 | `0x67` | [TCP] Buddy_Update：好友狀態更新 | CChatting, CExchange, CSession, CShopNew | `u8` → `u32` → `u8` |
@@ -2095,21 +2304,21 @@ u8  g668
 | 107 | `0x6B` | [TCP] TCP_S2C_107 | CChatting, CPrepare, CPreparePractice | `u8` → `u16` |
 | 108 | `0x6C` | [TCP] TCP_S2C_108 | CChatting, CPrepare, CPreparePractice | `u8` → `u16` |
 | 109 | `0x6D` | [TCP] TCP_S2C_109 | CChatting, CPrepare | `u16` |
-| 110 | `0x6E` | [TCP] TCP_S2C_110 | CChatting, CPrepare | `u32` → `str` |
-| 111 | `0x6F` | [TCP] TCP_S2C_111 | CChatting, CPrepare | `u8` |
+| 110 | `0x6E` | [TCP] Room_BanVotePrompt：彈出強制退場投票（u32, str，sub_4D54B1；BanAgree） | CChatting, CPrepare | `u32` → `str` |
+| 111 | `0x6F` | [TCP] Room_BanVoteResult：強制退場投票結果（u8 code，sub_4DCA51；SendBanMsg / ProcessBanMsg / BanUser / CannotBan / BanReflect） | CChatting, CPrepare | `u8` |
 | 112 | `0x70` | [TCP] TCP_S2C_112 | CPrepare | `u8` |
-| 113 | `0x71` | [TCP] TCP_S2C_113_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CPrepare | （空負載，僅 u16 opcode） |
+| 113 | `0x71` | [TCP] Room_GameStartFail：開局失敗/地圖無效返回大廳（無負載，sub_4D9F8A；InvalidMapReturnToLobby） | CPrepare | （空負載，僅 u16 opcode） |
 | 114 | `0x72` | [TCP] TCP_S2C_114 | CChatting, CExchange, CPrepare | `str` |
 | 115 | `0x73` | [TCP] TCP_S2C_115 | CChatting, CExchange, CGame, CPrepare | `u8` → `u8` → `u8` → `u8` → `u16` → `u8` `if (f#1(u8)>u7` → `u16` → `u16` → `u32` |
-| 116 | `0x74` | [TCP] TCP_S2C_116 | CChatting, CExchange, CPrepare, CShopNew | `u8` → `u16` |
-| 117 | `0x75` | [TCP] TCP_S2C_117_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChatting, CPrepare | （空負載，僅 u16 opcode） |
-| 118 | `0x76` | [TCP] TCP_S2C_118_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CPrepare | （空負載，僅 u16 opcode） |
-| 119 | `0x77` | [TCP] TCP_S2C_119_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CPrepare | （空負載，僅 u16 opcode） |
-| 120 | `0x78` | [TCP] TCP_S2C_120 | CChat | `u8` |
+| 116 | `0x74` | [TCP] Room_ChiefAbuseWarning：濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay） | CChatting, CExchange, CPrepare, CShopNew | `u8` → `u16` |
+| 117 | `0x75` | [TCP] Room_KickNoChief：無房主導致離開房間（無負載；BanCauseNoChief） | CChatting, CPrepare | （空負載，僅 u16 opcode） |
+| 118 | `0x76` | [TCP] Ladder_MatchWait：天梯配對等待（無負載，sub_4D62E7；LadderWait） | CPrepare | （空負載，僅 u16 opcode） |
+| 119 | `0x77` | [TCP] Ladder_MatchCancel：天梯配對取消（無負載，sub_4D639F；LadderCancel） | CPrepare | （空負載，僅 u16 opcode） |
+| 120 | `0x78` | [TCP] Event_BonusRates：活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom） | CChat | `u8` |
 | 121 | `0x79` | [TCP] TCP_S2C_121 | CChatting | `u8` → `u16` → `u32` → `u32` → `u32` |
 | 122 | `0x7A` | [TCP] TCP_S2C_122 | C | `u8` → `u32` → `str` |
 | 123 | `0x7B` | [TCP] TCP_S2C_123 | C | `u8` → `u8` → `u8` |
-| 124 | `0x7C` | [TCP] TCP_S2C_124 | CPrepare | `u8` |
+| 124 | `0x7C` | [TCP] Room_StartCheckFail：開局檢查失敗（u8 code，sub_4D645F；InvalidTMItem / InvalidGachapon / InvalidLucci / InvalidGrade） | CPrepare | `u8` |
 | 125 | `0x7D` | [TCP] TCP_S2C_125 | CGame | `u8` |
 | 126 | `0x7E` | [TCP] TCP_S2C_126 | CExchange | `u8` |
 | 127 | `0x7F` | [TCP] TCP_S2C_127 | CExchange | `u8` |
@@ -2155,16 +2364,16 @@ u8  g668
 | 174 | `0xAE` | [TCP] TCP_S2C_174 | CGame | `u16` |
 | 180 | `0xB4` | [TCP] TCP_S2C_180 | CGame | `u8` → `u8` → `u8` → `u8` |
 | 181 | `0xB5` | [TCP] TCP_S2C_181 | CGame | `u8` → `u8` → `u8` → `u8` |
-| 182 | `0xB6` | [TCP] TCP_S2C_182_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CGame | （空負載，僅 u16 opcode） |
+| 182 | `0xB6` | [TCP] Game_LoadReadyReq：遊戲載入/開局確認請求（無負載 → 客戶端回 C→S 145 u8=1，CGameStage::sub_4F672F） | CGame | （空負載，僅 u16 opcode） |
 | 183 | `0xB7` | [TCP] PTimebombServer：時間炸彈活動（S→C 模板封包：u32 type, [u32 val]） | CGame, TemplatePacket | `u16` → `u16` → `u32` |
 | 184 | `0xB8` | [TCP] TCP_S2C_184 | CChatting, CGame, CPrepare | `u8` |
 | 185 | `0xB9` | [TCP] Stage_Virt296：Stage 虛擬槽 +296 | CChatting, C | `u16` → `u8` |
 | 186 | `0xBA` | [TCP] TCP_S2C_186 | C | `u32` → `u32` |
 | 187 | `0xBB` | [TCP] TCP_S2C_187 | CSession, C | `u8` |
 | 188 | `0xBC` | [TCP] TCP_S2C_188 | C | `u8` → `u32` → `u32` → `u8` |
-| 189 | `0xBD` | [TCP] Handshake_DynamicImgInfo：下發 fxdynimginfo.ssd 動態圖片資源 | C | `u8` → `smartstream` |
+| 189 | `0xBD` | [TCP] Sync_fxdynimginfo：Stage B 資源同步：fxdynimginfo.ssd 動態圖片資源（u8 hasUpdate；TW 無此檔故為 0） | C | `u8` → `smartstream` |
 | 190 | `0xBE` | [TCP] TCP_S2C_190_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CGame | （空負載，僅 u16 opcode） |
-| 191 | `0xBF` | [TCP] TCP_S2C_191 | CChat, CGame | `u8` |
+| 191 | `0xBF` | [TCP] AntiHack_Kick：外掛偵測斷線通知（u8 code，sub_4AD3CA；BannedByHack / BannedByHack2） | CChat, CGame | `u8` |
 | 193 | `0xC1` | [TCP] TCP_S2C_193 | C | `smartstream` |
 | 194 | `0xC2` | [TCP] TCP_S2C_194 | C | `u8` → `u32` → `u32` → `u8` → `u32` → `str` |
 | 195 | `0xC3` | [TCP] TCP_S2C_195_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | C | （空負載，僅 u16 opcode） |
@@ -2193,7 +2402,7 @@ u8  g668
 | 228 | `0xE4` | [TCP] TCP_S2C_228 | CChat | `u8` → `str` |
 | 229 | `0xE5` | [TCP] TCP_S2C_229 | CChat | `u8` → `str` |
 | 230 | `0xE6` | [TCP] TCP_S2C_230 | CChat | `u8` → `str` |
-| 231 | `0xE7` | [TCP] TCP_S2C_231 | CPrepare | `u8` |
+| 231 | `0xE7` | [TCP] Room_PasswordChangeResult：房間密碼變更結果（u8 code，sub_4D3FD6；PwdChangedSuccess / PwdChangeFailed） | CPrepare | `u8` |
 | 232 | `0xE8` | [TCP] Stage_Virt248：Stage 虛擬槽 +248 | C | `u32` → `u32` |
 | 233 | `0xE9` | [TCP] TCP_S2C_233 | CChat | `str` → `u8` → `u8` |
 | 234 | `0xEA` | [TCP] TCP_S2C_234 | CChat | `str` → `u32` |
@@ -2265,46 +2474,52 @@ u8  g668
 - **協定／名稱**：`TCP` · **Login_Result**
 - **說明**：登入結果（0=成功+頻道清單, 1=帳密錯誤, 2=重複登入, 3=未知失敗, 4=鎖定）
 - **直接處理 Stage**：`CLoginStage`
+- **處理函式所屬類別**：`CGameStage`, `CLoginStage`
 - **變體 1**（3 個讀取點；來源：CLogin）：
   `u8` → `u8` → `u8` `if (f#2(u8)<=0`
 - **協定／名稱**：`UDP` · **UDP_S2C_4**
 - **說明**：遊戲 UDP 下行（Mode 0 plain BE）
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CLoginStage`
 - **變體 1**（3 個讀取點；來源：CGame_UDP）：
   `u16` → `u8` `if (f#1(u16)!=4` → `u16` `if (f#1(u16)!=4 && (f#2(u8)!=[*u32(dword_929A7C)+64032]`
-- **系統字串線索**：`ErrLoginConnectionForbiddenUntil`（）；`ErrLoginConnectionForbidden`（）；`ErrLoginUnknown`（）；`ErrLoginAlready`（）；`ReqDisconn`（）
+- **系統字串線索**：`ErrLoginConnectionForbiddenUntil`（這個帳號目前是鎖定狀態，%d月%d號後將會解除鎖定）；`ErrLoginConnectionForbidden`（此帳號無法連線）；`ErrLoginUnknown`（登入失敗）；`ErrLoginAlready`（帳號已在使用中，要中斷連線嗎？）；`ReqDisconn`（提出終止連線的要求，15秒後重新連線。）
 
 #### S→C 5 (`0x05`)
 
 - **協定／名稱**：`TCP` · **Login_CheckIdResult**
 - **說明**：註冊檢查帳號可用性（0=可用, 1=已存在, 2=檢查中錯誤）
 - **直接處理 Stage**：`CLoginStage`
+- **處理函式所屬類別**：`CChatStage`, `CLoginStage`
 - **變體 1**（1 個讀取點；來源：CLogin）：
   `u8`
-- **系統字串線索**：`ErrInCheckingId`（）；`ErrAlreadyId`（）；`ErrIdOk`（）
+- **系統字串線索**：`ErrInCheckingId`（帳號確認中發生錯誤）；`ErrAlreadyId`（已有此帳號）；`ErrIdOk`（可以使用的帳號）
 
 #### S→C 6 (`0x06`)
 
 - **協定／名稱**：`TCP` · **Login_RegisterIdResult**
 - **說明**：註冊帳號結果（0=成功, 1=已存在, 2=註冊失敗）
 - **直接處理 Stage**：`CLoginStage`
+- **處理函式所屬類別**：`CLoginStage`
 - **變體 1**（1 個讀取點；來源：CLogin）：
   `u8`
-- **系統字串線索**：`ErrInRegisteringId`（）；`ErrAlreadyId`（）
+- **系統字串線索**：`ErrInRegisteringId`（申請帳號時發生錯誤）；`ErrAlreadyId`（已有此帳號）
 
 #### S→C 7 (`0x07`)
 
 - **協定／名稱**：`TCP` · **Channel_ConnectResult**
 - **說明**：頻道連線結果（預設成功：u8 world, u32 ch, u32 ip, u16 port）
 - **直接處理 Stage**：`CChattingStage`, `CCreditStage`, `CExchangeStage`, `CLobbyStage`, `CSelectServerStage`, `CSessionStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CCreditStage`, `CLobbyStageGuild`, `CSelectServerStage`
 - **變體 1**（1 個讀取點；來源：CSession, CLobby, CChatting, CExchange, CSlot）：
   `u8`
-- **系統字串線索**：`ServerDisconneted`（）；`CantConnectChannel`（）；`ConnFailedOnWait`（）；`errError`（）；`ConnFailedOnInit`（）
+- **系統字串線索**：`ServerDisconneted`（與伺服器的連線中斷）；`CantConnectChannel`（無法連線至選擇的頻道）；`ConnFailedOnWait`（暫時性的無法連到伺服器.）；`errError`（發生錯誤）；`ConnFailedOnInit`（初始化途中與伺服器連線失敗.）
 
 #### S→C 9 (`0x09`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_9**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `u32`
 
@@ -2312,6 +2527,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_10**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `u8`
 
@@ -2320,20 +2536,22 @@ u8  g668
 - **協定／名稱**：`TCP` · **Login_WorldServerList**
 - **說明**：世界/伺服器群組清單
 - **直接處理 Stage**：`CLoginStage`, `CStage`
+- **處理函式所屬類別**：`CLoginStage`, `CStage`
 - **變體 1**（11 個讀取點；來源：CLogin）：
   `str` → `u16` → `u16` → `u16` → `u8` `if Feat(17)=T` → `str` `if Feat(17)=T && (f#5(u8)!=1` → `str` `if Feat(17)=T && (f#5(u8)!=1` → `u16` `if Feat(17)=T && (f#5(u8)!=1` → `u8` `if Feat(17)=T && (f#5(u8)!=1` → `u8` `if Feat(17)=T && (f#5(u8)!=1` → `str` `if Feat(17)=T && (f#5(u8)!=1`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 12 (`0x0C`)
 
 - **協定／名稱**：`TCP` · **Login_NickOrNotice**
 - **說明**：暱稱/提示回覆
 - **直接處理 Stage**：`CLoginStage`, `CSelectServerStage`, `CStage`
+- **處理函式所屬類別**：`CLoginStage`, `CSelectServerStage`, `CStage`
 - **變體 1**（2 個讀取點；來源：C, CLogin）：
   `u16` → `u16` `if (f#1(u16)!=?`
 - **變體 2**（2 個讀取點；來源：CSelectServer）：
   `u16` → `u16`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 13 (`0x0D`)
 
@@ -2356,22 +2574,26 @@ u8  g668
 - **協定／名稱**：`TCP` · **Stage_Common_15**
 - **說明**：通用狀態封包 15
 - **直接處理 Stage**：`CLobbyStage`, `CSelectServerStage`, `CStage`
+- **處理函式所屬類別**：`CLobbyStageGuild`, `CSelectServerStage`, `CStage`
 - **變體 1**（0 個讀取點；來源：CLobby, CSelectServer, C）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 16 (`0x10`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_16**
+- **協定／名稱**：`TCP` · **Lobby_EnterInfo**
+- **說明**：進入大廳完成資訊（u8 world, u8 ch, 6×u32, str 暱稱…；切換 stage=14，sub_4BB82A；注意與 C→S 16 聊天不同）
 - **直接處理 Stage**：`CGameStage`, `CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（7 個讀取點；來源：C）：
   `u8` → `u8` → `u32` → `u32` → `u32` → `u32` → `u32`
 
 #### S→C 17 (`0x11`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_17_NoPayload**
-- **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
+- **協定／名稱**：`TCP` · **Stage_Enter16**
+- **說明**：切換至 stage 16（無負載，sub_4B96E5）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
 
@@ -2379,6 +2601,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_18**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u32` → `u32`
 
@@ -2392,37 +2615,42 @@ u8  g668
 
 #### S→C 20 (`0x14`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_20**
+- **協定／名稱**：`TCP` · **Ranking_Top10**
+- **說明**：排行榜前 10 名（u8 n × (u32, u16)，sub_4B9D2B；注意與 C→S 20 密語不同）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u32` → `u16`
 
 #### S→C 21 (`0x15`)
 
-- **協定／名稱**：`TCP` · **Chat_Or_Stage_Msg**
-- **說明**：聊天/系統訊息（依 Stage；常見為 str, str, u8 或 str, u8）
+- **協定／名稱**：`TCP` · **Chat_Broadcast**
+- **說明**：聊天/系統廣播（sub_4B070C：str from；若 from 以 "//" 開頭再讀 str msg；u8 colorFlag≠0 為金黃公告）
 - **直接處理 Stage**：`CChatStage`, `CExchangeStage`, `CGameStage`, `CSessionStage`, `CStage`
+- **處理函式所屬類別**：`CChatStage`, `CGameStage`, `CStage`
 - **變體 1**（3 個讀取點；來源：CChat）：
   `str` → `str` → `u8`
 - **變體 2**（2 個讀取點；來源：CGame）：
   `str` → `u8`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 22 (`0x16`)
 
 - **協定／名稱**：`TCP` · **Stage_Virt212**
 - **說明**：Stage 虛擬槽 +212
 - **直接處理 Stage**：`CChatStage`, `CGameStage`, `CStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
 - **變體 2**（2 個讀取點；來源：C, CChat）：
   `u8` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 23 (`0x17`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_23**
 - **直接處理 Stage**：`CChatStage`, `CGameStage`
+- **處理函式所屬類別**：`CChatStage`, `CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
 - **變體 2**（1 個讀取點；來源：CChat）：
@@ -2430,39 +2658,48 @@ u8  g668
 
 #### S→C 24 (`0x18`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_24**
+- **協定／名稱**：`TCP` · **Chat_WhisperNotify**
+- **說明**：密語通知/不在同頻道（u8 code, str nick，sub_4AE106；NotInSameChannel）
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u8` → `str`
-- **系統字串線索**：`NotInSameChannel`（）
+- **系統字串線索**：`NotInSameChannel`（ %s玩家所連線頻道不同，無法傳送密語
+）
 
 #### S→C 25 (`0x19`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_25**
+- **協定／名稱**：`TCP` · **Room_InviteNotify**
+- **說明**：房間邀請/邀請房已解散通知（ReceiveInvite / RoomDestroyed / ReceiveInviteExchange）
 - **直接處理 Stage**：`CChatStage`, `CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（7 個讀取點；來源：CLobby）：
   `u16` → `u32` → `str` → `u8` → `str` → `u8` → `str`
-- **系統字串線索**：`ReceiveInvite`（）；`RoomDestroyed`（）；`ReceiveInviteExchange`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`ReceiveInvite`（ %s玩家邀請您到(%s)房間一起遊戲，您同意嗎？）；`RoomDestroyed`（房間已消失）；`ReceiveInviteExchange`（ %s??? ????? ???????. ??? ????）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 26 (`0x1A`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_26**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `str` → `u8`
 
 #### S→C 27 (`0x1B`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_27**
+- **協定／名稱**：`TCP` · **Event_Notice**
+- **說明**：活動公告（u8, str，sub_4AC9BE；eventGoldFlag / eventCoupon）
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u8` → `str`
-- **系統字串線索**：`eventGoldFlag`（）；`eventCoupon`（）
+- **系統字串線索**：`eventGoldFlag`（恭喜%s獲得了黃金旗幟，詳細活動說明可以到官網查詢。）；`eventCoupon`（）
 
 #### S→C 28 (`0x1C`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_28**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（1 個讀取點；來源：CChat）：
   `str`
 
@@ -2470,6 +2707,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_29**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CLobbyStageGuild`
 - **變體 1**（4 個讀取點；來源：CLobby）：
   `str` → `str` → `u16` → `u16`
 
@@ -2477,6 +2715,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_31**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u16` → `str`
 
@@ -2503,23 +2742,30 @@ u8  g668
 - **協定／名稱**：`TCP` · **Quest_Dialog_34**
 - **說明**：任務/訊息對話框廣播（sub_46C2AD）
 - **直接處理 Stage**：`CExchangeStage`
+- **處理函式所屬類別**：`CExchangeStage`
 - **變體 1**（1 個讀取點；來源：CExchange, Dlg:46C2AD）：
   `u8`
-- **系統字串線索**：`NCFailed`（）；`NCStolenSSN`（）；`NCBlockByParentAuthen`（）；`NCBlockByWarning`（）；`NCBlackByFail`（）
+- **系統字串線索**：`NCFailed`（發生錯誤）；`NCStolenSSN`（）；`NCBlockByParentAuthen`（這是沒有父母許可的角色名稱。
+請先經過父母的同意。）；`NCBlockByWarning`（這個角色名稱曾被警告，
+必須等到警告解除後才能使用。）；`NCBlackByFail`（很抱歉！
+因為已經使用了三次的錯誤帳號密碼登入，
+為了保護您）
 
 #### S→C 48 (`0x30`)
 
 - **協定／名稱**：`TCP` · **Room_ListOrUpdate**
 - **說明**：房間列表/狀態更新
 - **直接處理 Stage**：`CChattingStage`, `CLobbyStage`, `CPrepareStage`, `CSessionStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（0 個讀取點；來源：CChatting, CLobby, CPrepare, CSession）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 49 (`0x31`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_49**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（1 個讀取點；來源：CChat）：
   `str`
 
@@ -2527,6 +2773,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_50**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u32` → `u8`
 
@@ -2550,6 +2797,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_57**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（14 個讀取點；來源：CChat）：
   `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32`
 
@@ -2557,6 +2805,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_58**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（4 個讀取點；來源：CChat）：
   `u32` → `u32` → `str` → `str`
 
@@ -2565,6 +2814,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Login_Extra_59**
 - **說明**：登入階段額外資訊（u8, str）
 - **直接處理 Stage**：`CLoginStage`
+- **處理函式所屬類別**：`CLoginStage`
 - **變體 1**（2 個讀取點；來源：CLogin）：
   `u8` → `str`
 
@@ -2573,6 +2823,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Login_Extra_60**
 - **說明**：登入階段額外資訊（u32, str）
 - **直接處理 Stage**：`CLoginStage`, `CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C, CLogin）：
   `u32` → `u32` → `str`
 
@@ -2581,14 +2832,16 @@ u8  g668
 - **協定／名稱**：`TCP` · **Login_Extra_61**
 - **說明**：登入階段通知（無負載）
 - **直接處理 Stage**：`CLoginStage`
+- **處理函式所屬類別**：`CLoginStage`
 - **變體 1**（0 個讀取點；來源：CLogin）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`NCFailed`（）；`NCPWNotMatch`（）；`NCNotExistUser`（）；`ShowPasswd`（）
+- **系統字串線索**：`NCFailed`（發生錯誤）；`NCPWNotMatch`（密碼錯誤）；`NCNotExistUser`（不存在的帳號）；`ShowPasswd`（）
 
 #### S→C 63 (`0x3F`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_63**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（10 個讀取點；來源：C）：
   `u16` → `u32` → `u8` → `str` → `u32` → `u32` → `u32` → `str` → `u16` → `u8`
 
@@ -2597,14 +2850,16 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_64_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 65 (`0x41`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_65**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u32` → `str` → `u16`
 
@@ -2612,6 +2867,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_66**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（7 個讀取點；來源：C）：
   `u16` → `u8` → `str` → `u8` → `u8` → `u32` → `u16`
 
@@ -2620,14 +2876,16 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_67_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（0 個讀取點；來源：CLobby）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 69 (`0x45`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_69**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（6 個讀取點；來源：C）：
   `u16` → `u8` → `str` → `u8` → `u8` → `u32`
 
@@ -2699,11 +2957,14 @@ u8  g668
 
 #### S→C 71 (`0x47`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_71**
+- **協定／名稱**：`TCP` · **User_WhereIsResult**
+- **說明**：玩家位置查詢結果（u8 state，sub_4ACB63：LoginServer / UsingChannelWaitRoom / UsingGameNow / Exchange / Practice）
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（1 個讀取點；來源：CChat）：
   `u8`
-- **系統字串線索**：`LoggedToLoginServer2`（）；`LoggedToBnBShopServer2`（）；`UsingChannelWaitRoom`（）；`UsingGameNow`（）；`Exchange`（）
+- **系統字串線索**：`LoggedToLoginServer2`（）；`LoggedToBnBShopServer2`（）；`UsingChannelWaitRoom`（目前位於頻道等待室）；`UsingGameNow`（%s玩家與[%s]連線中
+）；`Exchange`（??）
 
 #### S→C 72 (`0x48`)
 
@@ -2725,6 +2986,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_75**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u32` → `u32` → `str`
 
@@ -2732,6 +2994,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_76**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u32` → `u8` `if (f#1(u32)!=?`
 
@@ -2739,116 +3002,136 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_77**
 - **直接處理 Stage**：`CChatStage`, `CStage`
+- **處理函式所屬類別**：`CChatStage`, `CStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u8` → `str`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 78 (`0x4E`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_78**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
   `u32` → `u8` → `u32` → `str`
 
 #### S→C 79 (`0x4F`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_79**
+- **協定／名稱**：`TCP` · **Room_CreateResult**
+- **說明**：建立房間結果（u8 code；SameRoomExist / NoEmptySlot / CantCreateRoom / NoAuthority）
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
-- **系統字串線索**：`SameRoomExist`（）；`NoEmptySlot`（）；`CantCreateRoom`（）；`NoAuthority`（）；`InvalidGradeCreate`（）
+- **系統字串線索**：`SameRoomExist`（已存在的房間名稱，請使用其他名稱）；`NoEmptySlot`（房間不足，無法建立遊戲房間，請稍後再試）；`CantCreateRoom`（無法建立房間，請稍後再試）；`NoAuthority`（沒有開設房間的權限）；`InvalidGradeCreate`（因您身上的LUCCI不足 因此無法開啟房間參加遊戲）
 
 #### S→C 80 (`0x50`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_80**
+- **協定／名稱**：`TCP` · **Room_JoinResult**
+- **說明**：加入房間結果（u8 code；WrongPassword / CantJoinRoom / InvalidGrade / InvalidLucci）
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
-- **系統字串線索**：`WrongPassword`（）；`CantJoinRoom`（）；`InvalidGrade`（）；`InvalidLucci`（）；`InvalidGachapon`（）
+- **系統字串線索**：`WrongPassword`（密碼錯誤，
+無法進入房間）；`CantJoinRoom`（無法進入房間）；`InvalidGrade`（因您身上的LUCCI不足 因此無法開啟房間參加遊戲）；`InvalidLucci`（）；`InvalidGachapon`（）
 
 #### S→C 81 (`0x51`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_81**
+- **協定／名稱**：`TCP` · **Room_EnterCheckResult**
+- **說明**：進房裝備/等級檢查結果（u8 code；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
-- **系統字串線索**：`DontHaveTMItemJoin`（）；`InvalidGachapon`（）；`InvalidLucci`（）；`InvalidGrade`（）；`CantFindEmptyRoom`（）
+- **系統字串線索**：`DontHaveTMItemJoin`（因為您身上沒有「指定道具」因此無法加入房間進行遊戲。）；`InvalidGachapon`（）；`InvalidLucci`（）；`InvalidGrade`（因您身上的LUCCI不足 因此無法開啟房間參加遊戲）；`CantFindEmptyRoom`（沒有空房間，請稍後再試）
 
 #### S→C 82 (`0x52`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_82**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（10 個讀取點；來源：CLobby）：
   `u16` → `u32` → `str` → `u8` → `u8` → `u8` → `u16` → `u8` → `u8` → `u8`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 83 (`0x53`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_83**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
-- **系統字串線索**：`NotValidRoomInfo`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`NotValidRoomInfo`（無效的房間，無法確認房間資料）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### S→C 84 (`0x54`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_84**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（9 個讀取點；來源：CLobby）：
   `u16` → `u32` → `str` → `u8` → `u8` → `u8` → `u8` → `u8` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 85 (`0x55`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_85**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CLobby）：
   `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 86 (`0x56`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_86**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（2 個讀取點；來源：CLobby）：
   `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 87 (`0x57`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_87**
 - **直接處理 Stage**：`CLobbyStage`, `CPrepareStageGuild`
+- **處理函式所屬類別**：`CChatStage`, `CPrepareStageGuild`
 - **變體 1**（2 個讀取點；來源：CPrepareGuild）：
   `u32` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 88 (`0x58`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_88**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
-- **系統字串線索**：`DontHaveTMItemCreate`（）；`CantCreateRoom`（）；`NoEmptySlot`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`DontHaveTMItemCreate`（因為您身上沒有「指定道具」因此無法進行遊戲。）；`CantCreateRoom`（無法建立房間，請稍後再試）；`NoEmptySlot`（房間不足，無法建立遊戲房間，請稍後再試）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 89 (`0x59`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_89**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u8` → `u32`
 
 #### S→C 93 (`0x5D`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_93**
+- **協定／名稱**：`TCP` · **Room_TitleChanged**
+- **說明**：房間名稱/資訊變更通知（str, str；RoomInfoChanged）
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（2 個讀取點；來源：CPrepare）：
   `str` → `str`
-- **系統字串線索**：`RoomInfoChanged`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`RoomInfoChanged`（已更改遊戲房間設定）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 99 (`0x63`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_99**
 - **直接處理 Stage**：`CShopStageNew`, `CStage`, `CUserMarketStage`
+- **處理函式所屬類別**：`CShopStageNew`, `CStage`, `CUserMarketStage`
 - **變體 1**（1 個讀取點；來源：C, CShopNew, CUserMarket）：
   `u16`
 
@@ -2857,191 +3140,222 @@ u8  g668
 - **協定／名稱**：`TCP` · **Buddy_List**
 - **說明**：好友名單
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CSessionStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（35 個讀取點；來源：CChatting, CExchange, CSlot）：
   `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if (f#3(u8)==0` → `raw[3]` `if (f#3(u8)==0` → `str` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `str` `if (f#3(u8)==0 && Feat(15)=T` → `u32` `if (f#3(u8)==0 && Feat(15)=T` → `u8` → `u8` → `u8` `if (f#40(u8)<=0` → `u16` `if (f#40(u8)<=0` → `u8` `if (f#40(u8)<=0` → `u8` `if (f#40(u8)<=0` → `u32` `if (f#40(u8)<=0 && (f#46(u8)<=0` → `u32` `if (f#40(u8)<=0 && (f#46(u8)<=0` → `u32` `if (f#40(u8)<=0 && (f#46(u8)<=0`
 - **變體 2**（14 個讀取點；來源：CSession）：
   `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if (f#3(u8)==0` → `raw[3]` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `str` `if (f#3(u8)==0 && Feat(15)=T` → `u32` `if (f#3(u8)==0 && Feat(15)=T` → `str` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 103 (`0x67`)
 
 - **協定／名稱**：`TCP` · **Buddy_Update**
 - **說明**：好友狀態更新
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CSessionStage`, `CShopStageNew`
+- **處理函式所屬類別**：`CChatStage`, `CShopStageNew`
 - **變體 1**（3 個讀取點；來源：CSession, CChatting, CExchange, CSlot）：
   `u8` → `u32` → `u8`
 - **變體 2**（2 個讀取點；來源：CShopNew）：
   `u8` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 104 (`0x68`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_104**
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CGameStage`, `CPrepareStage`, `CPrepareStagePractice`
+- **處理函式所屬類別**：`CChatStage`, `CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CPrepare）：
   `u8` → `raw[3]` → `u8`
 - **變體 2**（2 個讀取點；來源：CChatting, CExchange, CGame）：
   `u8` → `raw[3]`
 - **變體 3**（2 個讀取點；來源：CPreparePractice）：
   `u8` → `raw[3]` `if (f#1(u8)>=[stage_this+7928]`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 105 (`0x69`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_105**
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CPrepareStage`, `CPrepareStagePractice`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CExchangeStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CPrepare, CPreparePractice）：
   `u8` → `u8` → `u8`
 - **變體 2**（1 個讀取點；來源：CChatting, CExchange）：
   `u8`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 106 (`0x6A`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_106**
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CPrepareStage`, `CPrepareStagePractice`
+- **處理函式所屬類別**：`CChatStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CPrepare, CPreparePractice）：
   `u8` → `u8` → `u8`
 - **變體 2**（2 個讀取點；來源：CChatting, CExchange）：
   `u8` → `u8`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 107 (`0x6B`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_107**
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`, `CPrepareStagePractice`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CSessionStage`
 - **變體 1**（2 個讀取點；來源：CPreparePractice）：
   `u8` → `u16`
 - **變體 2**（1 個讀取點；來源：CChatting, CPrepare）：
   `u8`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 108 (`0x6C`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_108**
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`, `CPrepareStagePractice`
+- **處理函式所屬類別**：`CChatStage`, `CPrepareStagePractice`, `CSessionStage`
 - **變體 1**（2 個讀取點；來源：CPreparePractice）：
   `u8` → `u16`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 109 (`0x6D`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_109**
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CChatting, CPrepare）：
   `u16`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 110 (`0x6E`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_110**
+- **協定／名稱**：`TCP` · **Room_BanVotePrompt**
+- **說明**：彈出強制退場投票（u32, str，sub_4D54B1；BanAgree）
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（2 個讀取點；來源：CChatting, CPrepare）：
   `u32` → `str`
-- **系統字串線索**：`BanAgree`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`BanAgree`（室長建議強制踢出 %s玩家，您同意嗎？）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### S→C 111 (`0x6F`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_111**
+- **協定／名稱**：`TCP` · **Room_BanVoteResult**
+- **說明**：強制退場投票結果（u8 code，sub_4DCA51；SendBanMsg / ProcessBanMsg / BanUser / CannotBan / BanReflect）
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CChatting, CPrepare）：
   `u8`
-- **系統字串線索**：`SendBanMsg`（）；`ProcessBanMsg`（）；`BanUser`（）；`CannotBan`（）；`BanReflect`（）
+- **系統字串線索**：`SendBanMsg`（已寄送強制踢出的申請訊息給予其他玩家，
+請等待表決結果）；`ProcessBanMsg`（正在處理其他強制踢出的要求，請稍候到投票結束
+）；`BanUser`（因過半數同意，所以強制踢出 %s玩家
+）；`CannotBan`（同意人數未過半，不強制踢出%s玩家
+）；`BanReflect`（依照反制踢除卷反制驅逐功能，踢出%s玩家
+）
 
 #### S→C 112 (`0x70`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_112**
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CPrepare）：
   `u8`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 113 (`0x71`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_113_NoPayload**
-- **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
+- **協定／名稱**：`TCP` · **Room_GameStartFail**
+- **說明**：開局失敗/地圖無效返回大廳（無負載，sub_4D9F8A；InvalidMapReturnToLobby）
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（0 個讀取點；來源：CPrepare）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`InvalidMapReturnToLobby`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`InvalidMapReturnToLobby`（不正確的地圖。回到等候室。）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 114 (`0x72`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_114**
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CExchangeStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CChatting, CPrepare, CExchange）：
   `str`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 115 (`0x73`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_115**
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CGameStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CExchangeStage`, `CGameStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（9 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8` → `u8` → `u16` → `u8` `if (f#1(u8)>u7` → `u16` → `u16` → `u32`
 - **變體 2**（6 個讀取點；來源：CPrepare）：
   `u8` → `u8` → `u8` → `u8` → `u16` → `u8`
 - **變體 3**（5 個讀取點；來源：CChatting, CExchange）：
   `u8` → `u8` → `u8` → `u8` → `u16`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 116 (`0x74`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_116**
+- **協定／名稱**：`TCP` · **Room_ChiefAbuseWarning**
+- **說明**：濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay）
 - **直接處理 Stage**：`CChattingStage`, `CExchangeStage`, `CPrepareStage`, `CShopStageNew`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CExchangeStage`, `CPrepareStage`, `CSessionStage`, `CShopStageNew`
 - **變體 1**（2 個讀取點；來源：CChatting, CPrepare, CExchange）：
   `u8` → `u16`
 - **變體 2**（1 個讀取點；來源：CShopNew）：
   `u8`
-- **系統字串線索**：`BanChiefWarning`（）；`BanChiefOddSlotWarning`（）；`BanChiefNoPlay`（）；`BanChiefOddSlot`（）；`BanChiefNotStart`（）
+- **系統字串線索**：`BanChiefWarning`（室長長時間沒有開始遊戲，會在%d秒後自動退出房間。）；`BanChiefOddSlotWarning`（如果室長沒有開啟雙數的遊戲人數，在%d秒後會自動退出遊戲。）；`BanChiefNoPlay`（長時間沒有參與遊戲，將會自動退出此房間，請到其它房間開始遊戲）；`BanChiefOddSlot`（因房間內長時間遊戲人數為單數，將會自動退出此房間，請到其它房）；`BanChiefNotStart`（長時間沒有開始遊戲，將會自動退出此房間，請到其它房間開始遊戲）
 
 #### S→C 117 (`0x75`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_117_NoPayload**
-- **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
+- **協定／名稱**：`TCP` · **Room_KickNoChief**
+- **說明**：無房主導致離開房間（無負載；BanCauseNoChief）
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（0 個讀取點；來源：CChatting, CPrepare）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`BanCauseNoChief`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`BanCauseNoChief`（擁有房間卡的房主退出了）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### S→C 118 (`0x76`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_118_NoPayload**
-- **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
+- **協定／名稱**：`TCP` · **Ladder_MatchWait**
+- **說明**：天梯配對等待（無負載，sub_4D62E7；LadderWait）
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（0 個讀取點；來源：CPrepare）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`LadderWait`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`LadderWait`（正在搜尋對手中）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 119 (`0x77`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_119_NoPayload**
-- **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
+- **協定／名稱**：`TCP` · **Ladder_MatchCancel**
+- **說明**：天梯配對取消（無負載，sub_4D639F；LadderCancel）
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（0 個讀取點；來源：CPrepare）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`LadderCancel`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`LadderCancel`（沒有找到適合的對手）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 120 (`0x78`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_120**
+- **協定／名稱**：`TCP` · **Event_BonusRates**
+- **說明**：活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom）
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（1 個讀取點；來源：CChat）：
   `u8`
-- **系統字串線索**：`eventExpUp`（）；`eventNiceLucciUp`（）；`eventNiceExpUp`（）；`eventNiceWinUp`（）；`ImperialLoseBonus`（）
+- **系統字串線索**：`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）；`eventNiceLucciUp`（因打敗了使用購物商場道具的玩家，所以贈送Lucci%d。）；`eventNiceExpUp`（因打敗了使用購物商場道具的玩家，所以贈送%d經驗值。）；`eventNiceWinUp`（因打敗了使用購物商場道具的玩家，所以獲勝時會在戰績中慶祝二連）；`ImperialLoseBonus`（%s多多加油唷! 會送給你%dLUCCI當作戰敗慰勞金
+）
 
 #### S→C 121 (`0x79`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_121**
 - **直接處理 Stage**：`CChattingStage`
+- **處理函式所屬類別**：`CChatStage`, `CChattingStage`
 - **變體 1**（5 個讀取點；來源：CChatting）：
   `u8` → `u16` → `u32` → `u32` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 122 (`0x7A`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_122**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u32` → `str`
 
@@ -3049,16 +3363,19 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_123**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u8` → `u8`
 
 #### S→C 124 (`0x7C`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_124**
+- **協定／名稱**：`TCP` · **Room_StartCheckFail**
+- **說明**：開局檢查失敗（u8 code，sub_4D645F；InvalidTMItem / InvalidGachapon / InvalidLucci / InvalidGrade）
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CPrepare）：
   `u8`
-- **系統字串線索**：`InvalidTMItem`（）；`InvalidGachapon`（）；`InvalidLucci`（）；`InvalidGrade`（）；`NoSearchResult`（）
+- **系統字串線索**：`InvalidTMItem`（因您沒有比賽用道具，所以無法加入房間！）；`InvalidGachapon`（）；`InvalidLucci`（）；`InvalidGrade`（因您身上的LUCCI不足 因此無法開啟房間參加遊戲）；`NoSearchResult`（查詢結果不存在）
 
 #### S→C 125 (`0x7D`)
 
@@ -3071,46 +3388,53 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_126**
 - **直接處理 Stage**：`CExchangeStage`
+- **處理函式所屬類別**：`CExchangeStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CExchange）：
   `u8`
-- **系統字串線索**：`SelectItemToExchange`（）；`ExchangeStageTip2`（）；`ExchangeStageTip3`（）；`ExchangeStageTip4`（）；`ExchangeStageTip5`（）
+- **系統字串線索**：`SelectItemToExchange`（ ???? ??? ???? ????? ??? ?? ??）；`ExchangeStageTip2`（）；`ExchangeStageTip3`（）；`ExchangeStageTip4`（）；`ExchangeStageTip5`（）
 
 #### S→C 127 (`0x7F`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_127**
 - **直接處理 Stage**：`CExchangeStage`
+- **處理函式所屬類別**：`CExchangeStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CExchange）：
   `u8`
-- **系統字串線索**：`ExUnlocked`（）；`ExUnlockPlzInvite`（）；`ExUnlockWait`（）；`ExConfirm`（）；`ExWaitToConfirm`（）
+- **系統字串線索**：`ExUnlocked`（ %s??? ???? ?????.
+）；`ExUnlockPlzInvite`（ ???? ??? ???????. ??? ???? ??）；`ExUnlockWait`（ ???? ??? ???????. ???? ???? ?）；`ExConfirm`（%s玩家確認了要交換的道具）；`ExWaitToConfirm`（ ???? ??? ???? ??? ??? ???????）
 
 #### S→C 128 (`0x80`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_128**
 - **直接處理 Stage**：`CExchangeStage`
+- **處理函式所屬類別**：`CExchangeStage`, `CSessionStage`
 - **變體 1**（5 個讀取點；來源：CExchange）：
   `u8` → `u32` → `u8` → `u32` `if (f#3(u8)>?` → `raw` `if (f#3(u8)>?`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 129 (`0x81`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_129**
 - **直接處理 Stage**：`CExchangeStage`
+- **處理函式所屬類別**：`CExchangeStage`, `CSessionStage`
 - **變體 1**（17 個讀取點；來源：CExchange）：
   `u8` → `u8` → `u8` `if (f#1(u8)<=0` → `u16` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u8` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u8` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u8` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u8` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#7(u8)<=0`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 130 (`0x82`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_130**
 - **直接處理 Stage**：`CExchangeStage`
+- **處理函式所屬類別**：`CExchangeStage`
 - **變體 1**（1 個讀取點；來源：CExchange）：
   `u8`
-- **系統字串線索**：`SSNMismatched`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）
 
 #### S→C 133 (`0x85`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_133**
 - **直接處理 Stage**：`CSessionStage`
+- **處理函式所屬類別**：`CSessionStage`
 - **變體 1**（2 個讀取點；來源：CSession, CSlot）：
   `u8` → `u8`
 
@@ -3125,6 +3449,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_135**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（12 個讀取點；來源：CGame）：
   `u32` → `u32` → `u32` → `u32` → `u32` → `u8` → `u32` → `u16` → `u8` `if (f#7(u32)==0` → `u8` `if (f#7(u32)==0` → `u32` `if (f#7(u32)==0 && (f#10(u8)==0` → `u16` `if (f#7(u32)==0 && (f#10(u8)==0`
 
@@ -3132,6 +3457,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_136**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u8`
 
@@ -3139,6 +3465,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_137**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（4 個讀取點；來源：CGame）：
   `u8` → `u16` → `u8` → `u32`
 
@@ -3146,6 +3473,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_138**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（15 個讀取點；來源：CGame）：
   `u8` → `u32` → `u32` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` → `u8` → `u8` → `u16` → `u16` → `u8` → `u8`
 
@@ -3153,6 +3481,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_139**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（4 個讀取點；來源：CGame）：
   `u8` → `u16` → `u8` → `u8`
 
@@ -3160,6 +3489,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_140**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（6 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8` → `u8` → `u8` → `u8`
 
@@ -3167,6 +3497,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_141**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -3174,6 +3505,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_142**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -3181,14 +3513,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_143**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 144 (`0x90`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_144**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u16` → `u16`
 
@@ -3196,6 +3530,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_145**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（5 個讀取點；來源：CGame）：
   `u8` → `u16` → `u16` → `u8` → `u16`
 
@@ -3203,6 +3538,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_146**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -3210,9 +3546,10 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_147**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 148 (`0x94`)
 
@@ -3225,6 +3562,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_149**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u16`
 
@@ -3232,14 +3570,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_150**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 151 (`0x97`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_151**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（5 個讀取點；來源：CGame）：
   `u16` → `u16` → `u8` → `u8` → `u16`
 
@@ -3247,14 +3587,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_152**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 153 (`0x99`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_153**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（2 個讀取點；來源：CGame）：
   `u8` → `u8`
 
@@ -3262,6 +3604,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_154**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -3269,14 +3612,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_155**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 156 (`0x9C`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_156**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（2 個讀取點；來源：CGame）：
   `u8` → `u8`
 
@@ -3284,6 +3629,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_157**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u8`
 
@@ -3291,14 +3637,17 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_158**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u8`
-- **系統字串線索**：`RebirthToGhost`（）
+- **系統字串線索**：`RebirthToGhost`（%s變身成了一隻可愛的小鬼
+）
 
 #### S→C 164 (`0xA4`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_164**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -3306,14 +3655,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_165**
 - **直接處理 Stage**：`CGameStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CGameStage`, `CPrepareStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CPrepare, CGame）：
   `u8` → `u16` → `u16`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 166 (`0xA6`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_166**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（2 個讀取點；來源：CGame）：
   `u8` → `u32`
 
@@ -3321,6 +3672,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_167**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u32`
 
@@ -3328,6 +3680,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_168**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u32` → `u32` → `u32`
 
@@ -3335,6 +3688,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_169**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（7 個讀取點；來源：CGame）：
   `u8` → `u32` → `u8` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0`
 
@@ -3342,6 +3696,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_170**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（6 個讀取點；來源：CGame）：
   `u8` → `u8` → `u32` → `u32` → `u8` → `u8`
 
@@ -3349,6 +3704,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_171**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（6 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8` → `u8` → `u8` → `u8`
 
@@ -3356,14 +3712,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_172**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 173 (`0xAD`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_173**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（6 個讀取點；來源：CGame）：
   `u32` → `u32` → `u8` → `u8` → `u8` → `u8`
 
@@ -3371,6 +3729,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_174**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u16`
 
@@ -3378,6 +3737,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_180**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（4 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8` → `u8`
 
@@ -3385,14 +3745,16 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_181**
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（4 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8` → `u8`
 
 #### S→C 182 (`0xB6`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_182_NoPayload**
-- **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
+- **協定／名稱**：`TCP` · **Game_LoadReadyReq**
+- **說明**：遊戲載入/開局確認請求（無負載 → 客戶端回 C→S 145 u8=1，CGameStage::sub_4F672F）
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（0 個讀取點；來源：CGame）：
   （空負載，僅 u16 opcode）
 
@@ -3401,16 +3763,18 @@ u8  g668
 - **協定／名稱**：`TCP` · **PTimebombServer**
 - **說明**：時間炸彈活動（S→C 模板封包：u32 type, [u32 val]）
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`, `CSessionStage`
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u16` → `u16` → `u32`
 - **變體 2**（2 個讀取點；來源：TemplatePacket）：
   `u32` `his0x1c` → `u32` `his0x20`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 184 (`0xB8`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_184**
 - **直接處理 Stage**：`CChattingStage`, `CGameStage`, `CPrepareStage`
+- **處理函式所屬類別**：`CChattingStage`, `CGameStage`, `CPrepareStage`
 - **變體 1**（1 個讀取點；來源：CChatting, CPrepare, CGame）：
   `u8`
 
@@ -3426,6 +3790,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_186**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u32` → `u32`
 
@@ -3433,22 +3798,25 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_187**
 - **直接處理 Stage**：`CSessionStage`, `CStage`
+- **處理函式所屬類別**：`CSessionStage`, `CStage`
 - **變體 1**（1 個讀取點；來源：CSession, CSlot）：
   `u8`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 188 (`0xBC`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_188**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
   `u8` → `u32` → `u32` → `u8`
 
 #### S→C 189 (`0xBD`)
 
-- **協定／名稱**：`TCP` · **Handshake_DynamicImgInfo**
-- **說明**：下發 fxdynimginfo.ssd 動態圖片資源
+- **協定／名稱**：`TCP` · **Sync_fxdynimginfo**
+- **說明**：Stage B 資源同步：fxdynimginfo.ssd 動態圖片資源（u8 hasUpdate；TW 無此檔故為 0）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u8` → `smartstream`
 
@@ -3457,22 +3825,26 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_190_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CGameStage`
+- **處理函式所屬類別**：`CGameStage`
 - **變體 1**（0 個讀取點；來源：CGame）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`BadNetwork`（）
+- **系統字串線索**：`BadNetwork`（因網路不穩定，所以與遊戲連線中斷）
 
 #### S→C 191 (`0xBF`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_191**
+- **協定／名稱**：`TCP` · **AntiHack_Kick**
+- **說明**：外掛偵測斷線通知（u8 code，sub_4AD3CA；BannedByHack / BannedByHack2）
 - **直接處理 Stage**：`CChatStage`, `CGameStage`
+- **處理函式所屬類別**：`CChatStage`, `CGameStage`
 - **變體 1**（1 個讀取點；來源：CChat, CGame）：
   `u8`
-- **系統字串線索**：`BannedByHack2`（）；`BannedByHack`（）
+- **系統字串線索**：`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### S→C 193 (`0xC1`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_193**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `smartstream`
 
@@ -3480,6 +3852,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_194**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（6 個讀取點；來源：C）：
   `u8` → `u32` → `u32` → `u8` → `u32` → `str`
 
@@ -3488,14 +3861,16 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_195_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 196 (`0xC4`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_196**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `u8`
 
@@ -3503,6 +3878,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_197**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（10 個讀取點；來源：C）：
   `u16` → `u32` → `u8` → `str` → `u32` → `u32` → `u32` → `str` → `u16` → `u8`
 
@@ -3511,6 +3887,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Couple_Shop_198**
 - **說明**：情侶/商城對話框廣播
 - **直接處理 Stage**：`CShopStageNew`
+- **處理函式所屬類別**：`CShopStageNew`
 - **變體 1**（6 個讀取點；來源：Dlg:549E03）：
   `u32` → `u16` → `u8` `if (f#2(u16)!=0xF8` → `u32` `if (f#2(u16)!=0xF8` → `u32` `if (f#2(u16)!=0xF8` → `raw` `if (f#2(u16)!=0xF8`
 - **變體 2**（2 個讀取點；來源：CShopNew）：
@@ -3527,6 +3904,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_200**
 - **直接處理 Stage**：`CShopStageNew`, `CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（5 個讀取點；來源：Dlg:549E03）：
   `u16` → `u8` `if (f#1(u16)!=0xF8` → `u32` `if (f#1(u16)!=0xF8` → `u32` `if (f#1(u16)!=0xF8` → `raw` `if (f#1(u16)!=0xF8`
 - **變體 2**（1 個讀取點；來源：C, CShopNew）：
@@ -3549,22 +3927,25 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_203**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（9 個讀取點；來源：C）：
   `u8` → `u8` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u16` `if (f#1(u8)<=0` → `str` `if (f#1(u8)<=0` → `str` `if (f#1(u8)<=0`
-- **系統字串線索**：`PresentLucci`（）；`EventLucci`（）；`ReceiveLucci`（）；`PresentExp`（）；`EventExp`（）
+- **系統字串線索**：`PresentLucci`（%s玩家贈送給%s玩家%dLucci）；`EventLucci`（%s玩家獲得活動商品%dLucci）；`ReceiveLucci`（%s玩家獲得%dLucci）；`PresentExp`（%s玩家贈送給%s玩家%d點經驗值）；`EventExp`（%s玩家獲得活動商品%d點經驗值）
 
 #### S→C 204 (`0xCC`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_204**
 - **直接處理 Stage**：`CShopStageNew`, `CStage`
+- **處理函式所屬類別**：`CShopStageNew`, `CStage`
 - **變體 1**（4 個讀取點；來源：CShopNew）：
   `u8` → `u32` → `raw[8]` → `u32`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 205 (`0xCD`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_205**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `smartstream`
 
@@ -3572,6 +3953,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_206**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `smartstream`
 
@@ -3579,6 +3961,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_207**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（7 個讀取點；來源：C）：
   `u8` → `u32` → `u8` → `u16` → `u32` → `u8` → `u8`
 
@@ -3586,6 +3969,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_210**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `smartstream`
 
@@ -3593,6 +3977,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_211**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
   `u32` → `u8` → `u32` `if (f#2(u8)>var(frame-20)` → `raw` `if (f#2(u8)>var(frame-20)`
 
@@ -3600,9 +3985,10 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_212**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：Dlg:549E03）：
   `u8`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 213 (`0xD5`)
 
@@ -3616,6 +4002,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_214**
 - **直接處理 Stage**：`CShopStageNew`
+- **處理函式所屬類別**：`CShopStageNew`
 - **變體 1**（3 個讀取點；來源：CShopNew）：
   `u32` → `u32` → `u32`
 - **系統字串線索**：`QMarkSysMsgGetLucci`（）；`QMarkSysMsgResIdentifyQMarkError`（）
@@ -3624,6 +4011,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_215**
 - **直接處理 Stage**：`CShopStageNew`
+- **處理函式所屬類別**：`CShopStageNew`
 - **變體 1**（1 個讀取點；來源：CShopNew）：
   `u32`
 
@@ -3638,6 +4026,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_224**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（6 個讀取點；來源：Dlg:549E03）：
   `u8` → `u32` → `u32` → `u32` → `str` → `u32` `if Feat(23)=F`
 
@@ -3645,6 +4034,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_226**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（3 個讀取點；來源：CChat）：
   `u8` → `str` → `u32`
 
@@ -3652,41 +4042,49 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_227**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（1 個讀取點；來源：CChat）：
   `u8`
-- **系統字串線索**：`CantChangeZzangId`（）
+- **系統字串線索**：`CantChangeZzangId`（???? ???? ?? ??? ??? ??? ? ???）
 
 #### S→C 228 (`0xE4`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_228**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u8` → `str`
-- **系統字串線索**：`DbErrOrNotExistId`（）；`PmChangedOngameNet`（）
+- **系統字串線索**：`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`PmChangedOngameNet`（%s?? ??? ?????? ???????.
+）
 
 #### S→C 229 (`0xE5`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_229**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u8` → `str`
-- **系統字串線索**：`DbErrOrNotExistId`（）；`PmChangedNormalFromZzang`（）
+- **系統字串線索**：`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`PmChangedNormalFromZzang`（%s?? ??? ??? ??? ???????.
+）
 
 #### S→C 230 (`0xE6`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_230**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `u8` → `str`
 - **系統字串線索**：`NotHaveMark`（）；`PmChangedNormal`（）
 
 #### S→C 231 (`0xE7`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_231**
+- **協定／名稱**：`TCP` · **Room_PasswordChangeResult**
+- **說明**：房間密碼變更結果（u8 code，sub_4D3FD6；PwdChangedSuccess / PwdChangeFailed）
 - **直接處理 Stage**：`CPrepareStage`
+- **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（1 個讀取點；來源：CPrepare）：
   `u8`
-- **系統字串線索**：`PwdChangedSuccess`（）；`PwdChangeFailed`（）；`NoSearchResult`（）；`DbErrOrNotExistId`（）
+- **系統字串線索**：`PwdChangedSuccess`（已變更密碼）；`PwdChangeFailed`（變更密碼失敗）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 232 (`0xE8`)
 
@@ -3700,14 +4098,21 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_233**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（3 個讀取點；來源：CChat）：
   `str` → `u8` → `u8`
-- **系統字串線索**：`SchoolZzangNonexistentId`（）；`SchoolZzangAlreadyHas`（）；`SchoolZzangDoesntHave`（）；`SchoolZzangGiveSuccess`（）；`SchoolZzangTakeSuccess`（）
+- **系統字串線索**：`SchoolZzangNonexistentId`（%s, ?? ??????.
+）；`SchoolZzangAlreadyHas`（%s, %s?(?) ?? ???? ????.
+）；`SchoolZzangDoesntHave`（%s, %s?(?) ?? ???? ????.
+）；`SchoolZzangGiveSuccess`（%s, %s?(?) ???????.
+）；`SchoolZzangTakeSuccess`（%s, %s?(?) ???????.
+）
 
 #### S→C 234 (`0xEA`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_234**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（2 個讀取點；來源：CChat）：
   `str` → `u32`
 
@@ -3723,14 +4128,16 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_236_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 237 (`0xED`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_237**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（5 個讀取點；來源：C）：
   `u16` → `u16` → `u16` → `u16` → `u16`
 
@@ -3738,6 +4145,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_238**
 - **直接處理 Stage**：`CShopStageNew`
+- **處理函式所屬類別**：`CShopStageNew`
 - **變體 1**（4 個讀取點；來源：CShopNew）：
   `str` → `u32` → `raw[8]` → `u8`
 
@@ -3746,25 +4154,36 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_239_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（0 個讀取點；來源：CLobby）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 240 (`0xF0`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_240**
 - **直接處理 Stage**：`CLobbyStage`, `CStage`
+- **處理函式所屬類別**：`CChatStage`, `CStage`
 - **變體 1**（6 個讀取點；來源：C）：
   `u8` → `str` → `u8` → `u8` → `u32` → `u16`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 241 (`0xF1`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_241**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CLobbyStageGuild`
 - **變體 1**（8 個讀取點；來源：CLobby）：
   `str` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32`
-- **系統字串線索**：`GradeNotice_InformGradeDown`（）；`GradeNotice_InformGradeUp`（）；`GradeNotice_InformLadderRank`（）；`GradeNotice_InformLadderRank_Down`（）；`GradeNotice_InformLadderRank_Up`（）
+- **系統字串線索**：`GradeNotice_InformGradeDown`（%d??? ???????.
+）；`GradeNotice_InformGradeUp`（恭喜您!已升段到%d!!
+）；`GradeNotice_InformLadderRank`（段位順序 : %d名 (沒有變動)
+
+）；`GradeNotice_InformLadderRank_Down`（段位順序 : %d名 (下滑%d位)
+
+）；`GradeNotice_InformLadderRank_Up`（段位順序 : %d名 (上升%d名)
+
+）
 
 #### S→C 242 (`0xF2`)
 
@@ -3801,6 +4220,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_248**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u32` → `u32` `if (f#1(u8)>=?`
 
@@ -3808,22 +4228,25 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_249**
 - **直接處理 Stage**：`CChatStage`, `CStage`
+- **處理函式所屬類別**：`CChatStage`, `CStage`
 - **變體 1**（3 個讀取點；來源：CChat）：
   `str` → `u32` → `u32`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 250 (`0xFA`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_250**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
   `u8` → `u8` → `u8` → `str` `if (f#3(u8)>=1`
-- **系統字串線索**：`LeaveCouple2`（）
+- **系統字串線索**：`LeaveCouple2`（%s的要求與 %s分手了.）
 
 #### S→C 251 (`0xFB`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_251**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
   `u8` → `str` → `str` → `u8`
 
@@ -3831,6 +4254,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_252**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（5 個讀取點；來源：C）：
   `u8` → `u8` → `str` → `str` → `u8` `if (f#2(u8)!=0xC`
 
@@ -3838,6 +4262,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_253**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u8` → `str`
 
@@ -3845,22 +4270,25 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_254**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `u8`
-- **系統字串線索**：`LeaveCouple2`（）
+- **系統字串線索**：`LeaveCouple2`（%s的要求與 %s分手了.）
 
 #### S→C 255 (`0xFF`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_255**
 - **直接處理 Stage**：`CShopStageNew`, `CStage`
+- **處理函式所屬類別**：`CShopStageNew`, `CStage`
 - **變體 1**（1 個讀取點；來源：CShopNew）：
   `u8`
-- **系統字串線索**：`SSNMismatched`（）；`NexonPassMismatched`（）；`ErrorWhileDeletingItems`（）；`ResellItemClose`（）；`ResellItemFail`（）
+- **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 256 (`0x100`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_256**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（7 個讀取點；來源：C）：
   `u8` → `u32` → `u8` → `str` → `u8` → `u8` → `u32`
 
@@ -3896,22 +4324,25 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_261_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CChattingStage`, `CLobbyStage`, `CPrepareStage`, `CUserMarketStage`
+- **處理函式所屬類別**：`CChattingStage`, `CLobbyStageGuild`, `CPrepareStage`, `CUserMarketStage`
 - **變體 1**（0 個讀取點；來源：CChatting, CLobby, CPrepare, CUserMarket）：
   （空負載，僅 u16 opcode）
-- **系統字串線索**：`CannotConnectToShopServer`（）
+- **系統字串線索**：`CannotConnectToShopServer`（目前無法進入購物商場）
 
 #### S→C 262 (`0x106`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_262**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（9 個讀取點；來源：Dlg:549E03）：
   `u32` → `u8` → `u32` → `str` → `u16` → `u8` `if (f#8(u16)!=0xF8` → `u32` `if (f#8(u16)!=0xF8` → `u32` `if (f#8(u16)!=0xF8` → `raw` `if (f#8(u16)!=0xF8`
-- **系統字串線索**：`NoSearchResult`（）；`DbErrOrNotExistId`（）；`BannedByHack2`（）；`BannedByHack`（）；`eventExpUp`（）
+- **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 263 (`0x107`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_263**
 - **直接處理 Stage**：`CLobbyStage`
+- **處理函式所屬類別**：`CLobbyStageGuild`
 - **變體 1**（2 個讀取點；來源：CLobby）：
   `u8` → `u32`
 
@@ -3919,6 +4350,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_264**
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（4 個讀取點；來源：CChat）：
   `u8` → `u8` → `str` → `u8`
 
@@ -3927,6 +4359,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Challenge_265**
 - **說明**：伺服器挑戰（u32, str, u32 → 客戶端自動回 C→S 320）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u32` → `str` → `u32`
 
@@ -3942,6 +4375,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Packet_268**
 - **說明**：sub_4B9E20
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
 
@@ -3949,14 +4383,18 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_269**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（1 個讀取點；來源：C）：
   `u8`
-- **系統字串線索**：`UMCannotConnectToUserMarket`（）
+- **系統字串線索**：`UMCannotConnectToUserMarket`（暫時無法使用拍賣中心.
+詳細內容請參考官網的公告.
+造成不便）
 
 #### S→C 270 (`0x10E`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_270**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（1 個讀取點；來源：CUserMarket）：
   `u32`
 
@@ -3964,6 +4402,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_271**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（1 個讀取點；來源：CUserMarket）：
   `u32`
 
@@ -3971,6 +4410,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_272**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（6 個讀取點；來源：CUserMarket）：
   `u16` → `u32` → `u32` → `str` → `u32` → `u16`
 
@@ -3978,63 +4418,77 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_273**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（2 個讀取點；來源：CUserMarket）：
   `u16` → `u32`
-- **系統字串線索**：`UMSuccessRegisterItemToMarket`（）
+- **系統字串線索**：`UMSuccessRegisterItemToMarket`（[%s] 道具成功登錄.）
 
 #### S→C 274 (`0x112`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_274**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（2 個讀取點；來源：CUserMarket）：
   `u16` → `u32`
-- **系統字串線索**：`UMSuccessStopSelling`（）
+- **系統字串線索**：`UMSuccessStopSelling`（[%s] 的拍賣已終止.
+[%s] 可以到我的資訊頁面確認.）
 
 #### S→C 275 (`0x113`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_275**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（1 個讀取點；來源：CUserMarket）：
   `u16`
-- **系統字串線索**：`UMItemNotFound`（）
+- **系統字串線索**：`UMItemNotFound`（無此商品）
 
 #### S→C 276 (`0x114`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_276**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（3 個讀取點；來源：CUserMarket）：
   `u16` → `u32` → `u32`
-- **系統字串線索**：`UMSuccessChageLucci`（）
+- **系統字串線索**：`UMSuccessChageLucci`（領取LUCCI成功）
 
 #### S→C 277 (`0x115`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_277**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（4 個讀取點；來源：CUserMarket）：
   `u16` → `u32` → `u32` → `raw[8]`
-- **系統字串線索**：`UMSuccessBuyItem`（）
+- **系統字串線索**：`UMSuccessBuyItem`（已購買[%s] 道具.）
 
 #### S→C 278 (`0x116`)
 
 - **協定／名稱**：`TCP` · **Resource_TablePush**
 - **說明**：下發資源表（fxstock.ini / stringtable.ini / packagemap.ini）
 - **直接處理 Stage**：`CLobbyStage`, `CShopStageNew`, `CUserMarketStage`
+- **處理函式所屬類別**：`CLobbyStageGuild`
 - **變體 1**（3 個讀取點；來源：CLobby, CShopNew, CUserMarket）：
   `str` → `u32` → `u32`
-- **系統字串線索**：`UMItemExpired1`（）；`UMItemExpired2`（）
+- **系統字串線索**：`UMItemExpired1`（%s 拍賣中的
+%s 道具的
+期限已滿.）；`UMItemExpired2`（%s 拍賣中的道具
+%d 個期限已滿.）
 
 #### S→C 279 (`0x117`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_279**
 - **直接處理 Stage**：`CLobbyStage`, `CShopStageNew`, `CUserMarketStage`
+- **處理函式所屬類別**：`CLobbyStageGuild`
 - **變體 1**（4 個讀取點；來源：CLobby, CShopNew, CUserMarket）：
   `str` → `u32` → `u32` → `u32`
-- **系統字串線索**：`UMItemSold1`（）
+- **系統字串線索**：`UMItemSold1`（%s 已登錄在拍賣中心
+%s 道具已售出.
++%d LUCC）
 
 #### S→C 280 (`0x118`)
 
 - **協定／名稱**：`TCP` · **TCP_S2C_280**
 - **直接處理 Stage**：`CUserMarketStage`
+- **處理函式所屬類別**：`CUserMarketStage`
 - **變體 1**（2 個讀取點；來源：CUserMarket）：
   `u32` → `u32`
 
@@ -4043,6 +4497,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Empty_Notify_281**
 - **說明**：空通知（sub_4B8F3F）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
 
@@ -4050,6 +4505,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_282**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u16` → `u32`
 
@@ -4057,6 +4513,7 @@ u8  g668
 
 - **協定／名稱**：`TCP` · **TCP_S2C_283**
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（2 個讀取點；來源：C）：
   `u16` → `u32`
 
@@ -4065,6 +4522,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Challenge_284**
 - **說明**：伺服器挑戰（無負載 → 客戶端自動回 C→S 333）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
 
@@ -4073,6 +4531,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_286_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（0 個讀取點；來源：CChat）：
   （空負載，僅 u16 opcode）
 
@@ -4081,6 +4540,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_287_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CDenyWhisperListDlg`
 - **變體 1**（0 個讀取點；來源：CChat）：
   （空負載，僅 u16 opcode）
 
@@ -4089,6 +4549,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **TCP_S2C_288_NoPayload**
 - **說明**：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送
 - **直接處理 Stage**：`CChatStage`
+- **處理函式所屬類別**：`CChatStage`
 - **變體 1**（0 個讀取點；來源：CChat）：
   （空負載，僅 u16 opcode）
 
@@ -4097,6 +4558,7 @@ u8  g668
 - **協定／名稱**：`TCP` · **Region32_Only_289**
 - **說明**：僅 Feat(32) 啟用（TW 關閉）
 - **直接處理 Stage**：`CStage`
+- **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
   （空負載，僅 u16 opcode）
 
@@ -4144,6 +4606,25 @@ u8  g668
 - 伺服器端對應下發使用 `COSmartStream` 承載與本地 `ssi1` 內層相同的資料流（例如 `sub_594136` 讀取 `stringtable`：`u16 count`，每筆 `u32 id`（`sub_699610`）+ `LE-u32-len str`（`sub_6997B0`））。
 - **編碼差異提醒**：網路封包本體是 **Big-Endian + Mode 純量 XOR**；但 **`COSmartStream` 解壓後的內容（`CISmartStream`）是 Little-Endian 且不做純量 XOR**（`sub_6995F0` LE u16、`sub_699610` LE u32、`sub_6997B0` LE u32 長度字串）。實作資源下發時切勿混用兩種位元組序。
 
+### 10.5 聊天、喇叭、房間與開局核心封包配對 [已驗證]
+
+以下配對均直接核對 `CChatStage` / `CLobbyStage` / `CChattingStage` / `CPrepareStage` / `CGameStage` 的發送端與接收端反編譯碼（**注意 C→S 與 S→C 同號 opcode 語意完全不同**）：
+
+| 功能 | C→S（客戶端發送，Normal Mode 2） | S→C（伺服器下發，Normal Mode 3） |
+|---|---|---|
+| **公開聊天 / 一般喇叭** | **16**：`str msg`（先經 `sub_5C8E49` filterstr 過濾；`sub_4AD598` 防洗頻：連續 ≥4 次警告 `DontAbuse`，≥6 次鎖 30 秒 `CantChat30Sec`） | **21**：`str from`；若 `from` 以 `"//"` 開頭再讀 `str msg`；`u8 colorFlag`（`sub_4B070C`，`colorFlag != 0` 用 `RGB(255,216,0)` 金黃色） |
+| **彩色喇叭（喇叭道具類型 15）** | **72**：`u8 kind(1..5)`, `u8 15`, `str msg`（`sub_4A3E36`；檢查道具庫存，不足彈 `CNoSpeakerDlg`） | 同走 **21** 聊天廣播 |
+| **密語（Whisper）** | **20**：`str targetNick`, `str msg`（`sub_4AD598`，本地回顯 `sender -> target : msg`） | **24**：`u8 code`, `str nick`（`sub_4AE106`；`NotInSameChannel`） |
+| **查詢玩家位置** | **71**：`u8`（`sub_4A63C9`） | **71**：`u8 state`（`sub_4ACB63`：`LoggedToLoginServer2` / `LoggedToBnBShopServer2` / `UsingChannelWaitRoom` / `UsingGameNow` / `Exchange` / `Practice`） |
+| **邀請入房** | **21**：`u16 roomNo`, `u32 roomId`, `str targetNick`, `[u8 1]`（`CChattingStage::sub_4B4F83` / `CPrepareStage::sub_4DB16C`；`CantInviteSelf` / `RoomLeaderOnly`） | **25**：房間邀請／房已解散通知（`ReceiveInvite` / `RoomDestroyed` / `ReceiveInviteExchange`） |
+| **加入 / 快速進房** | **76**：`u16 roomNo`, `u32 roomId`, `[u8]`（`sub_4C4D93`）；**67**：`u16 roomNo`, `u32 roomId`（`CLobbyStage::sub_4C50C4` 斜線指令） | **80**：`u8 code`（`WrongPassword` / `CantJoinRoom` / `InvalidGrade` / `InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等） |
+| **建立房間 / 改房名** | **81**：`u8 玩家數` + 每玩家資料（`CNormalLobbyStrategy::sub_4CCCE2`）；**94**：`str title`（`InvalidRoomName`） | **79**：`u8 code`（`SameRoomExist` / `NoEmptySlot` / `CantCreateRoom`）；**93**：`str`, `str`（`RoomInfoChanged`） |
+| **投票踢人（強制退場）** | **91**：`u32 targetUid`, `u8 reason`（`sub_4B4A3E` / `sub_4DAE65`）；**92**：`u32 targetUid`, `u8 agree`（`sub_4B3310`） | **110**：`u32`, `str`（彈出投票窗 `sub_4D54B1`）；**111**：`u8 code`（`BanUser` / `CannotBan` / `BanReflect`） |
+| **準備室開局與遊戲載入** | **150**：空負載（房長開局／確認，`CPrepareStage::sub_4D2D9E` → `sub_4D18B3`）；**145**：`u8(1)`（回應 S→C 182） | **113**：空（`InvalidMapReturnToLobby`）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`）；**182**：空（要求載入確認，`CGameStage::sub_4F672F`） |
+| **天梯配對 / 外掛斷線** | — | **118**：空（`LadderWait`）；**119**：空（`LadderCancel`）；**191**：`u8 code`（`BannedByHack` / `BannedByHack2`） |
+
+> **聊天斜線指令分派**：以 `/` 開頭的輸入先交給各 Stage 的 `vft+280`（`CChatStage::sub_4AEE8E` → `CChattingStage::sub_4B4F83` / `CLobbyStage::sub_4C50C4` / `CPrepareStage::sub_4DB16C`）。基底 `CChatStage` 指令（`/ignore`、`/autoready`、`/help` 等）多為純本地操作不發封包；房間相關指令（邀請、踢人、改房名、快速進房）才會觸發上表 C→S 封包。
+
 ---
 
 ## 11. 參考實作使用指南與驗證結果
@@ -4152,34 +4633,50 @@ u8  g668
 
 ```text
 protocol/
-  opcodes.json        # 297 個有效 opcode 的雙向變體、欄位、條件、呼叫者與 csysstr 線索
+  opcodes.json        # 297 個有效 opcode 的雙向變體、欄位、條件、RTTI 類別歸屬與 csysstr 線索
   csysstr.json        # 5,335 條繁中系統字串（由 csysstr.ssd 解出）
+  stringtable.json    # 114 筆道具/資源字串（由 stringtable.ini 解出）
+  filterstr.json      # 30 筆禁語過濾規則（由 filterstr.ssd 解出）
 server/
   bnb_codec.py        # 完整線路編解碼器（純 Python 標準庫）
-  test_bnb_codec.py   # 15 項單元測試
-  emu_server.py       # asyncio 參考伺服器骨架（握手 + 登入 + 分流 + 心跳）
+  bnb_resources.py    # CISmartStream LE 資源讀寫器與 Stage B 下發封包產生器
+  emu_server.py       # asyncio 參考伺服器骨架（握手 + 資源同步 + 登入 + 分流 + 心跳）
+  bnb_inspect.py      # 封包檢視器（hex / log / pcap / pcapng、TCP 重組、自動模式、重同步）
+  test_bnb_codec.py   # 16 項線路/密碼學單元測試（含獨立手算 golden frames）
+  test_bnb_resources.py # 5 項資源容器單元測試
+  test_bnb_inspect.py # 5 項檢視器端到端測試（分片、亂序重傳、中途重同步、截斷診斷）
 tools/
   render_spec.py      # 由 opcodes.json 重新產生本文件第 8、9 章完整表格
   spec_intro.md       # 本文件第 1～7 章源稿
   spec_outro.md       # 本文件第 10～12 章源稿
+  re/                 # 可重現逆向工程管線（Capstone + pefile）
 docs/
   BnB_TW_22_協定規格書.md
 ```
 
-### 11.2 執行測試
+### 11.2 執行測試與啟動伺服器
 
 ```bash
-# 1. 單元測試（不需安裝任何套件）
-python3 server/test_bnb_codec.py
+# 1. 全部單元測試（僅需 Python 3 標準庫）
+python3 server/test_bnb_codec.py       # 16/16 OK
+python3 server/test_bnb_resources.py   # 5/5 OK
+python3 server/test_bnb_inspect.py     # 5/5 OK (~0.3s)
 
-# 2. 參考伺服器端到端自我對拍（本機 127.0.0.1:18510 短暫啟動後自動關閉）
+# 2. 參考伺服器端到端自我對拍（綁定 ephemeral port 0，跑完自動關閉）
 python3 server/emu_server.py --self-test
 
-# 3. 啟動參考登入伺服器（預設 0.0.0.0:8510）
-python3 server/emu_server.py --host 0.0.0.0 --port 8510
+# 3. 啟動參考登入伺服器（預設 0.0.0.0:8510；--login-ip 指定 S->C 7 / multisvr 回報的對外 IP）
+python3 server/emu_server.py --host 0.0.0.0 --port 8510 --login-ip 127.0.0.1
 
-# 4. 修改分析資料後重新渲染規格書
+# 4. 重新渲染規格書
 python3 tools/render_spec.py
+
+# 5. 重新執行逆向管線（需 python3 -m venv .venv && pip install capstone pefile）
+BNB_RE_CACHE=/path/to/cache python tools/re/parse_vftables.py
+BNB_RE_CACHE=/path/to/cache python tools/re/build_callers_map.py
+BNB_RE_CACHE=/path/to/cache python tools/re/c2s_extractor2.py
+BNB_RE_CACHE=/path/to/cache python tools/re/s2c_extractor.py
+BNB_RE_CACHE=/path/to/cache python tools/re/consolidate.py
 ```
 
 ### 11.3 最小發送／接收範例
@@ -4202,12 +4699,54 @@ r = bc.PacketReader(pkt.payload, mode=2)
 assert pkt.opcode == 14 and r.u32() == 0x01020304 and r.u32() == 1
 ```
 
-### 11.4 與真實客戶端對接前的檢查清單
+### 11.4 封包檢視器 `server/bnb_inspect.py` 使用指南
+
+`bnb_inspect.py` 可直接把封包 hex dump、Frida / x64dbg log 或 Wireshark `.pcap` / `.pcapng` 解成樹狀欄位（純標準庫，自動讀取 `protocol/opcodes.json` 與 `protocol/csysstr.json`）：
+
+```bash
+# 1. 解單一封包 hex（自動判斷方向/模式；初始包 ctr=40, keyA=0）
+python3 server/bnb_inspect.py --hex 0f00a563117aa39997326def303eb4 --dir c2s --mode 2
+
+# 2. 解完整連線 log（每行含 C->S / S->C 與 hex；auto 模式自動追蹤 Stage A keyA 與 RX Mode 0->3 切換）
+python3 server/bnb_inspect.py session.log
+
+# 3. 解 Wireshark pcap / pcapng（內建 TCP 序號重組、亂序重排、重傳去重；只取指定 port 的 TCP 流與全部 UDP）
+python3 server/bnb_inspect.py capture.pcapng --port 8510 --key-a 0x5C
+
+# 4. 從會話中途開始錄製（遺失前 N 包）：--resync 自動搜尋 ctr=40+3k 使 check-byte 與 CRC 同時吻合
+python3 server/bnb_inspect.py midstream.pcap --mode 3 --key-a 0x5C --resync
+
+# 5. 輸出機器可讀 JSON
+python3 server/bnb_inspect.py capture.pcap --json > decoded.json
+```
+
+輸出範例（每個欄位標出型別、值與條件；截斷封包回傳最長已解碼前綴並標示 `PARTIAL` 與 underflow 欄位偏移）：
+
+```text
+#2 C2S Normal m=2 op=0 (0x00) ctr=40 chk=0xAB wire=23B payload=16B
+  ├─ StageB_ClientHello (sub_5A1E40) (OK) [verified]
+  │  ├─ ver_fxdynimginfo: u32 = '0x00000000'
+  │  ├─ ver_csysstr: u32 = '0x4C234FF1'
+  │  ├─ ver_multisvr: u32 = '0x00000000'
+  │  └─ clientBuild: u32 = '0x00000016'
+#7 C2S Normal m=2 op=31 (0x1F) ctr=43 chk=0xA8 wire=20B payload=13B
+  ├─ Login_AccountList (sub_5D8494) (OK) [verified]
+  │  ├─ count: u8 = 1
+  │  ├─ acct[0].id: encstr(0x11223344) = 'tester'
+  │  └─ acct[0].secret: encstr(0x44332211) = 'pw'
+```
+
+> **內建精確解碼器（`[verified]`）**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14、S→C 4（含 `Feat(9)` 尾段）。其餘 opcode 使用 `opcodes.json` 符號追蹤變體進行條件分支探索（未知條件自動比較 take/skip 兩分支，取消耗長度最合理者）。
+
+### 11.5 與真實客戶端對接前的檢查清單
 
 1. **GameGuard / NMCO（nProtect）**：`GameGuard.des`、`nmco3.dll`、`NMCOSrv.exe`、`NDA.dll`、`NPA.dll`、`DWK.dll` 會監控客戶端行程與記憶體；純協定模擬器與客戶端對接時，若官方伺服器會下發反外掛挑戰或客戶端偵測到異常伺服器憑證／DNS，需另行處理（本規格書不包含繞過防作弊之內容）。
-2. **`CATW.ini`（320 bytes）**：內容為高熵加密二進位（非 `ssi1` 格式），且 `CA.exe` 的 `.rdata` 中沒有 `"CATW.ini"` 字串常數（僅有 `stringtable.ini / fxstock.ini / packagemap.ini / multisvr.ini / channel01.ini / channel02.ini`）；該檔案極可能由 `Patcher.exe` / `NewPatcher.exe` / `WFC.exe` 或外層啟動器讀寫。實測連線 IP/Port 請以 DNS／Hosts 指向你的模擬登入伺服器。
+2. **`CATW.ini`（320 bytes）**：內容為高熵二進位（非 `ssi1`）。對 `CA.exe`、`Patcher.exe`、`NewPatcher.exe`、`WFC.exe` 掃描皆**無 `"CATW.ini"` 字串引用**；`CA.exe` 中位於 `0x7C3600` 的 `"CATW"` 是傳給 nProtect GameMon 的識別字串，與該檔無關。實測連線 IP/Port 請以 DNS／Hosts 指向模擬登入伺服器，並確認 `emu_server.py --login-ip` 與 `multisvr` 內的 IP 為客戶端可路由位址。
 3. **網頁登入 `GI=` Token**：台版透過官網啟動帶入參數；若直接執行 `CA.exe`，需確認命令列參數解析（`sub_5D85A0` 中的 `GI=` 字串來源）或以測試用 token 餵給模擬伺服器。
-4. **Stage B 版本檢查**：C→S op 0 的 4 個 `u32` 必須與伺服器回覆的資源版本一致，否則客戶端會自動發送 C→S 278 要求更新資源表，或在 S→C op 7 收到 code `4`（`ErrVersionMisMatch`）時中止。
+4. **TX/RX 模式與 Stage B 順序**：
+   - Stage A 必須用 **Connect Mode 0** 且**結尾一定要附 `u8 extFlag`（通常 `0`）**。
+   - Stage B 必須依序發送 **189 → 2 → 1 → 53**，全部使用 **Normal Mode 3**；每包為 `u8 hasUpdate`（若 `hasUpdate=0` 表示本地版本已吻合，不帶 SmartStream）。若伺服器資源版本與客戶端相同則送 `0` 即可大幅加速進入登入。
+   - 進入遊戲階段後，客戶端發送（C→S）固定為 **Normal Mode 2**，接收（S→C）固定為 **Normal Mode 3**。
 
 ---
 
@@ -4221,6 +4760,9 @@ assert pkt.opcode == 14 and r.u32() == 0x01020304 and r.u32() == 1
 | C→S 成功追蹤至發送（或有效寫入） | **371 / 392**（排除 7 個 `sub_57B5F4..57B72D` reset 本體後為 **96.4%**） | 其餘主要為間接 vtable 或跨深度 >2 的動態包裝 |
 | S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **229 個 S→C opcode** |
 | 有效 opcode 總數（0..338 稀疏） | **297** | 雙向皆用 109 個、僅 C→S 68 個、僅 S→C 120 個 |
+| 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
+| C→S 變體具單一明確 RTTI 類別歸屬 | **143 / 278**（2 層反向 BFS 傳播，多類別衝突者不傳播） | 例如 `CShopStageNew`、`CChatStage`、`CGOBomber`、`CMapAction*` |
+| 人工考證語意命名 | **C→S 40 個 / S→C 63 個** | 涵蓋握手、登入、分流、聊天、喇叭、房間、投票踢人、開局、遊戲同步 |
 
 ### 12.2 需要注意的語意陷阱
 
@@ -4229,5 +4771,5 @@ assert pkt.opcode == 14 and r.u32() == 0x01020304 and r.u32() == 1
    - C→S 以 `loop_begin … loop_end` 明確標出迴圈寫入段（如 op 31、op 75）。
    - S→C 若同一欄位 PC 被多個分支重複走訪會去重；帶有 `f#N` 條件的欄位表示「僅當前面第 N 個讀取欄位滿足條件時才存在」。
 3. **`at_*`（vft `+64..+92`）與 `w_*`（vft `+32..+60`）**：`w_*` 是順序追加（內部以目前游標 `pkt+24` 呼叫 `at_*(pos, …)` 再推進游標）。若追蹤結果出現 `at_*`，表示該處直接指定寫入偏移，需以 `args` 第一個參數（游標位置）為準。
-4. **動態 opcode（`op=?`）**：共 16 個 TCP 動態發送點與 1 個 UDP 動態發送點（opcode 來自參數或查表，例如表情／道具快捷列批次封裝），完整清單列於 `protocol/opcodes.json` 的 `dynamic_c2s` 陣列。建議後續以動態插樁（x64dbg / Frida hook `0x57B628`、`0x57B757`、`0x5AA68F`）錄製真實 `(opcode, mode, body)` 補齊名稱。
+4. **動態 opcode（`op=?`）**：共 16 個 TCP 動態發送點與 1 個 UDP 動態發送點（opcode 來自參數或查表，例如表情／道具快捷列批次封裝），完整清單列於 `protocol/opcodes.json` 的 `dynamic_c2s` 陣列。建議後續以動態插樁（x64dbg / Frida hook `0x57B628`、`0x57B757`、`0x5AA68F`）錄製真實 `(opcode, mode, body)`，並直接以 `server/bnb_inspect.py` 解析補齊名稱。
 5. **少量未命名欄位語意**：第 8、9 章中名稱為 `TCP_C2S_<N>` / `TCP_S2C_<N>` 者，其**欄位型別、順序與台版分支條件皆已從機器碼精確提取**，僅業務命名尚未逐一人工考據；可搭配每筆列出的 `呼叫者位址 / 類別` 與 `csysstr 線索` 在 `CA.exe.c` 中對照（函式位址即為 `//----- (00XXXXXX) -----` 標頭）。

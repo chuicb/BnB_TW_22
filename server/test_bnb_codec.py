@@ -102,8 +102,15 @@ class TestFramingAndHandshakeFSM(unittest.TestCase):
 
     def test_normal_mode2_golden_frame(self):
         cli = bc.SocketCipherState(is_server=False)
-        body = b"\x00\x0e" + bc.encode_u32(12345, 2)  # op 14 + one u32 payload
+        # Opcode uses at_u16 (sub_695650 -> vft+68): 14 ^ 0xA569 = 0xA567 -> bytes A5 67
+        self.assertEqual(bc.encode_u16(14, 2), b"\xa5\x67")
+        body = bc.encode_u16(14, 2) + bc.encode_u32(12345, 2)
+        self.assertEqual(body.hex(), "a56796ca63ac")
+        # Independent bitwise check (seed=40): s0=0x53351DB4, c0=LE(0xCA9667A5^s0)=117aa399,
+        # tail XOR with LE bytes of p[0] (A5,67) -> C6 CB; bitwise poly-0x07 CRC8(0x28, body)=0x04.
+        self.assertEqual(bc.rolling_xor_encrypt(body, 40).hex(), "117aa399c6cb")
         frame = bc.build_frame(body, 2, cli, is_connect=False)
+        self.assertEqual(frame.hex(), "0f00a56f117aa399c6cb04")
         self.assertEqual(frame[0], 0x0F)
         self.assertEqual(frame[1], 0x00)  # gap byte
         self.assertEqual(struct.unpack_from(">H", frame, 2)[0] ^ 0xA569, len(body))
@@ -209,6 +216,29 @@ class TestStringsSmartStreamUdp(unittest.TestCase):
         self.assertEqual(r.u16(), 100)
         with self.assertRaises(bc.ChecksumError):
             bc.udp_decode_datagram(f1[:-1] + bytes([f1[-1] ^ 0x80]))
+
+    def test_large_frame_requires_mode3_and_peek_prefix(self):
+        blob = os.urandom(70000)
+        big = bc.PacketWriter(2, 3).smartstream(blob).body()
+        self.assertGreater(len(big), 0xFFFF)
+        st = bc.SocketCipherState(is_server=True)
+        st.set_key_a(0x42)
+        with self.assertRaises(bc.PacketCodecError):
+            bc.build_frame(big, 2, st)
+        st2 = bc.SocketCipherState(is_server=True)
+        st2.set_key_a(0x42)
+        frame = bc.build_frame(big, 3, st2)
+        # 8-byte prefix is NOT enough for mode-3 min_total=9; 9-byte prefix must succeed.
+        self.assertIsNone(bc.peek_frame_length(frame[:8], 3, is_connect=False))
+        self.assertEqual(bc.peek_frame_length(frame[:9], 3, is_connect=False), len(frame))
+        self.assertEqual(bc.peek_frame_length(frame[:16], 3, is_connect=False), len(frame))
+        cli = bc.SocketCipherState(is_server=False)
+        cli.set_key_a(0x42)
+        pkt = bc.parse_frame(frame, 3, cli)
+        self.assertEqual(pkt.opcode, 2)
+        r = bc.PacketReader(pkt.payload, 3)
+        self.assertEqual(r.smartstream(), blob)
+        self.assertEqual(r.remaining, 0)
 
 
 if __name__ == "__main__":

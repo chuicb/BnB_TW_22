@@ -26,9 +26,32 @@ NAMES = {
         12: ('Login_RegisterAccount', '註冊新帳號（u8=1 + 5×str + 2×u32，對應 S→C 6）'),
         13: ('Lobby_StageEnter', '進入 Lobby/Session 階段通知（空負載，sub_4BF661/0x4C1944）'),
         14: ('Ping_KeepAlive', '心跳（u32 timeGetTime, u32 counter，sub_5AA9CC）'),
+        16: ('Chat_Public', '公開聊天/一般喇叭（str msg，經 filterstr 過濾；防洗頻累計 6 次禁言 30 秒 CantChat30Sec，sub_4AD598）'),
+        20: ('Chat_Whisper', '密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg）'),
+        21: ('Room_Invite', '邀請入房（u16 roomNo, u32 roomId, str 目標暱稱, [u8 flag]，CChattingStage::sub_4B4F83 / CPrepareStage::sub_4DB16C）'),
         31: ('Handshake_AccountList', '帳號清單（u8 count≤2，每筆 encStr(0x11223344)+encStr(0x44332211)，sub_5D8494）'),
+        67: ('Lobby_QuickJoin', '大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4）'),
         70: ('UserInfo_Request', '查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult）'),
+        71: ('User_WhereIs', '查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71）'),
+        72: ('Chat_MegaphoneColor', '彩色喇叭（u8 1..5 喇叭種類, u8 15=喇叭道具類型, str msg，sub_4A3E36；無庫存彈 CNoSpeakerDlg）'),
+        76: ('Lobby_JoinRoom', '加入房間（u16 roomNo, u32 roomId, [u8 128旗標]，sub_4C4D93）'),
+        79: ('Room_UpdateSetting', '房長修改房間設定（str, u8, u8 count…，sub_4C070B）'),
+        80: ('Lobby_RoomAction80', '大廳房間操作（u16，sub_4A496F）'),
+        81: ('Room_CreateOrEnterNormal', '一般大廳建立/進入房間（u8 玩家數 + 每玩家配備檢查，CNormalLobbyStrategy::sub_4CCCE2）'),
+        91: ('Room_BanVoteStart', '發起強制退場投票（u32 目標UID, u8 原因，sub_4B4A3E / sub_4DAE65；SureToBan）'),
+        92: ('Room_BanVoteCast', '強制退場投票表決（u32 目標UID, u8 是否同意，sub_4B3310；BanAgree）'),
+        94: ('Room_SetTitle', '修改房間名稱（str 房名，InvalidRoomName / CurseWarnMsg）'),
+        97: ('Chat_SecondaryTab', '第二聊天分頁訊息（str msg，sub_4AD598）'),
+        136: ('Game_MapAction', '地圖腳本動作同步（u16 actionType, raw[20]，sub_578D03；CMapActionCreateScriptObj 等）'),
+        137: ('Game_ObjInteract', '遊戲物件/NPC/外魂互動（u16 objId, u32 arg，sub_579EE3）'),
+        141: ('Game_ObjGridSync', '遊戲物件（魂/怪物）格點移動同步（u8 objIdx, u8 y, u8 x，sub_58585E）'),
+        142: ('Game_TileUpdate', '地圖格子/道具狀態更新（u8 slot, u8 b1, u8 b2, u8 b3，sub_4E8A8A）'),
+        143: ('Game_ItemEvent', '遊戲道具事件/黃金旗（str itemKey 如 Item/ItemGoldFlag, u8 idx, u8 val，sub_587967）'),
+        145: ('Game_LoadReadyAck', '回覆 S→C 182 遊戲載入/開局確認（u8=1，sub_4EA141）'),
         146: ('PTimebombClient', '時間炸彈活動（C→S，u8 cmd...）'),
+        147: ('Game_UdpFallbackSync', 'UDP 對等節點逾時回退 TCP（u8 peerInfo, u32 elapsedMs, u8 flag，CUDPPeerMan::sub_57BEF6）'),
+        148: ('Game_PlayerStateEvent', '角色受困/死亡/復活等狀態事件（u8 slot(-1=自己), u32 uid, u8 code(0/5/7…)，sub_4EAB99）'),
+        150: ('Room_GameStartAck', '準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3）'),
         265: ('Challenge265_Internal', '內部觸發'),
         278: ('Resource_TableRequest', '請求伺服器下發 fxstock/stringtable/packagemap（空負載，sub_59449A）'),
         320: ('Challenge265_Reply', '回覆 S→C 265（u32, str, u32，sub_4BB408）'),
@@ -36,8 +59,8 @@ NAMES = {
     },
     'S2C': {
         0: ('Stage_Virt180_Or_UDP0', '基底槽 +180 / UDP 遊戲同步 0'),
-        1: ('Handshake_StageB_1', '握手第二階段切換後封包 1（sub_5D7E8E）'),
-        2: ('Handshake_StageB_2', '握手第二階段（sub_5D00B9）/ UDP 登入同步'),
+        1: ('Sync_multisvr', 'Stage B 資源同步：multisvr 伺服器群組清單（u8 hasUpdate + SmartStream，sub_5D7E8E）'),
+        2: ('Sync_csysstr', 'Stage B 資源同步：csysstr 系統字串表（u8 hasUpdate + SmartStream，sub_5D00B9）/ UDP 登入同步'),
         4: ('Login_Result', '登入結果（0=成功+頻道清單, 1=帳密錯誤, 2=重複登入, 3=未知失敗, 4=鎖定）'),
         5: ('Login_CheckIdResult', '註冊檢查帳號可用性（0=可用, 1=已存在, 2=檢查中錯誤）'),
         6: ('Login_RegisterIdResult', '註冊帳號結果（0=成功, 1=已存在, 2=註冊失敗）'),
@@ -47,27 +70,50 @@ NAMES = {
         13: ('Stage_Virt192', 'Stage 虛擬槽 +192'),
         14: ('Stage_Virt200', 'Stage 虛擬槽 +200'),
         15: ('Stage_Common_15', '通用狀態封包 15'),
+        16: ('Lobby_EnterInfo', '進入大廳完成資訊（u8 world, u8 ch, 6×u32, str 暱稱…；切換 stage=14，sub_4BB82A；注意與 C→S 16 聊天不同）'),
+        17: ('Stage_Enter16', '切換至 stage 16（無負載，sub_4B96E5）'),
         19: ('Stage_Virt220', 'Stage 虛擬槽 +220'),
-        21: ('Chat_Or_Stage_Msg', '聊天/系統訊息（依 Stage；常見為 str, str, u8 或 str, u8）'),
+        20: ('Ranking_Top10', '排行榜前 10 名（u8 n × (u32, u16)，sub_4B9D2B；注意與 C→S 20 密語不同）'),
+        21: ('Chat_Broadcast', '聊天/系統廣播（sub_4B070C：str from；若 from 以 "//" 開頭再讀 str msg；u8 colorFlag≠0 為金黃公告）'),
         22: ('Stage_Virt212', 'Stage 虛擬槽 +212'),
+        24: ('Chat_WhisperNotify', '密語通知/不在同頻道（u8 code, str nick，sub_4AE106；NotInSameChannel）'),
+        25: ('Room_InviteNotify', '房間邀請/邀請房已解散通知（ReceiveInvite / RoomDestroyed / ReceiveInviteExchange）'),
+        27: ('Event_Notice', '活動公告（u8, str，sub_4AC9BE；eventGoldFlag / eventCoupon）'),
         32: ('Stage_Virt224', 'Stage 虛擬槽 +224'),
         33: ('Stage_Virt216', 'Stage 虛擬槽 +216'),
         34: ('Quest_Dialog_34', '任務/訊息對話框廣播（sub_46C2AD）'),
         48: ('Room_ListOrUpdate', '房間列表/狀態更新'),
         52: ('SelectServer_Ping', '選伺服器 Ping 回覆（u32）'),
-        53: ('Handshake_StageB_53', '握手第二階段（sub_5C8BE3）'),
+        53: ('Sync_filterstr', 'Stage B 資源同步：filterstr 禁語過濾表（u8 hasUpdate + SmartStream，sub_5C8BE3）'),
         59: ('Login_Extra_59', '登入階段額外資訊（u8, str）'),
         60: ('Login_Extra_60', '登入階段額外資訊（u32, str）'),
         61: ('Login_Extra_61', '登入階段通知（無負載）'),
         70: ('PUserInfoResult', '玩家個人資訊查詢結果（CPacket 模板，~130 欄位）'),
+        71: ('User_WhereIsResult', '玩家位置查詢結果（u8 state，sub_4ACB63：LoginServer / UsingChannelWaitRoom / UsingGameNow / Exchange / Practice）'),
+        79: ('Room_CreateResult', '建立房間結果（u8 code；SameRoomExist / NoEmptySlot / CantCreateRoom / NoAuthority）'),
+        80: ('Room_JoinResult', '加入房間結果（u8 code；WrongPassword / CantJoinRoom / InvalidGrade / InvalidLucci）'),
+        81: ('Room_EnterCheckResult', '進房裝備/等級檢查結果（u8 code；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）'),
+        93: ('Room_TitleChanged', '房間名稱/資訊變更通知（str, str；RoomInfoChanged）'),
         102: ('Buddy_List', '好友名單'),
         103: ('Buddy_Update', '好友狀態更新'),
+        110: ('Room_BanVotePrompt', '彈出強制退場投票（u32, str，sub_4D54B1；BanAgree）'),
+        111: ('Room_BanVoteResult', '強制退場投票結果（u8 code，sub_4DCA51；SendBanMsg / ProcessBanMsg / BanUser / CannotBan / BanReflect）'),
+        113: ('Room_GameStartFail', '開局失敗/地圖無效返回大廳（無負載，sub_4D9F8A；InvalidMapReturnToLobby）'),
+        116: ('Room_ChiefAbuseWarning', '濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay）'),
+        117: ('Room_KickNoChief', '無房主導致離開房間（無負載；BanCauseNoChief）'),
+        118: ('Ladder_MatchWait', '天梯配對等待（無負載，sub_4D62E7；LadderWait）'),
+        119: ('Ladder_MatchCancel', '天梯配對取消（無負載，sub_4D639F；LadderCancel）'),
+        120: ('Event_BonusRates', '活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom）'),
+        124: ('Room_StartCheckFail', '開局檢查失敗（u8 code，sub_4D645F；InvalidTMItem / InvalidGachapon / InvalidLucci / InvalidGrade）'),
+        182: ('Game_LoadReadyReq', '遊戲載入/開局確認請求（無負載 → 客戶端回 C→S 145 u8=1，CGameStage::sub_4F672F）'),
         183: ('PTimebombServer', '時間炸彈活動（S→C 模板封包：u32 type, [u32 val]）'),
         185: ('Stage_Virt296', 'Stage 虛擬槽 +296'),
-        189: ('Handshake_DynamicImgInfo', '下發 fxdynimginfo.ssd 動態圖片資源'),
+        189: ('Sync_fxdynimginfo', 'Stage B 資源同步：fxdynimginfo.ssd 動態圖片資源（u8 hasUpdate；TW 無此檔故為 0）'),
+        191: ('AntiHack_Kick', '外掛偵測斷線通知（u8 code，sub_4AD3CA；BannedByHack / BannedByHack2）'),
         198: ('Couple_Shop_198', '情侶/商城對話框廣播'),
         213: ('Stage_Virt240', 'Stage 虛擬槽 +240'),
         220: ('GuildBasket_220', '公會/彩蛋籃對話框廣播（sub_5447F0）'),
+        231: ('Room_PasswordChangeResult', '房間密碼變更結果（u8 code，sub_4D3FD6；PwdChangedSuccess / PwdChangeFailed）'),
         232: ('Stage_Virt248', 'Stage 虛擬槽 +248'),
         246: ('MyPage_246', '個人資訊窗廣播（sub_5E369D）'),
         257: ('UserMarket_Dialog_257', '拍賣中心對話框廣播'),
@@ -168,6 +214,39 @@ def extract_s2c_layout(r):
     return fields
 
 
+def load_func_owners():
+    """Map function address -> demangled C++ class name from RTTI vftables,
+    then propagate unambiguous class ownership up to 2 caller levels via callers_map.json."""
+    vt_path = os.path.join(CACHE_DIR, 'vftables.json')
+    owners = {}
+    if os.path.exists(vt_path):
+        for vt in json.load(open(vt_path)):
+            cls = vt.get('demangled', '')
+            if vt.get('offset') != 0 or not cls:
+                continue
+            for slot in vt.get('slots', []):
+                if isinstance(slot, int) and slot >= 0x401000:
+                    owners.setdefault(slot, cls)
+    cm_path = os.path.join(CACHE_DIR, 'callers_map.json')
+    if os.path.exists(cm_path):
+        rev = json.load(open(cm_path))
+        for _ in range(2):
+            added = 0
+            for k, callers in rev.items():
+                fa = int(k, 16)
+                if fa in owners:
+                    continue
+                cand = {owners[int(c, 16)] for c in callers if int(c, 16) in owners}
+                # Only propagate when all owning callers agree on a single class
+                # (excludes shared network/string helpers).
+                if len(cand) == 1:
+                    owners[fa] = next(iter(cand))
+                    added += 1
+            if not added:
+                break
+    return owners
+
+
 def handler_csys_hints(fa, depth=0, seen=None):
     if seen is None:
         seen = set()
@@ -187,7 +266,9 @@ def main():
     s2c_raw = json.load(open(os.path.join(CACHE_DIR, 's2c_packets.json')))
     sd = json.load(open(os.path.join(CACHE_DIR, 'stage_dispatch.json')))
     csys = json.load(open(os.path.join(REPO_ROOT, 'protocol', 'csysstr.json')))
-    csys_norm = {k[1:]: v for k, v in csys.items()}
+    csys_exact = dict(csys)
+    csys_norm = {k.lower(): v for k, v in csys.items()}
+    func_owners = load_func_owners()
 
     ops = {i: {'opcode': i, 'hex': f'0x{i:02X}', 'c2s': [], 's2c': []} for i in range(0, 345)}
     dynamic_c2s = []
@@ -200,8 +281,13 @@ def main():
             if not p['sent'] and not p['writes']:
                 continue
             op = p['op']
+            proto = p['proto']
+            # CSendPacketBase::ctor_2 (0x695D70, mode=2) is sent via CClientSocket::sub_578B32
+            # -> sub_699E70 -> sub_695E20: Normal (u16 opcode) framing, never Connect.
+            if proto == 'BASE':
+                proto = 'TCP'
             if isinstance(op, int) and 0 <= op <= 344:
-                c2s_groups[(p['proto'], op)].append((fa, p))
+                c2s_groups[(proto, op)].append((fa, p))
             else:
                 dynamic_c2s.append({'func': fa_hex, 'sig': fobj['sig'][:100], 'op_expr': str(op),
                                     'writes': len(p['writes']), 'sent': p['sent']})
@@ -215,9 +301,13 @@ def main():
             if sig not in variants:
                 variants[sig] = {'fields': lay, 'sites': [], 'modes': set(), 'sent_count': 0}
             variants[sig]['sites'].append(f'0x{fa:X}')
-            csig = funcs[fa]['sig'].split('(')[0].strip() if fa in funcs else fa_hex
+            csig = funcs[fa]['sig'].split('(')[0].strip() if fa in funcs else f'sub_{fa:X}'
+            owner = func_owners.get(fa)
+            variants[sig].setdefault('owners', [])
+            if owner and owner not in variants[sig]['owners']:
+                variants[sig]['owners'].append(owner)
             variants[sig].setdefault('callers', [])
-            cs_full = f"{csig}@0x{fa:X}"
+            cs_full = f"{owner + '::' if owner and '::' not in csig else ''}{csig}@0x{fa:X}"
             if cs_full not in variants[sig]['callers']:
                 variants[sig]['callers'].append(cs_full)
             if p['sent']:
@@ -238,6 +328,18 @@ def main():
                 'callers': v.get('callers', [])[:10],
                 'fields': v['fields']
             })
+        entry_owners = sorted({func_owners[fa] for fa, _p in items if fa in func_owners})
+        if entry_owners:
+            entry['owner_classes'] = entry_owners
+        c2s_h = []
+        for fa, _p in items:
+            c2s_h += handler_csys_hints(fa)
+        c2s_h = list(dict.fromkeys(c2s_h))[:10]
+        if c2s_h:
+            entry['csys_hints'] = [
+                {'key': h, 'text': (csys_exact.get(h) or csys_norm.get(h.lower(), ''))[:80]}
+                for h in c2s_h
+            ]
         ops[op]['c2s'].append(entry)
 
     # S2C
@@ -302,9 +404,13 @@ def main():
                     hfa = int(m.group(1), 16)
                     if hfa not in (0x697510, 0x4BDBF5):
                         hints += handler_csys_hints(hfa)
+                        if hfa in func_owners:
+                            obj.setdefault('s2c_handler_classes', set()).add(func_owners[hfa])
+        if 's2c_handler_classes' in obj:
+            obj['s2c_handler_classes'] = sorted(obj.pop('s2c_handler_classes'))
         hints = list(dict.fromkeys(hints))[:10]
         if hints:
-            obj['csys_hints'] = [{'key': h, 'text': csys_norm.get(h, '')[:80]} for h in hints]
+            obj['csys_hints'] = [{'key': h, 'text': (csys_exact.get(h) or csys_norm.get(h.lower(), ''))[:80]} for h in hints]
 
     # Handshake specials
     handshake_extra = {

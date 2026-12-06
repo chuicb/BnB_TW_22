@@ -421,6 +421,10 @@ def build_frame(body: bytes, mode: int, state: SocketCipherState, is_connect: bo
     ctr = state.ctr_s
     chk = state.send_check_byte()
     blen = len(body)
+    if lay.len_size == 2 and blen > 0xFFFF:
+        raise PacketCodecError(
+            f"body length {blen} exceeds 16-bit length field in mode {mode}; use mode 3 (u32 length)"
+        )
     total = lay.overhead + blen
     buf = bytearray(total)
     buf[0] = chk
@@ -515,7 +519,9 @@ def parse_frame(frame: bytes, mode: int, state: SocketCipherState, is_connect: b
             raise ChecksumError(f"CRC-8 mismatch: got 0x{got_crc:02X}, expected 0x{calc_crc:02X}")
 
     op_len = 1 if is_connect else 2
-    opcode = body[0] if is_connect else struct.unpack_from(">H", body, 0)[0]
+    # Opcode itself is written via at_u8/at_u16 (sub_695650 -> vft+68), so modes 1/2 apply
+    # scalar XOR (^0x5A / ^0xA569) BEFORE rolling XOR; sub_6963B0/sub_697510 undo it on read.
+    opcode = decode_u8(body[:1], mode) if is_connect else decode_u16(body[:2], mode)
     if advance:
         state.ctr_r = (state.ctr_r + state.step_r) & MASK32
     return DecodedPacket(
@@ -568,7 +574,9 @@ class PacketWriter:
         self.buf += smartstream_encode_packet(payload, self.mode); return self
 
     def body(self) -> bytes:
-        hdr = bytes([self.opcode & 0xFF]) if self.is_connect else struct.pack(">H", self.opcode & 0xFFFF)
+        # sub_695650 writes opcode through at_u16/at_u8 -> scalar XOR applies in modes 1/2.
+        hdr = (encode_u8(self.opcode & 0xFF, self.mode) if self.is_connect
+               else encode_u16(self.opcode & 0xFFFF, self.mode))
         return hdr + bytes(self.buf)
 
     def build(self, state: SocketCipherState) -> bytes:

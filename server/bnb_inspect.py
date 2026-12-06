@@ -1,0 +1,1076 @@
+#!/usr/bin/env python3
+"""
+BnB TW — Wire Frame / PCAP / Log Inspector (stdlib only)
+========================================================
+Decodes CA.exe wire frames using bnb_codec + protocol/opcodes.json + bnb_resources.
+
+Examples:
+  # Decode hex frame(s) (S->C post-Stage-A Normal mode 3)
+  python3 server/bnb_inspect.py --hex "eb0096ca..." --dir s2c --mode 3 --key-a 0x5c
+
+  # Decode a Wireshark/tcpdump capture (.pcap or .pcapng), incl. TCP reassembly & UDP
+  python3 server/bnb_inspect.py capture.pcap --port 8510 --resync
+
+  # Decode Frida / x64dbg hex logs from stdin
+  cat frida.log | python3 server/bnb_inspect.py --dir c2s --mode 2
+
+  # Machine-readable JSON output
+  python3 server/bnb_inspect.py capture.pcap --json > decoded.json
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import ipaddress
+import json
+import os
+import re
+import socket
+import struct
+import sys
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bnb_codec as bc
+import bnb_resources as br
+
+REPO_ROOT = br.REPO_ROOT
+
+
+# ===========================================================================
+# 1. Payload field decoding (verified specials + opcodes.json backtracking)
+# ===========================================================================
+
+_COND_RE = re.compile(r"f#(\d+)\([^)]*\)\s*(==|!=|<=|>=|<|>)\s*(.+)")
+
+
+def _parse_int(tok: str) -> Optional[int]:
+    tok = tok.strip().rstrip(")")
+    if re.fullmatch(r"0x[0-9A-Fa-f]+", tok):
+        return int(tok, 16)
+    if re.fullmatch(r"-?\d+", tok):
+        return int(tok)
+    return None
+
+
+def _eval_cond(expr: str, values: Dict[int, Any]) -> Optional[bool]:
+    """Return True/False if decidable, None if RHS references runtime client memory."""
+    m = _COND_RE.search(expr)
+    if not m:
+        return None
+    ref = int(m.group(1))
+    op_s = m.group(2)
+    rhs_s = m.group(3).strip()
+    if ref not in values:
+        return None
+    lhs = values[ref]
+    if isinstance(lhs, (bytes, str)):
+        return None
+    rhs = _parse_int(rhs_s)
+    if rhs is None:
+        # e.g. [*u32(dword_929A7C)+64032] (localSlot) -> unknown at rest
+        if rhs_s in ("0", "1"):
+            rhs = int(rhs_s)
+        else:
+            return None
+    if op_s == "==":
+        return lhs == rhs
+    if op_s == "!=":
+        return lhs != rhs
+    if op_s == "<":
+        return lhs < rhs
+    if op_s == ">":
+        return lhs > rhs
+    if op_s == "<=":
+        return lhs <= rhs
+    if op_s == ">=":
+        return lhs >= rhs
+    return None
+
+
+def _identify_smartstream(op: int, payload: bytes) -> Optional[str]:
+    try:
+        if op == 2:
+            d = br.decode_csysstr(payload)
+            return f"csysstr ({len(d)} strings)"
+        if op == 1:
+            d = br.decode_multisvr(payload)
+            return f"multisvr ({len(d['groups'])} groups, {len(d['servers'])} servers: {d['servers']})"
+        if op == 53:
+            d = br.decode_filterstr(payload)
+            return f"filterstr ({len(d)} banned words)"
+        if len(payload) >= 2:
+            n = struct.unpack_from("<H", payload, 0)[0]
+            if 0 < n < 1000:
+                try:
+                    st = br.decode_stringtable(payload)
+                    return f"stringtable ({len(st)} items)"
+                except Exception:
+                    pass
+    except Exception:
+        return None
+    return None
+
+
+class PayloadDecoder:
+    def __init__(self, db_path: Optional[str] = None):
+        path = db_path or os.path.join(REPO_ROOT, "protocol", "opcodes.json")
+        with open(path, "r", encoding="utf-8") as fp:
+            self.ops: Dict[str, Any] = json.load(fp).get("opcodes", {})
+
+    def decode(self, op: int, payload: bytes, mode: int, direction: str,
+               is_connect: bool = False) -> Dict[str, Any]:
+        special = self._decode_special(op, payload, mode, direction, is_connect)
+        if special is not None:
+            return special
+        entry = self.ops.get(str(op), {})
+        group_key = "c2s" if direction == "c2s" else "s2c"
+        candidates = [e for e in entry.get(group_key, []) if e.get("proto") != "UDP"]
+        if mode == 0 and entry.get(group_key):
+            udp_c = [e for e in entry[group_key] if e.get("proto") == "UDP"]
+            if udp_c:
+                candidates = udp_c + candidates
+        best = None
+        for e in candidates:
+            for v in e.get("variants", []):
+                res = self._walk_variant(v["fields"], payload, mode)
+                if res is None:
+                    continue
+                rem = len(payload) - res["consumed"]
+                score = (rem == 0, -rem)
+                if best is None or score > best[0]:
+                    best = (score, res, e.get("name", ""))
+                    if rem == 0:
+                        break
+            if best and best[0][0]:
+                break
+        if best is None:
+            # No variant walked to completion: show the longest partial prefix across variants.
+            partial_best = None
+            for e in candidates:
+                for v in e.get("variants", []):
+                    res = self._walk_variant(v["fields"], payload, mode)
+                    if res is not None and (partial_best is None or res["consumed"] > partial_best[0]["consumed"]):
+                        partial_best = (res, e.get("name", f"OP_{op}"))
+            if partial_best is not None:
+                res, name = partial_best
+                res["name"] = name
+                res["total"] = len(payload)
+                return res
+            return {
+                "name": (candidates[0]["name"] if candidates else f"OP_{op}"),
+                "fields": [], "consumed": 0, "total": len(payload),
+                "raw_payload_hex": payload.hex(), "note": "no matching layout in opcodes.json",
+            }
+        _, res, name = best
+        res["name"] = name
+        res["total"] = len(payload)
+        if res["consumed"] < len(payload):
+            res["trailing_hex"] = payload[res["consumed"]:].hex()
+        return res
+
+    def _walk_variant(self, fields: List[Dict[str, Any]], payload: bytes, mode: int) -> Optional[Dict[str, Any]]:
+        # Backtracking walk so fields gated on unknown runtime conditions (e.g. localSlot) can be skipped/taken.
+        memo_fail = set()
+
+        def rec(i: int, pos: int, values: Dict[int, Any], out: List[Dict[str, Any]]) -> Optional[Tuple[int, List[Dict[str, Any]]]]:
+            if i >= len(fields):
+                return pos, out
+            key = (i, pos)
+            if key in memo_fail:
+                return None
+            f = fields[i]
+            t = f["type"]
+            conds = f.get("conds") or []
+            must_skip = False
+            unknown_cond = False
+            for c in conds:
+                ev = _eval_cond(c, values)
+                if ev is False:
+                    must_skip = True
+                    break
+                if ev is None:
+                    unknown_cond = True
+            if must_skip:
+                r = rec(i + 1, pos, values, out)
+                if r is None:
+                    memo_fail.add(key)
+                return r
+
+            parsed = self._read_one(f, payload, pos, mode)
+            if parsed is None:
+                if unknown_cond:
+                    r = rec(i + 1, pos, values, out)
+                    if r is not None:
+                        return r
+                memo_fail.add(key)
+                return None
+            new_pos, item = parsed
+            values2 = dict(values)
+            values2[f.get("idx", item["idx"])] = item.get("num")
+            out2 = out + [item]
+            r_take = rec(i + 1, new_pos, values2, out2)
+            r_skip = rec(i + 1, pos, values, out) if unknown_cond else None
+            r = r_take
+            if r_skip is not None and (r_take is None or r_skip[0] > r_take[0]):
+                r = r_skip
+            if r is None:
+                memo_fail.add(key)
+            return r
+
+        # Assign synthetic indices for C2S fields (which have no idx)
+        norm_fields = []
+        for idx, f in enumerate(fields, 1):
+            g = dict(f)
+            g.setdefault("idx", idx)
+            norm_fields.append(g)
+        ans = rec(0, 0, {}, [])
+        if ans is not None:
+            pos, items = ans
+            return {"fields": items, "consumed": pos}
+        # Truncated packet: decode as much of the prefix as possible and report where it stopped.
+        pos, items, values = 0, [], {}
+        for f in norm_fields:
+            if any(_eval_cond(c, values) is False for c in (f.get("conds") or [])):
+                continue
+            parsed = self._read_one(f, payload, pos, mode)
+            if parsed is None:
+                return {
+                    "fields": items, "consumed": pos,
+                    "error": f"underflow/mismatch at field #{f['idx']} ({f['type']}) offset {pos}/{len(payload)}",
+                }
+            pos, item = parsed
+            values[f["idx"]] = item.get("num")
+            items.append(item)
+        return {"fields": items, "consumed": pos}
+
+    def _read_one(self, f: Dict[str, Any], payload: bytes, pos: int, mode: int):
+        r = bc.PacketReader(payload[pos:], mode)
+        t = f["type"]
+        idx = f.get("idx", 0)
+        member = f.get("detail", "")
+        if member.startswith(" -> "):
+            member = member[4:]
+        try:
+            if t in ("u8", "w_u8"):
+                v = r.u8()
+                disp: Any = v
+                args = f.get("args") or []
+                if args and _parse_int(str(args[0])) is not None:
+                    disp = f"{v} (const {args[0]})"
+                item = {"idx": idx, "type": "u8", "value": disp, "num": v}
+            elif t in ("u16", "w_u16"):
+                v = r.u16()
+                item = {"idx": idx, "type": "u16", "value": v, "num": v}
+            elif t in ("u32", "w_u32"):
+                v = r.u32()
+                item = {"idx": idx, "type": "u32", "value": f"{v} (0x{v:08X})", "num": v}
+            elif t in ("u64", "w_u64"):
+                v = r.u64()
+                item = {"idx": idx, "type": "u64", "value": f"{v} (0x{v:016X})", "num": v}
+            elif t in ("str", "w_str", "cpstr"):
+                raw = r.string_bytes()
+                txt = raw.decode("cp950", errors="replace")
+                item = {"idx": idx, "type": "str", "value": txt, "num": None}
+            elif t in ("encstr", "w_encstr"):
+                args = f.get("args") or []
+                seed = _parse_int(str(args[1])) if len(args) > 1 else 0x11223344
+                if seed is None:
+                    seed = 0x11223344
+                raw = r.encstring_bytes(seed)
+                item = {"idx": idx, "type": f"encstr(0x{seed:08X})",
+                        "value": raw.decode("cp950", errors="replace"), "num": None}
+            elif t in ("smartstream", "w_ss", "ss"):
+                raw = r.smartstream()
+                item = {"idx": idx, "type": "smartstream", "value": f"<{len(raw)}B decompressed>",
+                        "smartstream_len": len(raw), "num": len(raw)}
+            elif t in ("raw", "w_raw"):
+                n = None
+                if t == "raw":
+                    m = re.search(r"'(\d+)'\]\s*$", f.get("detail", ""))
+                    if m:
+                        n = int(m.group(1))
+                    member = ""
+                else:
+                    args = f.get("args") or []
+                    if len(args) > 1:
+                        n = _parse_int(str(args[1]))
+                if n is None:
+                    n = len(payload) - pos  # consume rest for dynamic trailing raw block
+                if n < 0 or r.remaining < n:
+                    return None
+                raw = r.raw(n)
+                item = {"idx": idx, "type": f"raw[{n}]", "value": raw.hex(), "num": None}
+            elif t in ("loop_begin", "loop_end") or t.startswith("at_"):
+                return pos, {"idx": idx, "type": t, "value": "", "num": None}
+            else:
+                return None
+        except bc.PacketCodecError:
+            return None
+        if member:
+            item["member"] = member
+        if f.get("conds"):
+            item["cond"] = " && ".join(f["conds"])
+        return pos + r.pos, item
+
+    # -----------------------------------------------------------------------
+    # Hand-verified layouts (TW region=8: Feat(6)=F, Feat(9)=T, Feat(17)=T)
+    # -----------------------------------------------------------------------
+    def _decode_special(self, op: int, payload: bytes, mode: int, direction: str,
+                        is_connect: bool) -> Optional[Dict[str, Any]]:
+        r = bc.PacketReader(payload, mode)
+        out: List[Dict[str, Any]] = []
+
+        def add(name: str, typ: str, val: Any, num: Any = None):
+            out.append({"idx": len(out) + 1, "name": name, "type": typ,
+                        "value": val, "num": val if num is None and isinstance(val, int) else num})
+
+        try:
+            if is_connect and direction == "s2c":
+                st = r.u8()
+                add("status", "u8", st)
+                if st != 0:
+                    return None
+                a3 = r.i16(); add("a3", "i16", a3)
+                a4 = r.i16(); add("a4", "i16", a4)
+                key_a = r.u32(); add("newKeyA", "u32", f"{key_a} (0x{key_a:08X})", key_a)
+                add("msg", "str", r.string())
+                if a4 not in (-1, -2):
+                    ext = r.u8(); add("extFlag", "u8", ext)
+                    if ext == 1:
+                        add("ext.u8", "u8", r.u8())
+                        add("ext.msg", "str", r.string())
+                        add("ext.val", "u32", r.u32())
+                        add("ext.bool", "u8", r.u8())  # Region(4)=F, Feat(5)=F in TW
+                return self._finish("StageA_ServerHello (sub_5D86DD)", out, r, payload, {"key_a": key_a & 0xFF, "next_s2c_mode": 3})
+
+            if direction == "s2c" and op in (189, 2, 1, 53):
+                names = {189: "Sync_fxdynimginfo", 2: "Sync_csysstr", 1: "Sync_multisvr", 53: "Sync_filterstr"}
+                has = r.u8(); add("hasUpdate", "u8", has)
+                if has:
+                    raw = r.smartstream()
+                    kind = _identify_smartstream(op, raw) or "unknown SmartStream"
+                    add("smartstream", "smartstream", f"<{len(raw)}B: {kind}>", len(raw))
+                return self._finish(names[op], out, r, payload)
+
+            if direction == "s2c" and op == 4:
+                code = r.u8(); add("code", "u8", code)
+                if code == 0:
+                    add("loginKeyVer", "u16", r.u16())
+                    n_acct = r.u8(); add("accountCount", "u8", n_acct)
+                    if n_acct > 2:
+                        return None
+                    for i in range(n_acct):
+                        p = f"acct[{i}]"
+                        add(p + ".f12", "u32", r.u32())
+                        ip_v = r.u32(); add(p + ".ip", "u32", socket.inet_ntoa(struct.pack(">I", ip_v)), ip_v)
+                        add(p + ".portOrSvc", "u32", r.u32())
+                        add(p + ".sessionKey1", "u32", f"0x{r.u32():08X}")
+                        add(p + ".accountId", "str", r.string())
+                        add(p + ".f21", "u8", r.u8())
+                        add(p + ".sessionKey2", "u32", f"0x{r.u32():08X}")
+                        add(p + ".nickOrToken", "str", r.string())
+                        add(p + ".f26", "u32", r.u32())
+                        add(p + ".f28", "u8", r.u8())
+                        add(p + ".f30", "u16", r.u16())
+                        add(p + ".f31", "u8", r.u8())
+                        add(p + ".f33", "u8", r.u8())
+                        add(p + ".f35", "u8", r.u8())
+                        add(p + ".f37", "u32", r.u32())
+                        add(p + ".f39", "u16", r.u16())
+                    for g in ("g72", "g73", "g89", "g368"):
+                        add(g, "u8", r.u8())
+                    add("g512", "u16", r.u16())
+                    add("g668", "u8", r.u8())
+                    cnt = r.u32(); add("Feat9.count", "u32", cnt)
+                    if cnt > 10000:
+                        return None
+                    for i in range(cnt):
+                        p = f"Feat9[{i}]"
+                        add(p + ".id", "u32", r.u32())
+                        add(p + ".groupId", "u16", r.u16())
+                        add(p + ".flagA", "u8", r.u8())
+                        add(p + ".name", "str", r.string())
+                        add(p + ".flagB", "u8", r.u8())
+                elif code == 4:
+                    add("lock.u8", "u8", r.u8())
+                    add("lock.month", "u16", r.u16())
+                    add("lock.day", "u16", r.u16())
+                elif code == 5:
+                    n = r.u8(); add("cn.count", "u8", n)
+                    for i in range(n):
+                        add(f"cn[{i}]", "u8", r.u8())
+                return self._finish("Login_Result (sub_567400/566E08)", out, r, payload)
+
+            if direction == "s2c" and op == 7:
+                code = r.u8(); add("code", "u8", code)
+                if code not in (0, 2, 4, 5, 11):
+                    add("worldOrType", "u8", r.u8())
+                    add("channelRaw", "u32", r.u32())
+                    ip_v = r.u32(); add("serverIp", "u32", socket.inet_ntoa(struct.pack(">I", ip_v)), ip_v)
+                    add("serverPort", "u16", r.u16())
+                return self._finish("Channel_Redirect (sub_56C0C8)", out, r, payload)
+
+            if direction == "s2c" and op in (5, 6):
+                add("code", "u8", r.u8())
+                return self._finish("CheckId_Result" if op == 5 else "Register_Result", out, r, payload)
+
+            if direction == "c2s" and op == 0:
+                for i, nm in enumerate(("ver_fxdynimginfo", "ver_csysstr", "ver_multisvr", "clientBuild")):
+                    v = r.u32(); add(nm, "u32", f"0x{v:08X}", v)
+                return self._finish("StageB_ClientHello (sub_5A1E40)", out, r, payload)
+
+            if direction == "c2s" and op == 31:
+                n = r.u8(); add("count", "u8", n)
+                if not (1 <= n <= 2):
+                    return None
+                for i in range(n):
+                    add(f"acct[{i}].id", "encstr(0x11223344)", r.encstring_bytes(0x11223344).decode("cp950", "replace"))
+                    add(f"acct[{i}].secret", "encstr(0x44332211)", r.encstring_bytes(0x44332211).decode("cp950", "replace"))
+                return self._finish("Login_AccountList (sub_5D8494)", out, r, payload)
+
+            if direction == "c2s" and op == 11:
+                add("giBlob", "encstr(0x11223344)", r.encstring_bytes(0x11223344).decode("cp950", "replace"))
+                add("token", "encstr(0xAABBCCDD)", r.encstring_bytes(0xAABBCCDD).decode("cp950", "replace"))
+                add("mac16", "raw[16]", r.raw(16).hex())
+                add("loginFlag", "u32", r.u32())
+                return self._finish("Login_WebTokenAuth (sub_5D85A0)", out, r, payload)
+
+            if direction == "c2s" and op == 14:
+                add("timeGetTime", "u32", r.u32())
+                add("counter", "u32", r.u32())
+                return self._finish("Ping_KeepAlive (sub_5AA9CC)", out, r, payload)
+
+        except (bc.PacketCodecError, struct.error, OSError):
+            return None
+        return None
+
+    @staticmethod
+    def _finish(name: str, fields: List[Dict[str, Any]], r: bc.PacketReader,
+                payload: bytes, meta: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        consumed = len(payload) - r.remaining
+        res: Dict[str, Any] = {
+            "name": name, "fields": fields, "consumed": consumed, "total": len(payload),
+            "verified_layout": True,
+        }
+        if r.remaining:
+            # A verified layout with leftover bytes means our assumption (e.g. op 0 vs UDP) was wrong.
+            if name.startswith(("StageB", "Login_", "Ping_")):
+                return None
+            res["trailing_hex"] = payload[consumed:].hex()
+        if meta:
+            res["meta"] = meta
+        return res
+
+
+# ===========================================================================
+# 2. Stream frame decoder (state machine + optional mid-stream resync)
+# ===========================================================================
+
+@dataclass
+class DirectionStream:
+    direction: str                       # 'c2s' | 's2c'
+    state: bc.SocketCipherState
+    mode: int                            # preferred frame mode
+    is_connect: bool = False
+    buf: bytearray = field(default_factory=bytearray)
+    auto_mode: bool = True
+    resync: bool = False
+    frame_count: int = 0
+
+
+class SessionInspector:
+    """Tracks one TCP connection (or standalone hex stream) in both directions."""
+
+    def __init__(self, decoder: PayloadDecoder, s2c_mode: int = 0, c2s_mode: int = 2,
+                 key_a: Optional[int] = None, auto_mode: bool = True, resync: bool = False):
+        self.decoder = decoder
+        self.auto_mode = auto_mode
+        self.s2c = DirectionStream("s2c", bc.SocketCipherState(is_server=False), s2c_mode,
+                                   is_connect=(s2c_mode == 0), auto_mode=auto_mode, resync=resync)
+        self.c2s = DirectionStream("c2s", bc.SocketCipherState(is_server=True), c2s_mode,
+                                   is_connect=False, auto_mode=auto_mode, resync=resync)
+        if key_a is not None:
+            self.s2c.state.set_key_a(key_a)
+            self.c2s.state.set_key_a(key_a)
+        self.saw_stage_a = False
+
+    def _sync_key(self):
+        if self.s2c.state.synced:
+            self.c2s.state.key_a = self.s2c.state.key_a
+            self.c2s.state.synced = True
+
+    def feed(self, direction: str, data: bytes, ts: Optional[float] = None,
+             label: str = "") -> List[Dict[str, Any]]:
+        st = self.s2c if direction == "s2c" else self.c2s
+        st.buf.extend(data)
+        results = []
+        while st.buf:
+            self._sync_key()
+            attempt = self._try_parse_one(st)
+            if attempt is None:
+                break
+            frame, pkt, used_mode, used_conn, note = attempt
+            del st.buf[:len(frame)]
+            st.mode = used_mode
+            st.is_connect = used_conn
+            st.frame_count += 1
+            dec = self.decoder.decode(pkt.opcode, pkt.payload, used_mode, direction, used_conn)
+            meta = dec.get("meta") or {}
+            if "key_a" in meta:
+                self.s2c.state.set_key_a(meta["key_a"])
+                self.c2s.state.set_key_a(meta["key_a"])
+            if "next_s2c_mode" in meta and direction == "s2c":
+                self.s2c.mode = meta["next_s2c_mode"]
+                self.s2c.is_connect = False
+                self.saw_stage_a = True
+            rec = {
+                "ts": ts, "label": label, "direction": direction,
+                "mode": used_mode, "framing": "Connect" if used_conn else "Normal",
+                "opcode": pkt.opcode, "opcode_hex": f"0x{pkt.opcode:02X}",
+                "ctr": pkt.ctr, "check_byte": f"0x{pkt.check_byte:02X}",
+                "wire_len": len(frame), "payload_len": len(pkt.payload),
+                "decoded": dec,
+            }
+            if note:
+                rec["note"] = note
+            results.append(rec)
+        return results
+
+    def _try_parse_one(self, st: DirectionStream):
+        if len(st.buf) < 3:
+            return None
+        # 1. Preferred (mode, framing): if header declares a plausible frame that has not fully
+        #    arrived yet, WAIT for more bytes instead of misparsing a prefix as another mode.
+        pref_total = bc.peek_frame_length(bytes(st.buf[:16]), st.mode, st.is_connect)
+        if pref_total is not None and pref_total <= 0x1FFFE and pref_total > len(st.buf):
+            if not st.auto_mode or st.frame_count > 0 or st.direction == "s2c":
+                return None
+
+        if not st.auto_mode:
+            modes, conns = [st.mode], [st.is_connect]
+        else:
+            # Avoid checksum-less mode 0 except for the initial expected framing.
+            modes = list(dict.fromkeys([st.mode, 3, 2, 1]))
+            if st.mode == 0:
+                modes = [st.mode, 3, 2, 1]
+            conns = [st.is_connect]
+            if st.frame_count == 0:
+                conns = [st.is_connect, not st.is_connect]
+
+        for conn in conns:
+            for m in modes:
+                total = bc.peek_frame_length(bytes(st.buf[:16]), m, conn)
+                if total is None or total > len(st.buf) or total > 0x1FFFE:
+                    continue
+                frame = bytes(st.buf[:total])
+                trial = copy.copy(st.state)
+                try:
+                    pkt = bc.parse_frame(frame, m, trial, is_connect=conn)
+                except bc.PacketCodecError:
+                    if st.resync and not conn and m == st.mode:
+                        found = self._try_resync(st, frame, m)
+                        if found is not None:
+                            pkt, k = found
+                            st.state.ctr_r = (40 + 3 * (k + 1)) & 0xFFFFFFFF
+                            return frame, pkt, m, conn, f"resynced ctr=40+3*{k} ({40 + 3 * k})"
+                    continue
+                st.state.ctr_r = trial.ctr_r
+                st.state.key_a = trial.key_a
+                st.state.synced = trial.synced
+                note = f"auto mode={m} {'Connect' if conn else 'Normal'}" if (m != st.mode or conn != st.is_connect) else ""
+                return frame, pkt, m, conn, note
+        return None
+
+    def _try_resync(self, st: DirectionStream, frame: bytes, mode: int):
+        lay = bc._layout(mode, False)
+        blen = len(frame) - lay.overhead
+        if blen < 2:
+            return None
+        enc_body = frame[lay.body_off:lay.body_off + blen]
+        chk = frame[0]
+        # O(1) check-byte solve: ctr = 40 + 3*k, and 3 * 171 == 1 (mod 256).
+        # ((key_a + k2) ^ (kX + 40 + 3*k)) & 0xFF == chk  =>  unique k mod 256.
+        if st.direction == "s2c" and not st.state.synced:
+            k_residues = range(0, 256)
+        else:
+            kx = st.state.k1 if st.direction == "c2s" else st.state.k0
+            target = (chk ^ ((st.state.key_a + st.state.k2) & 0xFF)) & 0xFF
+            k0_res = ((target - ((kx + 40) & 0xFF)) * 171) & 0xFF
+            k_residues = (k0_res,)
+        for r0 in k_residues:
+            for k in range(r0, 50000, 256):
+                ctr = 40 + 3 * k
+                body = bc.rolling_xor_decrypt(enc_body, ctr)
+                if mode == 1:
+                    trailer = struct.unpack_from(">I", frame, len(frame) - 4)[0]
+                    if bc.crc32_bnb(ctr, body) != trailer:
+                        continue
+                elif mode in (2, 3):
+                    if bc.crc8_bnb(ctr & 0xFF, body) != frame[-1]:
+                        continue
+                else:
+                    continue
+                op = bc.decode_u16(body[:2], mode)
+                if op > 344:
+                    continue
+                pkt = bc.DecodedPacket(opcode=op, body=body, payload=body[2:], mode=mode,
+                                       is_connect=False, ctr=ctr, check_byte=chk, raw_frame=frame)
+                return pkt, k
+        return None
+
+
+# ===========================================================================
+# 3. UDP decoder
+# ===========================================================================
+
+def decode_udp_datagram(decoder: PayloadDecoder, data: bytes, ts: Optional[float] = None,
+                        label: str = "", direction: str = "c2s") -> List[Dict[str, Any]]:
+    out = []
+    try:
+        frames = bc.udp_decode_datagram(data)
+    except bc.PacketCodecError as exc:
+        return [{"ts": ts, "label": label, "transport": "UDP", "error": str(exc), "raw_hex": data.hex()}]
+    for fr in frames:
+        rec: Dict[str, Any] = {"ts": ts, "label": label, "transport": "UDP", "direction": direction,
+                               "wire_len": len(fr) + 2}
+        if len(fr) >= 4 and fr[0] in (0, 1, 4):
+            ptype, slot = fr[0], fr[1]
+            rec["peer_type"] = {0: "NAT", 1: "Game", 4: "PeerDC"}.get(ptype, str(ptype))
+            rec["peer_slot"] = slot
+            if ptype == 1 and len(fr) >= 4:
+                op = struct.unpack_from(">H", fr, 2)[0]
+                rec["opcode"] = op
+                rec["opcode_hex"] = f"0x{op:02X}"
+                rec["decoded"] = decoder.decode(op, fr[4:], 0, direction, False)
+            else:
+                rec["payload_hex"] = fr[2:].hex()
+        else:
+            rec["payload_hex"] = fr.hex()
+        out.append(rec)
+    return out
+
+
+# ===========================================================================
+# 4. Pure-stdlib PCAP / PCAPNG + IPv4/TCP/UDP reader
+# ===========================================================================
+
+@dataclass
+class CapturedSegment:
+    ts: float
+    src: str
+    sport: int
+    dst: str
+    dport: int
+    proto: int                  # 6=TCP, 17=UDP
+    seq: int
+    flags: int
+    payload: bytes
+
+
+def _parse_link_packet(linktype: int, pkt: bytes) -> Optional[Tuple[int, bytes]]:
+    if linktype == 1:  # Ethernet
+        if len(pkt) < 14:
+            return None
+        eth_type = struct.unpack_from(">H", pkt, 12)[0]
+        off = 14
+        while eth_type in (0x8100, 0x88A8, 0x9100) and len(pkt) >= off + 4:
+            eth_type = struct.unpack_from(">H", pkt, off + 2)[0]
+            off += 4
+        if eth_type != 0x0800:
+            return None
+        return eth_type, pkt[off:]
+    if linktype == 101:  # RAW IP
+        return 0x0800, pkt
+    if linktype == 113:  # Linux SLL
+        if len(pkt) < 16:
+            return None
+        return struct.unpack_from(">H", pkt, 14)[0], pkt[16:]
+    if linktype == 276:  # Linux SLL2
+        if len(pkt) < 20:
+            return None
+        return struct.unpack_from(">H", pkt, 0)[0], pkt[20:]
+    if linktype in (0, 108):  # BSD NULL / LOOP
+        if len(pkt) < 4:
+            return None
+        return 0x0800, pkt[4:]
+    return None
+
+
+def _parse_inet(eth_type: int, data: bytes, ts: float) -> Optional[CapturedSegment]:
+    if eth_type != 0x0800 or len(data) < 20:
+        return None
+    ver_ihl = data[0]
+    if (ver_ihl >> 4) != 4:
+        return None
+    ihl = (ver_ihl & 0xF) * 4
+    if len(data) < ihl:
+        return None
+    total_len = struct.unpack_from(">H", data, 2)[0]
+    frag = struct.unpack_from(">H", data, 6)[0]
+    if frag & 0x1FFF:  # non-first fragment: skip
+        return None
+    proto = data[9]
+    src = socket.inet_ntoa(data[12:16])
+    dst = socket.inet_ntoa(data[16:20])
+    end = min(len(data), total_len) if total_len >= ihl else len(data)
+    l4 = data[ihl:end]
+    if proto == 6 and len(l4) >= 20:
+        sport, dport, seq = struct.unpack_from(">HHI", l4, 0)
+        doff = (l4[12] >> 4) * 4
+        if doff < 20 or len(l4) < doff:
+            return None
+        flags = l4[13]
+        return CapturedSegment(ts, src, sport, dst, dport, proto, seq, flags, l4[doff:])
+    if proto == 17 and len(l4) >= 8:
+        sport, dport, ulen = struct.unpack_from(">HHH", l4, 0)
+        payload = l4[8:min(len(l4), ulen)] if ulen >= 8 else l4[8:]
+        return CapturedSegment(ts, src, sport, dst, dport, proto, 0, 0, payload)
+    return None
+
+
+def iter_capture_packets(blob: bytes) -> Iterator[CapturedSegment]:
+    if len(blob) < 4:
+        return
+    magic = blob[:4]
+    if magic == b"\x0a\x0d\x0d\x0a":
+        yield from _iter_pcapng(blob)
+        return
+    if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\x2b\xa1"):
+        endian, ns = "<", magic == b"\x4d\x3c\x2b\xa1"
+    elif magic in (b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
+        endian, ns = ">", magic == b"\xa1\xb2\x3c\x4d"
+    else:
+        raise ValueError("Not a pcap/pcapng file (bad magic)")
+    if len(blob) < 24:
+        return
+    linktype = struct.unpack_from(endian + "I", blob, 20)[0] & 0xFFFF
+    off = 24
+    div = 1e9 if ns else 1e6
+    while off + 16 <= len(blob):
+        ts_s, ts_f, incl, _orig = struct.unpack_from(endian + "IIII", blob, off)
+        off += 16
+        pkt = blob[off:off + incl]
+        off += incl
+        lp = _parse_link_packet(linktype, pkt)
+        if lp:
+            seg = _parse_inet(lp[0], lp[1], ts_s + ts_f / div)
+            if seg:
+                yield seg
+
+
+def _iter_pcapng(blob: bytes) -> Iterator[CapturedSegment]:
+    off = 0
+    endian = "<"
+    ifaces: List[Tuple[int, float]] = []  # (linktype, ts_divisor)
+    while off + 12 <= len(blob):
+        btype_raw = blob[off:off + 4]
+        if btype_raw == b"\x0a\x0d\x0d\x0a":
+            if off + 16 > len(blob):
+                break
+            bom = blob[off + 8:off + 12]
+            endian = "<" if bom == b"\x4d\x3c\x2b\x1a" else ">"
+            ifaces = []
+        btype, blen = struct.unpack_from(endian + "II", blob, off)
+        if blen < 12 or off + blen > len(blob):
+            break
+        body = blob[off + 8:off + blen - 4]
+        if btype == 1 and len(body) >= 8:  # IDB
+            linktype = struct.unpack_from(endian + "H", body, 0)[0]
+            div = 1e6
+            # options start at +8
+            ooff = 8
+            while ooff + 4 <= len(body):
+                ocode, olen = struct.unpack_from(endian + "HH", body, ooff)
+                oval = body[ooff + 4:ooff + 4 + olen]
+                if ocode == 9 and len(oval) >= 1:  # if_tsresol
+                    v = oval[0]
+                    div = float(2 ** (v & 0x7F)) if (v & 0x80) else float(10 ** v)
+                if ocode == 0:
+                    break
+                ooff += 4 + ((olen + 3) & ~3)
+            ifaces.append((linktype, div))
+        elif btype == 6 and len(body) >= 20:  # EPB
+            ifid, ts_hi, ts_lo, cap_len, _orig = struct.unpack_from(endian + "IIIII", body, 0)
+            if ifid < len(ifaces):
+                linktype, div = ifaces[ifid]
+                ts = ((ts_hi << 32) | ts_lo) / div
+                lp = _parse_link_packet(linktype, body[20:20 + cap_len])
+                if lp:
+                    seg = _parse_inet(lp[0], lp[1], ts)
+                    if seg:
+                        yield seg
+        elif btype == 3 and len(body) >= 4 and ifaces:  # SPB
+            linktype, _ = ifaces[0]
+            orig_len = struct.unpack_from(endian + "I", body, 0)[0]
+            lp = _parse_link_packet(linktype, body[4:4 + min(orig_len, len(body) - 4)])
+            if lp:
+                seg = _parse_inet(lp[0], lp[1], 0.0)
+                if seg:
+                    yield seg
+        off += blen
+
+
+# ===========================================================================
+# 5. TCP reassembly + capture processing
+# ===========================================================================
+
+@dataclass
+class TCPFlow:
+    client: Tuple[str, int]
+    server: Tuple[str, int]
+    inspector: SessionInspector
+    next_seq: Dict[str, Optional[int]] = field(default_factory=lambda: {"c2s": None, "s2c": None})
+    pending: Dict[str, Dict[int, bytes]] = field(default_factory=lambda: {"c2s": {}, "s2c": {}})
+
+
+def process_capture(segs: Iterator[CapturedSegment], decoder: PayloadDecoder, server_port: Optional[int] = None,
+                    resync: bool = False) -> List[Dict[str, Any]]:
+    flows: Dict[Tuple[Tuple[str, int], Tuple[str, int]], TCPFlow] = {}
+    udp_endpoints: Dict[Tuple[str, int], str] = {}
+    records: List[Dict[str, Any]] = []
+
+    def get_dir(seg: CapturedSegment) -> Optional[Tuple[str, TCPFlow]]:
+        a, b = (seg.src, seg.sport), (seg.dst, seg.dport)
+        if (a, b) in flows:
+            return "c2s", flows[(a, b)]
+        if (b, a) in flows:
+            return "s2c", flows[(b, a)]
+        if server_port is not None:
+            if seg.dport == server_port:
+                cli, srv = a, b
+            elif seg.sport == server_port:
+                return None  # wait for client SYN/data to establish
+            else:
+                return None
+        else:
+            # Heuristic: client ephemeral port >= 1024 connects to server port < 1024 or 8000..9999, or first SYN
+            if seg.flags & 0x02 and not (seg.flags & 0x10):  # SYN
+                cli, srv = a, b
+            elif seg.flags & 0x12 == 0x12:  # SYN-ACK without SYN seen
+                return None
+            elif seg.sport >= 1024 and seg.sport > seg.dport:
+                cli, srv = a, b
+            else:
+                cli, srv = b, a
+        fl = TCPFlow(cli, srv, SessionInspector(decoder, s2c_mode=0, c2s_mode=2, auto_mode=True, resync=resync))
+        flows[(cli, srv)] = fl
+        udp_endpoints[cli] = "c2s"
+        return ("c2s" if (a, b) == (cli, srv) else "s2c"), fl
+
+    for seg in segs:
+        if seg.proto == 17:
+            if server_port is not None and seg.dport not in range(9200, 9999) and seg.sport not in range(9200, 9999):
+                if server_port not in (seg.sport, seg.dport) and (server_port + 1) not in (seg.sport, seg.dport):
+                    continue
+            direction = "c2s" if 9200 <= seg.sport <= 9998 else "s2c"
+            lbl = f"{seg.src}:{seg.sport} -> {seg.dst}:{seg.dport}"
+            records.extend(decode_udp_datagram(decoder, seg.payload, seg.ts, lbl, direction))
+            continue
+
+        got = get_dir(seg)
+        if got is None:
+            continue
+        direction, fl = got
+        lbl = f"{fl.client[0]}:{fl.client[1]} -> {fl.server[0]}:{fl.server[1]}"
+        if seg.flags & 0x04:  # RST
+            fl.next_seq[direction] = None
+            fl.pending[direction].clear()
+            continue
+        if not seg.payload:
+            continue
+        seq = seg.seq
+        ns = fl.next_seq[direction]
+        if ns is None:
+            fl.next_seq[direction] = (seq + len(seg.payload)) & 0xFFFFFFFF
+            payload = seg.payload
+        else:
+            diff = (seq - ns) & 0xFFFFFFFF
+            if diff == 0:
+                fl.next_seq[direction] = (ns + len(seg.payload)) & 0xFFFFFFFF
+                payload = seg.payload
+                # drain any queued out-of-order segments
+                while fl.next_seq[direction] in fl.pending[direction]:
+                    nxt = fl.pending[direction].pop(fl.next_seq[direction])
+                    fl.next_seq[direction] = (fl.next_seq[direction] + len(nxt)) & 0xFFFFFFFF
+                    payload += nxt
+            elif diff > 0x7FFFFFFF:
+                # Retransmission / overlap: trim already-seen prefix
+                overlap = (ns - seq) & 0xFFFFFFFF
+                if overlap >= len(seg.payload):
+                    continue
+                payload = seg.payload[overlap:]
+                fl.next_seq[direction] = (ns + len(payload)) & 0xFFFFFFFF
+            else:
+                # Future out-of-order segment: queue it
+                if seq not in fl.pending[direction] or len(seg.payload) > len(fl.pending[direction][seq]):
+                    fl.pending[direction][seq] = seg.payload
+                if len(fl.pending[direction]) > 64:
+                    # Large gap (capture drop): jump to earliest queued segment and allow resync
+                    first_seq = min(fl.pending[direction], key=lambda s: (s - ns) & 0xFFFFFFFF)
+                    payload = fl.pending[direction].pop(first_seq)
+                    fl.next_seq[direction] = (first_seq + len(payload)) & 0xFFFFFFFF
+                    fl.inspector.s2c.buf.clear() if direction == "s2c" else fl.inspector.c2s.buf.clear()
+                else:
+                    continue
+        records.extend(fl.inspector.feed(direction, payload, seg.ts, lbl))
+    return records
+
+
+# ===========================================================================
+# 6. Hex / text log ingestion & formatting
+# ===========================================================================
+
+_DIR_PREFIX = re.compile(r"^\s*(?:(?:\[|\()?([cs]\s*(?:->|→|:)\s*[sc]|send|recv|sent|received|TX|RX)(?:\]|\))?[:\s-]*)", re.I)
+
+
+def parse_hex_text(text: str, default_dir: str) -> List[Tuple[str, bytes]]:
+    """Extract (direction, bytes) records from raw hex, Frida logs, or x64dbg dumps."""
+    cleaned_lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        d = default_dir
+        m = _DIR_PREFIX.match(line)
+        if m:
+            tag = m.group(1).lower().replace(" ", "")
+            if tag.startswith("c") or tag in ("send", "sent", "tx"):
+                d = "c2s"
+            elif tag.startswith("s") or tag in ("recv", "received", "rx"):
+                d = "s2c"
+            line = line[m.end():]
+        # x64dbg hexdump: '00000000  0F 00 A5 ...  |ascii|' or '[0xADDR] 0f00...'
+        line = re.sub(r"^\[?0x[0-9a-fA-F]{6,16}\]?[:\s]+", "", line)
+        if "  " in line and "|" in line:
+            line = line.split("|", 1)[0]
+        # remove byte offsets at line start like '0000: '
+        line = re.sub(r"^[0-9a-fA-F]{4,8}:\s+", "", line)
+        line = re.sub(r"^[0-9a-fA-F]{8}\s{2,}(?=[0-9a-fA-F]{2}(?:\s|$))", "", line)
+        tokens = re.findall(r"[0-9a-fA-F]{2}", re.sub(r"0x([0-9a-fA-F]{2})", r"\1", line))
+        if not tokens:
+            continue
+        # Verify leftover non-hex chars aren't meaningful words (other than separators)
+        cleaned_lines.append((d, bytes(int(t, 16) for t in tokens)))
+    return cleaned_lines
+
+
+def format_record(rec: Dict[str, Any], index: int) -> str:
+    lines = []
+    if rec.get("transport") == "UDP":
+        head = f"#{index} UDP {rec.get('direction', '?')} {rec.get('label', '')} ({rec.get('wire_len', 0)}B)"
+        if "error" in rec:
+            return head + f"  ERROR: {rec['error']}"
+        if "opcode" in rec:
+            head += f" [peer={rec.get('peer_type')} slot={rec.get('peer_slot')}] op={rec['opcode']} ({rec['opcode_hex']})"
+        lines.append(head)
+    else:
+        ts_s = f"{rec['ts']:.6f} " if rec.get("ts") is not None else ""
+        head = (f"#{index} {ts_s}{rec['direction'].upper()} {rec['framing']} m={rec['mode']} "
+                f"op={rec['opcode']} ({rec['opcode_hex']}) ctr={rec['ctr']} chk={rec['check_byte']} "
+                f"wire={rec['wire_len']}B payload={rec['payload_len']}B")
+        if rec.get("label"):
+            head += f"  [{rec['label']}]"
+        lines.append(head)
+    dec = rec.get("decoded")
+    if dec:
+        has_err = "error" in dec
+        status = ("ERROR" if has_err else "OK") if dec.get("consumed") == dec.get("total") else f"PARTIAL {dec.get('consumed')}/{dec.get('total')}B"
+        verified = " [verified]" if dec.get("verified_layout") else ""
+        lines.append(f"  ├─ {dec.get('name', '?')} ({status}){verified}")
+        fs = [f for f in dec.get("fields", []) if f.get("value") != "" or f.get("type") not in ("loop_begin", "loop_end")]
+        tails = []
+        if "error" in dec:
+            tails.append(f"!! {dec['error']}")
+        if "trailing_hex" in dec:
+            th = dec["trailing_hex"]
+            tails.append(f"trailing ({len(th) // 2}B): {th[:96]}{'…' if len(th) > 96 else ''}")
+        if "raw_payload_hex" in dec:
+            rh = dec["raw_payload_hex"]
+            tails.append(f"raw ({len(rh) // 2}B): {rh[:96]}{'…' if len(rh) > 96 else ''}")
+        if "note" in dec:
+            tails.append(f"note: {dec['note']}")
+        total_rows = len(fs) + len(tails)
+        row_i = 0
+        for i, f in enumerate(fs):
+            row_i += 1
+            branch = "└─" if row_i == total_rows else "├─"
+            label = f.get("name") or f.get("member") or f"#{f.get('idx', i + 1)}"
+            extra = f"  ; if {f['cond']}" if f.get("cond") else ""
+            lines.append(f"  │  {branch} {label}: {f.get('type')} = {f.get('value')!r}{extra}")
+        for t in tails:
+            row_i += 1
+            branch = "└─" if row_i == total_rows else "├─"
+            lines.append(f"  │  {branch} {t}")
+    elif "payload_hex" in rec:
+        lines.append(f"  └─ payload: {rec['payload_hex'][:96]}")
+    if rec.get("note"):
+        lines.append(f"  └─ {rec['note']}")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="BnB TW wire frame / pcap / pcapng inspector")
+    ap.add_argument("input", nargs="?", help=".pcap/.pcapng file or hex/log text file ('-' for stdin)")
+    ap.add_argument("--hex", dest="hex_str", help="Hex frame string(s) to decode directly")
+    ap.add_argument("--dir", choices=("c2s", "s2c"), default="s2c", help="Default direction for hex/log input")
+    ap.add_argument("--mode", default="auto", help="Frame mode: auto, 0, 1, 2, 3 (default: auto; s2c starts Connect m0)")
+    ap.add_argument("--connect", action="store_true", help="Force Connect (u8 opcode) framing for hex input")
+    ap.add_argument("--key-a", type=lambda s: int(s, 0), default=None, help="Known keyA (e.g. 0x5c)")
+    ap.add_argument("--port", type=int, default=None, help="Server TCP port filter for pcap files")
+    ap.add_argument("--resync", action="store_true", help="Search ctr=40+3k when check byte/CRC mismatch (mid-stream captures)")
+    ap.add_argument("--json", action="store_true", help="Emit JSON array instead of text tree")
+    args = ap.parse_args()
+
+    decoder = PayloadDecoder()
+    records: List[Dict[str, Any]] = []
+
+    if args.hex_str is not None:
+        text = args.hex_str
+        chunks = parse_hex_text(text, args.dir)
+        by_dir: Dict[str, bytearray] = {"c2s": bytearray(), "s2c": bytearray()}
+        # Keep per-direction concatenated bytes so multiple frames in one hex string split cleanly
+        insp = SessionInspector(decoder, s2c_mode=0 if (args.connect or args.mode == "auto") else 3, c2s_mode=2,
+                                key_a=args.key_a, auto_mode=(args.mode == "auto"), resync=args.resync)
+        if args.mode != "auto":
+            m = int(args.mode)
+            insp.s2c.mode = m; insp.c2s.mode = m
+        if args.connect:
+            insp.s2c.is_connect = True; insp.c2s.is_connect = True
+        elif args.mode == "auto":
+            insp.s2c.is_connect = True  # Stage A arrives as Connect m0
+        for d, b in chunks:
+            records.extend(insp.feed(d, b))
+    elif args.input:
+        blob = sys.stdin.buffer.read() if args.input == "-" else open(args.input, "rb").read()
+        if blob[:4] in (b"\x0a\x0d\x0d\x0a", b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\x2b\xa1",
+                        b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
+            records = process_capture(iter_capture_packets(blob), decoder, args.port, args.resync)
+        else:
+            insp = SessionInspector(decoder, s2c_mode=0 if (args.connect or args.mode == "auto") else 3, c2s_mode=2,
+                                    key_a=args.key_a, auto_mode=(args.mode == "auto"), resync=args.resync)
+            if args.mode != "auto":
+                m = int(args.mode)
+                insp.s2c.mode = m; insp.c2s.mode = m
+                insp.s2c.is_connect = args.connect; insp.c2s.is_connect = args.connect
+            else:
+                insp.s2c.is_connect = True
+            for d, b in parse_hex_text(blob.decode("latin-1"), args.dir):
+                records.extend(insp.feed(d, b))
+    else:
+        ap.print_help()
+        return
+
+    if args.json:
+        print(json.dumps(records, ensure_ascii=False, indent=2))
+    else:
+        if not records:
+            print("No complete frames decoded (check --mode / --key-a / --resync).")
+        for i, rec in enumerate(records, 1):
+            print(format_record(rec, i))
+
+
+if __name__ == "__main__":
+    main()

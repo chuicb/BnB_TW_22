@@ -4,11 +4,14 @@
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
 > **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、MTUDP 封框與 P2P 前綴、兩階段握手、登入／分流／頻道轉移，以及 **297 個有效 opcode**（C→S 177 個、S→C 229 個、雙向共用 109 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、Stage 覆蓋範圍、欄位型別與條件）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件；已人工考證命名 C→S 40 / S→C 63 個）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
-> - `server/bnb_codec.py`：零第三方依賴的完整 Python 編解碼器
-> - `server/test_bnb_codec.py`：15 項單元測試（含真實 `.ssd`/`.ini` 解密對拍、golden bytes、雙向多封包狀態機、UDP 封框）
-> - `server/emu_server.py`：可啟動的 `asyncio` 參考伺服器骨架（含 `--self-test` 端到端握手與登入對拍）
+> - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
+> - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
+> - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr`）與 Stage B 封包產生器
+> - `server/emu_server.py`：可啟動的 `asyncio` 參考伺服器骨架（TX Mode 2 / RX Mode 3、Stage A/B 資源同步、登入與分流；含 `--self-test`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、自動模式切換、中途重同步與條件欄位解碼）
+> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**5/5**）、`test_bnb_inspect.py`（**5/5**），全部通過
 
 ## 可信度標記說明
 
@@ -81,6 +84,9 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 - `CPacketSocket::sub_699A50(this, 40, 40, 3, 3)` → `ctrR = 40`（`+52`）、`ctrS = 40`（`+56`）、`stepR = 3`（`+60`）、`stepS = 3`（`+64`）
 - `keyA = 0`（`+36`），`synced = 0`（`+120`，用戶端尚未從伺服器第一包學到 `keyA`）
 - 接收緩衝上限 `0x1FFFE`（131,070 bytes），發送緩衝 `0xC000`（49,152 bytes）
+- **TX 與 RX 模式互相獨立**：
+  - **接收（RX）模式**存在 `CPacketSocket+0x20`，由 `sub_6999F0`（vft `+28`）設定，**初始為 Mode 0**；收到 Stage A（`sub_5D86DD`）後設為 **Mode 3**，S→C op 2（`sub_5A1E40` 內）再次確認設為 **Mode 3**。
+  - **發送（TX）模式**存在每個 `CSendPacket` 物件的 `+0x1C`，由建構函式 `0x695D70` 預設為 **Mode 2**。因此進入遊戲階段後，真實客戶端是 **C→S 用 Mode 2、S→C 用 Mode 3**！
 
 ### 2.2 Check Byte（`buf[0]`）與 `keyA` 同步狀態機
 
@@ -100,7 +106,8 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
   - 若 `synced != 0`：驗證 `chk == ((keyA + k2) ^ (k0 + ctrR)) & 0xFF`（`ctrR == 0` 時預期值為 `k0`），不符則回傳錯誤碼 6。
 - **計數器推進**：每**成功組裝／成功解析並驗證**一個完整封包後，對應方向的計數器 `ctr += 3`（32-bit 整數遞增；Check Byte 計算只取低 8 bit，但**滾動 XOR 與 CRC 使用完整 32-bit `ctr`**）。
 - **伺服器視角**：與未修改客戶端對接時，伺服器發送（S→C）須使用客戶端接收公式 `((keyA+k2) ^ (k0+ctrSrvS)) & 0xFF`；伺服器接收（C→S）須驗證 `((keyA+k2) ^ (k1+ctrSrvR)) & 0xFF`。伺服器在送第一包前自行選定 `keyA`，並設為已同步。
-- 當收到長度超過 `recvMax`（`0x1FFFE`）或 check byte 不符時，`CClientSocket::sub_578A59/578A8C` 會以錯誤碼 `3, 5, 6, 7` 觸發 `sub_699A70/699A90` 重新計算狀態。Stage A（`sub_5D86DD`）與 Stage B（`sub_5D00B9` 後）會呼叫 `setKeyA(newKeyA)`。
+- 當收到長度超過 `recvMax`（`0x1FFFE`）或 check byte 不符時，`CClientSocket::sub_578A59/578A8C` 會以錯誤碼 `3, 5, 6, 7` 回報。Stage A（`sub_5D86DD`）讀出 `newKeyA` 後會呼叫 `sub_699A10`（vft `+32`）設定 `keyA = newKeyA & 0xFF` 並標記 `synced = 1`，同時將 RX 模式切換為 **Mode 3**。
+- **中途重同步（Mid-stream Resync）**：因 `step = 3` 且 `3 × 171 ≡ 1 (mod 256)`，若已知 `keyA` 與模式（1/2/3），可枚舉 `ctr ∈ {40 + 3k}`（利用模逆 `171` 由 check byte 在 O(1) 過濾至每 256 個僅 1 個候選）並驗證滾動 XOR 後的 CRC 找回計數器。Mode 0 無 CRC，無法可靠重同步。`server/bnb_inspect.py --resync` 已實作。
 
 ### 2.3 Normal 封包（`CSendPacket`，2-byte Big-Endian opcode）
 
@@ -110,16 +117,29 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 | `1` | `gap` (1B，保留/未用) | `gap` (1B) | `gap` (1B) | `gap` (1B) |
 | `2..` | `BE16(bodyLen)` @2 | `BE16(bodyLen ^ 0xA569)` @2 | `BE16(bodyLen ^ 0xA569)` @2 | `BE32(bodyLen ^ 0x96CA5395)` @2 |
 | Body 起點 | `@4` | `@4` | `@4` | `@6` |
-| Body 內容 | 明文（`ctr!=0` 時 opcode 經置換表） | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` |
+| Body 內容（純量階段） | `BE16(op)` + plain BE 欄位（`ctr!=0` 時 op 經置換表） | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op)` + plain BE 欄位 |
+| Body 線路加密 | 無 | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` |
 | Trailer | 無 | **`BE32(crc32_bnb(ctr, body))`**（**純 BE32，不 XOR**，`sub_669030`） | `u8 crc8_bnb(ctr & 0xFF, body)` | `u8 crc8_bnb(ctr & 0xFF, body)` |
 | 總長度 `N` | `4 + bodyLen` | `8 + bodyLen` | `5 + bodyLen` | `7 + bodyLen` |
 | 最小合法長度 | `6`（含 2B op） | `10` | `7` | `9` |
 
-> **重要勘誤提醒**：Mode 1 尾端 CRC-32 由 `sub_669030` 寫入，是**純 Big-Endian u32**（不要套用 `^0x96CA5395`）；Mode 3 雖然基本型別（u8/u16/u32）與 raw block **不做純量 XOR**（同 Mode 0），但 **Body 仍做滾動 XOR、長度欄仍 XOR `0x96CA5395`、尾端仍有 CRC-8**。
+> **極重要：Opcode 也先做純量 XOR，再參與滾動 XOR 與 CRC** [已驗證]
+> 發送端 `CSendPacket::sub_695650` 寫入 opcode 時呼叫的是虛擬槽 `vft+68`（`at_u16(0, op)`）；接收端 `sub_697510` 亦經 `sub_6693C0`（`BE16 ^ 0xA569`）還原。因此在 Mode 1/2 中，**body 的前 2 bytes 是 `op ^ 0xA569` 而非原始 `op`**，CRC 亦涵蓋此已 XOR 的 opcode。Connect 封包同理為 `u8 op ^ 0x5A`。若只對欄位做純量 XOR 而漏掉 opcode，自寫的編解碼器彼此對拍會通過，但**真實客戶端會解出錯誤 opcode（差 `0xA569`）**。
+>
+> **其他重要提醒**：
+> 1. Mode 1 尾端 CRC-32 由 `sub_669030` 寫入，是**純 Big-Endian u32**（不要套用 `^0x96CA5395`）。
+> 2. Mode 3 雖然基本型別（含 opcode、u8/u16/u32）與 raw block **不做純量 XOR**（同 Mode 0），但 **Body 仍做滾動 XOR、長度欄仍 XOR `0x96CA5395`、尾端仍有 CRC-8**。
+> 3. Mode 0/1/2 長度欄為 16-bit（`bodyLen ≤ 65,535`）；Mode 3 為 32-bit（上限 `0x1FFFE`）。例如壓縮後的 `csysstr` Stage B 封包 body 長達 **82,473 B**，**只能用 Mode 3 傳送**，用 Mode 2 會溢出。
+
+**Golden Frame（初始 C→S Normal Mode 2，`ctr=40`，`keyA=0`，`chk=0x0F`）**：
+- op **14** + `u32(12345)`（8B 負載，截斷心跳）：`0f 00 a56f 117aa399c6cb 04`（共 11B）
+  - `len = 6 ^ 0xA569 = 0xA56F`；純量階段 body = `a567 96ca63ac`（`14^0xA569 = 0xA567`，`12345^0x96CA5395 = 0x96CA63AC`）
+  - 滾動 XOR（`seed=40`）後 = `11 7a a3 99 c6 cb`；CRC-8（poly `0x07`, init `40`）= `0x04`
+- op **14** + `u32(12345)` + `u32(7)`（完整心跳）：`0f 00 a563 117aa39997326def30 3eb4`（共 15B）
 
 ### 2.4 Connect 封包（`CSendPacketConnect`，1-byte opcode，無 gap byte）
 
-用於連線初始階段（如 Stage A S→C、C→S op 2 等 `CSendPacketBase` 早期變體）：
+用於連線初始階段（如 **Stage A S→C op 0**）。注意：**`CSendPacketBase`（`sub_57B628` / `sub_57B68E`）仍是 Normal u16-opcode 封包**，不是 Connect 封包；登入階段的 C→S op 0/2/6/9/11/31 全部使用 Normal（u16 opcode）：
 
 | 項目 | Mode 0 | Mode 1 | Mode 2 | Mode 3 |
 |---|---|---|---|---|
@@ -144,6 +164,8 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 
 | 型別 | Mode 0 / 3 | Mode 1 / 2 |
 |---|---|---|
+| **Normal opcode**（`u16`） | `BE16(op)` | `BE16(op ^ 0xA569)` |
+| **Connect opcode**（`u8`） | `op` | `op ^ 0x5A` |
 | `u8` | `v` | `v ^ 0x5A` |
 | `u16` / `i16` | `BE16(v)` | `BE16(v ^ 0xA569)` |
 | `u32` / `i32` | `BE32(v)` | `BE32(v ^ 0x96CA5395)` |
@@ -187,8 +209,8 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 
 | 名稱 | 函式位址 | 多項式 / 參數 | 初始值 | 反射 / 最終 XOR | 計算範圍 | 線路輸出 |
 |---|---|---|---|---|---|---|
-| **BnB CRC-32** | `sub_668E80` | `0x04C11DB7`（MSB-first，同 CRC-32/MPEG-2 表） | `seed = ctr`（完整 32-bit） | 無反射、無最終 XOR | **解密前（即明文）Body**（含 opcode） | Mode 1 尾端 **純 BE32** |
-| **BnB CRC-8** | `sub_668F90` | `0x07`（MSB-first，`crc = tbl[crc ^ b]`） | `seed & 0xFF`（TCP 為 `ctr & 0xFF`；UDP 為 `0`） | 無反射、無最終 XOR | TCP：明文 Body；UDP：`len` byte + payload | Mode 2/3 尾端 1B；UDP 尾端 1B |
+| **BnB CRC-32** | `sub_668E80` | `0x04C11DB7`（MSB-first，同 CRC-32/MPEG-2 表） | `seed = ctr`（完整 32-bit） | 無反射、無最終 XOR | **滾動 XOR 之前（已完成純量 XOR）的 Body**（含已 XOR opcode） | Mode 1 尾端 **純 BE32** |
+| **BnB CRC-8** | `sub_668F90` | `0x07`（MSB-first，`crc = tbl[crc ^ b]`） | `seed & 0xFF`（TCP 為 `ctr & 0xFF`；UDP 為 `0`） | 無反射、無最終 XOR | TCP：**滾動 XOR 之前（已完成純量 XOR）的 Body**；UDP：`len` byte + payload | Mode 2/3 尾端 1B；UDP 尾端 1B |
 | **Adler-32** | `sub_658610` | `mod 65521 (0xFFF1)`，每 5552 bytes 取模 | 由呼叫者給定（`ssi1` 用 **`0`**；空指標回傳 `1`） | 標準 Adler-32 | `ssi1`：整個 `COSmartStream` 緩衝（自 `0x18` 起） | `ssi1+4` 處 **LE u32** |
 
 - Golden 檢查值：`crc32_bnb(0xFFFFFFFF, b"123456789") == 0x0376E6E7`；`crc8_bnb(0, b"123456789") == 0xF4`。
@@ -227,9 +249,20 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 "ssi1" (4B ASCII) + [u32 LE adler32_bnb(seed=0, smartstream_bytes)] + [COSmartStream 內層緩衝]
 ```
 
-解壓後的 `COSmartStream` 負載使用 **`CISmartStream` Little-Endian 原語**（`sub_6995F0` = LE u16；`sub_6997B0` = `u32 LE len` + bytes，含結尾 `NUL`）：
-- **`csysstr.ssd`**：`u16 LE count`（**5335**），接著重複 `count` 次 `{ u32 LE keyLen; key[keyLen]; u32 LE valLen; val[valLen] }`。`CStringMan::sub_5CFE6C` 讀入後經 `sub_6682F0` 正規化鍵名（原始鍵首字元常帶分類前綴如 `?`、`2`、`!`）。已完整匯出至 `protocol/csysstr.json`。
-- **`stringtable.ini`**：道具說明文字表（解壓後 9,801 bytes；若本地版本不符，客戶端發送 **C→S 278** 空封包向伺服器索取新版）。
+解壓後的 `COSmartStream` 負載使用 **`CISmartStream` Little-Endian 原語**（`sub_6995D0` = u8；`sub_6995F0` = LE u16；`sub_699610` = LE u32；`sub_6997B0` = `u32 LE len` + bytes，讀入 `std::string` 時以第一個 `NUL` 截斷）。`server/bnb_resources.py` 提供雙向讀寫器，各資源結構如下：
+
+| 資源 | 磁碟檔 | 解壓後 LE 結構 | 本 build 數量 / 大小 | 版本雜湊 `adler32_bnb(0, payload)` |
+|---|---|---|---|---|
+| `csysstr` | `csysstr.ssd`（82,481 B） | `u16 n` × `{ str key, str val }` | **5,335** 筆；226,599 B（壓縮後內層 **82,473 B**） | `0x4C234FF1` |
+| `stringtable` | `stringtable.ini`（3,961 B） | `u16 n` × `{ u32 id, str text }` | **114** 筆；9,801 B | `0x7E604D13` |
+| `filterstr` | `filterstr.ssd`（173 B） | `u16 n` × `{ u8 flag, str word, str replacement }` | **30** 筆；410 B | `0xBDB356FC` |
+| `multisvr` | 由 S→C op 1 下發（無本地 `.ssd`） | `u8 nGrp` × `{ str grpName, str desc, u32 val }; u16 nSvr` × `{ u32 ipLE, u16 port, u8 flag }; u8 defaultGrp` | 依伺服器組態（`emu_server.py` 預設 1 群組 / 1 伺服器） | 對序列化後 LE payload 計算 Adler-32 |
+| `fxdynimginfo` | `fxdynimginfo.ssd`（**本 build 不存在**） | 動態圖片資源表 | 無 → S→C 189 送 `hasUpdate=0` | `0`（本地版本 `[dword_92AAF8+8] = 0`） |
+| `esfn`（彩蛋籃名稱） | `esfn.ssd`（39 B） | `u8 count` + `str name`（如 `"Basket00 "`）等 | 25 B | `0x491E0722` |
+
+- **`csysstr`**：`CStringMan::sub_5CFE6C` 讀入後經 `sub_6682F0` 正規化鍵名（原始鍵首字元常帶分類前綴如 `?`、`2`、`!`）。已完整匯出至 `protocol/csysstr.json`。
+- **`stringtable`**：若本地版本不符，客戶端發送 **C→S 278** 空封包向伺服器索取新版（S→C 278）。
+- **`multisvr` IP 位元組序陷阱**：`u32 ipLE` 在 `CISmartStream` 中以 LE 讀入，例如 `127.0.0.1` 在 payload 中的 4 bytes 為 **`7F 00 00 01`**（對應整數 `0x0100007F`），後接 `port = 8510 (0x213E)` LE bytes `3E 21`、`flag = 08`。
 
 ---
 
@@ -286,31 +319,44 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 
 ### 6.1 Stage A：伺服器問候（S→C Connect，`sub_5D86DD`）
 
-客戶端以 Connect reader（`0x6977E0/697840/6978B0`）依序讀取：
+伺服器發送此封包時使用 **Connect Mode 0**（因客戶端初始 RX 為 Mode 0；Mode 0 下 `str` 長度為純 BE16、字元不做 raw XOR）。客戶端以 Connect reader（`0x6977E0/697840/6978B0`）依序讀取：
 
 | # | 型別 | 名稱 | 條件 / 說明 |
 |---:|---|---|---|
-| 1 | `u8` | `status` | 後續分支依據 |
+| 1 | `u8` | `status` | 通常為 `0` |
 | 2 | `i16` | `a3` | |
 | 3 | `i16` | `a4` | 若為 `-1` 或 `-2` 則中止連線 |
 | 4 | `u32` | `newKeyA` | 用於更新 socket `keyA`（低 8 bit 參與 Check Byte） |
 | 5 | `str` | `msg` | 系統訊息／公告 |
-| 6 | `u8` | `extFlag` | 僅 `status == 1` 且地區開關成立時讀取 |
-| 7 | `str` | `extStr` | 同上 |
-| 8 | `u32` | `extVal` | 同上 |
+| 6 | `u8` | `extFlag` | **無條件必讀**（即使 `status == 0` 也必須附上！通常送 `0`） |
+| 7 | `u8` | `extByte` | 僅 `extFlag == 1` 時讀取 |
+| 8 | `str` | `extStr` | 僅 `extFlag == 1` 時讀取 |
+| 9 | `u32` | `extVal` | 僅 `extFlag == 1` 時讀取 |
+| 10 | `u8` | `extBool` | `extFlag == 1` 尾段（中間穿插 Region/Feat 條件欄位） |
 
-完成後呼叫 `setHeaderType(3)` 與 `setKeyA(newKeyA)`。
+完成後呼叫 **`sub_6999F0(conn, 3)`（RX → Mode 3）** 與 **`sub_699A10(conn, newKeyA & 0xFF)`（設定 `keyA` 並標記已同步）**。
 
-### 6.2 Stage B：版本交換與資源同步
+### 6.2 Stage B：版本交換與資源同步（`sub_5A1E40`）
 
-1. **C→S op 0**（`sub_5A1E40`，Normal Mode 2）：固定寫入 **4 × `u32`**（台版跳過第 5 個 u32）：
-   - `[*g_DynamicImgContext + 8]`
-   - `[*g_StringMan + 88]`
-   - `[*g_MultiServer + 108]`
-   - `ret(sub_5C8224)`（客戶端版本／組建值）
-2. **S→C op 189**：`fxdynimginfo.ssd`（`smartstream` 負載）。
-3. **S→C op 2**（`sub_5D00B9`）：完成後再次 `setHeaderType(3)`。
-4. **S→C op 1**（`sub_5D7E8E`）、**S→C op 53**（`sub_5C8BE3`）。
+1. **C→S op 0**（**Normal Mode 2**，TX 預設即為 2）：寫入 **4 × `u32`**：
+   - `vers[0] = dword_92AAF8[2]`：**`fxdynimginfo` 版本**（對應 S→C **189**；台版無檔 → `0`）
+   - `vers[1] = *(dword_929D68 + 88)`：**`csysstr` 版本**（對應 S→C **2**）
+   - `vers[2] = *(dword_92D9EC + 108)`：**`multisvr` 版本**（對應 S→C **1**）
+   - `vers[3] = sub_5C8224(dword_974D94) = *(filterMgr + 68)`：**`filterstr` 版本**（對應 S→C **53**）
+   - `[僅 Region(4)=True（中國）] vers[4] = *(dword_92D9EC + 112)`：台版 `Region(4)=False`，**不寫入**（恆為 4 個 u32）。
+2. 客戶端隨即以 `sub_5D80FF(conn, pkt, 10000, 100)` **依序同步阻塞**接收以下 4 包（每包逾時 10 秒，**opcode 順序必須完全一致**，否則跳至失敗分支）：
+   - **S→C op 189** → `sub_49E093`（`fxdynimginfo`）
+   - **S→C op 2** → `sub_5D00B9`（`csysstr`），隨後再次呼叫 `vft+28(conn, 3)` 確保 RX = Mode 3
+   - **S→C op 1** → `sub_5D7E8E`（`multisvr`；僅 `Region(4)` 會在尾端多讀 1 個 `u8`，台版無）
+   - **S→C op 53** → `sub_5C8BE3`（`filterstr`）
+3. **4 包 S→C 均為 Normal Mode 3**，格式統一為：
+   ```text
+   u8 hasUpdate                        ; 0 = 本地已是最新（到此結束）；1 = 後接 smartstream
+   if hasUpdate == 1:
+       smartstream                     ; Mode 3 外層仍為 BE32(innerLen ^ 0x96CA5395) + [0x18 ...]
+                                       ; 解壓後為上表 4.3 的 CISmartStream LE payload
+   ```
+   > **為何必須用 Mode 3？** `csysstr` 壓縮後內層為 **82,473 bytes**（加 opcode、`hasUpdate` 與外層長度後 body 為 82,482 bytes），超過 Mode 2 的 16-bit `bodyLen` 上限（65,535），且客戶端在 Stage A 後已將 RX 切為 Mode 3。`emu_server.py` 全程以 Mode 3 發送 S→C，並以 `bnb_codec.PacketCodecError` 防止誤用 Mode 2 造成 u16 溢出。
 
 ### 6.3 登入驗證（C→S）
 
@@ -461,6 +507,7 @@ u8  g668
 | `64` | 越南 VN | 1258 |
 
 例如 `Region(72) = 64|8`（台灣＋越南）在台版為 **True**；`Region(4)`（中國）與 `Region(2)`（日本）在台版為 **False**。
+> 注意：`sub_5A1E40`（C→S op 0 第 5 個 u32、S→C op 1 尾端 u8）與 `PUserInfoResult` 中的 `sub_5CDBF2(4)` 判斷的是 **Region(4)（中國地區遮罩）**，不是 `Feat(4)`；兩者在台版皆為 False。
 
 ### 7.2 XML 功能開關（`sub_5CEA88(id)` ← `extracted/Fx/XML/init.txt` 的 `<nation name="taiwan"/>`）
 

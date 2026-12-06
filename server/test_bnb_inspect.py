@@ -1,0 +1,189 @@
+"""Tests for bnb_inspect.py: hex logs, auto-mode/keyA FSM, resync, pcap/pcapng & TCP reassembly, UDP."""
+import os
+import socket
+import struct
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bnb_codec as bc
+import bnb_inspect as bi
+import bnb_resources as br
+
+
+def _ipv4_tcp(src: str, sport: int, dst: str, dport: int, seq: int, flags: int, payload: bytes) -> bytes:
+    tcp = struct.pack(">HHIIBBHHH", sport, dport, seq, 0, 5 << 4, flags, 65535, 0, 0) + payload
+    ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0x4000, 64, 6, 0,
+                     socket.inet_aton(src), socket.inet_aton(dst))
+    eth = b"\x00" * 12 + b"\x08\x00"
+    return eth + ip + tcp
+
+
+def _ipv4_udp(src: str, sport: int, dst: str, dport: int, payload: bytes) -> bytes:
+    udp = struct.pack(">HHHH", sport, dport, 8 + len(payload), 0) + payload
+    ip = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 2, 0x4000, 64, 17, 0,
+                     socket.inet_aton(src), socket.inet_aton(dst))
+    return b"\x00" * 12 + b"\x08\x00" + ip + udp
+
+
+def _build_pcap(frames: list) -> bytes:
+    out = bytearray(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1))
+    for i, pkt in enumerate(frames):
+        out += struct.pack("<IIII", 1700000000 + i, 1000 * i, len(pkt), len(pkt)) + pkt
+    return bytes(out)
+
+
+def _build_pcapng(frames: list) -> bytes:
+    def block(btype: int, body: bytes) -> bytes:
+        pad = (-len(body)) % 4
+        total = 12 + len(body) + pad
+        return struct.pack("<II", btype, total) + body + b"\x00" * pad + struct.pack("<I", total)
+
+    shb = block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
+    idb = block(1, struct.pack("<HHI", 1, 0, 65535))
+    out = bytearray(shb + idb)
+    for i, pkt in enumerate(frames):
+        ts = (1700000000 + i) * 1000000 + 1000 * i
+        epb_body = struct.pack("<IIIII", 0, ts >> 32, ts & 0xFFFFFFFF, len(pkt), len(pkt)) + pkt
+        out += block(6, epb_body)
+    return bytes(out)
+
+
+class TestInspector(unittest.TestCase):
+    def setUp(self):
+        self.dec = bi.PayloadDecoder()
+
+    def _make_session_frames(self):
+        srv = bc.SocketCipherState(is_server=True)
+        cli = bc.SocketCipherState(is_server=False)
+        key_a = 0x5C
+        srv.set_key_a(key_a)
+        # 1. Stage A: S->C Connect m0
+        f_sa = bc.PacketWriter(0, 0, True).u8(0).i16(0).i16(0).u32(key_a).string("").u8(0).build(srv)
+        # Client receives Stage A and bootstraps keyA from its check byte (sub_699AB0)
+        bc.parse_frame(f_sa, 0, cli, is_connect=True)
+        # 2. C->S 0 Stage B hello (Normal m2)
+        csys = br.load_local_payload("csysstr.ssd")
+        ver = br.resource_version(csys)
+        f_c0 = bc.PacketWriter(0, 2).u32(0).u32(ver).u32(0).u32(22).build(cli)
+        # 3. S->C 189 (m3, no update), 2 (m3, csysstr sync), 1 (m3, multisvr), 53 (m3, filterstr)
+        f_s189 = bc.PacketWriter(189, 3).u8(0).build(srv)
+        f_s2 = bc.PacketWriter(2, 3).u8(1).smartstream(csys).build(srv)
+        ms = br.encode_multisvr([{"key": "Default", "name": "TW", "attr": 0}],
+                                [{"ip": "127.0.0.1", "port": 8510, "flag": 8}], 0)
+        f_s1 = bc.PacketWriter(1, 3).u8(1).smartstream(ms).build(srv)
+        f_s53 = bc.PacketWriter(53, 3).u8(1).smartstream(br.load_local_payload("filterstr.ssd")).build(srv)
+        # 4. C->S 31 + 11 (m2)
+        f_c31 = bc.PacketWriter(31, 2).u8(1).encstring("tester", 0x11223344).encstring("pw", 0x44332211).build(cli)
+        f_c11 = (bc.PacketWriter(11, 2).encstring("GI=1;tester", 0x11223344)
+                 .encstring("tester", 0xAABBCCDD).raw(b"\x00" * 16).u32(0).build(cli))
+        # 5. C->S 14 ping (m2)
+        f_ping = bc.PacketWriter(14, 2).u32(12345).u32(7).build(cli)
+        return [
+            ("s2c", f_sa, 0), ("c2s", f_c0, 0), ("s2c", f_s189, 189), ("s2c", f_s2, 2),
+            ("s2c", f_s1, 1), ("s2c", f_s53, 53), ("c2s", f_c31, 31), ("c2s", f_c11, 11),
+            ("c2s", f_ping, 14),
+        ]
+
+    def test_full_session_auto_mode_and_key_a(self):
+        insp = bi.SessionInspector(self.dec, s2c_mode=0, c2s_mode=2, auto_mode=True)
+        recs = []
+        for d, fr, _op in self._make_session_frames():
+            recs.extend(insp.feed(d, fr))
+        self.assertEqual([r["opcode"] for r in recs], [0, 0, 189, 2, 1, 53, 31, 11, 14])
+        for r in recs:
+            self.assertEqual(r["decoded"]["consumed"], r["decoded"]["total"], msg=f"op {r['opcode']} not fully consumed")
+        self.assertEqual(recs[2]["mode"], 3)  # auto-switched after Stage A
+        self.assertIn("csysstr (5335 strings)", recs[3]["decoded"]["fields"][1]["value"])
+        self.assertEqual(recs[6]["decoded"]["fields"][1]["value"], "tester")
+        self.assertEqual(recs[8]["decoded"]["fields"][0]["value"], 12345)
+        self.assertEqual(recs[8]["decoded"]["fields"][1]["value"], 7)
+
+    def test_fragmented_feed_matches_whole_feed(self):
+        insp = bi.SessionInspector(self.dec, s2c_mode=0, c2s_mode=2, auto_mode=True)
+        recs = []
+        for d, fr, _op in self._make_session_frames():
+            # Feed in awkward 3-byte / 7-byte chunks to exercise stream reassembly
+            for off in range(0, len(fr), 7):
+                recs.extend(insp.feed(d, fr[off:off + 7]))
+        self.assertEqual(len(recs), 9)
+        self.assertTrue(all(r["decoded"]["consumed"] == r["decoded"]["total"] for r in recs))
+
+    def test_pcap_and_pcapng_with_out_of_order_and_retransmit(self):
+        sess = self._make_session_frames()
+        # Build Ethernet TCP frames, splitting the big S->C op 2 frame into two TCP segments
+        c_seq, s_seq = 1000, 5000
+        segs = [("c", 0x02, b"")]  # SYN
+        raw_segs = []
+        for d, fr, _op in sess:
+            if d == "c2s":
+                raw_segs.append(("c", 0x18, fr))
+            else:
+                if len(fr) > 1000:
+                    mid = 30000
+                    raw_segs.append(("s", 0x18, fr[:mid]))
+                    raw_segs.append(("s", 0x18, fr[mid:]))
+                else:
+                    raw_segs.append(("s", 0x18, fr))
+        pkts = [_ipv4_tcp("10.0.0.2", 51000, "10.0.0.1", 8510, c_seq, 0x02, b"")]
+        built = []
+        for side, flg, pl in raw_segs:
+            if side == "c":
+                built.append(_ipv4_tcp("10.0.0.2", 51000, "10.0.0.1", 8510, c_seq, flg, pl))
+                c_seq += len(pl)
+            else:
+                built.append(_ipv4_tcp("10.0.0.1", 8510, "10.0.0.2", 51000, s_seq, flg, pl))
+                s_seq += len(pl)
+        # Add UDP game datagram from client port 9250 -> server 8511
+        udp_frame = bc.udp_encode_frame(bc.udp_wrap_peer_payload(bc.PacketWriter(4, 0).u8(2).u16(99).body(), 1, 2))
+        udp_pkt = _ipv4_udp("10.0.0.2", 9250, "10.0.0.1", 8511, udp_frame)
+        # Interleave with out-of-order delivery of big frame's second half + duplicate retransmission
+        # indices: 0=SYN, 1=SA(s), 2=C0(c), 3=S189(s), 4=S2_part1(s), 5=S2_part2(s), ...
+        ordered = [pkts[0], built[0], built[1], built[2], built[3], built[5], built[4], built[4]] + built[6:] + [udp_pkt]
+        for builder in (_build_pcap, _build_pcapng):
+            blob = builder(ordered)
+            recs = bi.process_capture(bi.iter_capture_packets(blob), self.dec, server_port=8510)
+            tcp_recs = [r for r in recs if r.get("transport") != "UDP"]
+            udp_recs = [r for r in recs if r.get("transport") == "UDP"]
+            self.assertEqual([r["opcode"] for r in tcp_recs], [0, 0, 189, 2, 1, 53, 31, 11, 14])
+            self.assertTrue(all(r["decoded"]["consumed"] == r["decoded"]["total"] for r in tcp_recs))
+            self.assertEqual(len(udp_recs), 1)
+            self.assertEqual(udp_recs[0]["opcode"], 4)
+            self.assertEqual(udp_recs[0]["peer_slot"], 2)
+            self.assertEqual(udp_recs[0]["decoded"]["consumed"], udp_recs[0]["decoded"]["total"])
+
+    def test_midstream_resync(self):
+        cli = bc.SocketCipherState(is_server=False)
+        cli.set_key_a(0x77)
+        for _ in range(37):
+            bc.PacketWriter(14, 2).u32(1).u32(1).build(cli)
+        self.assertEqual(cli.ctr_s, 40 + 3 * 37)
+        target = bc.PacketWriter(14, 2).u32(0xDEADBEEF).u32(42).build(cli)
+        insp = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0x77, auto_mode=False, resync=True)
+        recs = insp.feed("c2s", target)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["ctr"], 151)
+        self.assertIn("resynced", recs[0]["note"])
+        self.assertEqual(recs[0]["decoded"]["fields"][0]["value"], 0xDEADBEEF)
+        self.assertEqual(recs[0]["decoded"]["consumed"], recs[0]["decoded"]["total"])
+
+    def test_truncated_and_hex_log_parsing(self):
+        chunks = bi.parse_hex_text(
+            "C->S: 0f 00 a5 6f 11 7a a3 99 c6 cb 04\n"
+            "00000000  0f 00 a5 63 11 7a a3 99 97 32 6d ef 30 3e b4  |....c...|\n",
+            default_dir="c2s",
+        )
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0][1].hex(), "0f00a56f117aa399c6cb04")
+        self.assertEqual(chunks[1][1].hex(), "0f00a563117aa39997326def303eb4")
+        insp = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0, auto_mode=False)
+        r0 = insp.feed("c2s", chunks[0][1])[0]
+        self.assertIn("underflow", r0["decoded"]["error"])
+        insp2 = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0, auto_mode=False)
+        r1 = insp2.feed("c2s", chunks[1][1])[0]
+        self.assertEqual(r1["decoded"]["consumed"], r1["decoded"]["total"])
+        self.assertTrue(r1["decoded"]["verified_layout"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

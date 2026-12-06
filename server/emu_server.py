@@ -30,6 +30,7 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
+import bnb_resources as br
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = logging.getLogger("bnb.emu")
@@ -55,6 +56,7 @@ class Session:
     phase: str = "stage_a_connect"
     accounts: list = field(default_factory=list)
     logged_in: bool = False
+    s2c_mode: int = 3  # sub_5D86DD calls CPacketSocket::sub_6999F0(3) after Stage A
 
     def send_body(self, body: bytes, mode: int = 2, is_connect: bool = False) -> None:
         frame = bc.build_frame(body, mode, self.crypto, is_connect=is_connect)
@@ -69,9 +71,29 @@ class Session:
 
 
 class BnBServer:
-    def __init__(self, redirect_ip: str = "127.0.0.1", redirect_port: int = 8520):
+    def __init__(self, redirect_ip: str = "127.0.0.1", redirect_port: int = 8520,
+                 login_ip: str = "127.0.0.1", login_port: int = 8510,
+                 force_resource_sync: bool = True):
         self.redirect_ip = redirect_ip
         self.redirect_port = redirect_port
+        self.force_resource_sync = force_resource_sync
+        # Preload Stage-B resource payloads (decompressed CISmartStream contents).
+        self.resources = {
+            189: br.load_local_payload("fxdynimginfo.ssd"),   # sub_49E093
+            2: br.load_local_payload("csysstr.ssd"),          # sub_5D00B9 -> sub_5CFE6C
+            1: br.encode_multisvr(                             # sub_5D7E8E -> sub_5D782C
+                groups=[{"key": "Default", "name": "爆爆王", "attr": 0}],
+                servers=[{"ip": login_ip, "port": login_port, "flag": 8}],
+                default_group=0,
+            ),
+            53: br.load_local_payload("filterstr.ssd"),       # sub_5C8BE3 -> sub_5C89D7
+        }
+        # C->S op 0 order: [fxdynimginfo(189), csysstr(2), multisvr(1), clientBuild]
+        self.resource_versions = {
+            189: br.resource_version(self.resources[189]) if self.resources[189] is not None else 0,
+            2: br.resource_version(self.resources[2]) if self.resources[2] is not None else 0,
+            1: br.resource_version(self.resources[1]),
+        }
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peername = writer.get_extra_info("peername")
@@ -88,6 +110,8 @@ class BnBServer:
                 await self.drain_frames(sess)
         except (bc.PacketCodecError, ConnectionError, asyncio.IncompleteReadError) as exc:
             LOG.warning("[%s] connection/protocol error: %s", peer, exc)
+        except Exception:
+            LOG.exception("[%s] unhandled server error; closing connection", peer)
         finally:
             LOG.info("[%s] disconnected", peer)
             writer.close()
@@ -105,14 +129,14 @@ class BnBServer:
         key_a = random.randint(1, 255)
         sess.crypto.set_key_a(key_a)
         w = bc.PacketWriter(0, mode=0, is_connect=True)
-        w.u8(0).i16(0).i16(0).u32(key_a).string("")
+        w.u8(0).i16(0).i16(0).u32(key_a).string("").u8(0)  # trailing extFlag=0 (no ext block)
         sess.send_packet(w)
         sess.phase = "stage_b_normal"
 
     async def drain_frames(self, sess: Session) -> None:
         is_connect = sess.phase == "stage_a_connect"
         while True:
-            total = bc.peek_frame_length(bytes(sess.rx_buf[:8]), 2 if not is_connect else 0, is_connect)
+            total = bc.peek_frame_length(bytes(sess.rx_buf[:16]), 2 if not is_connect else 0, is_connect)
             if total is None:
                 return
             if len(sess.rx_buf) < total:
@@ -130,12 +154,22 @@ class BnBServer:
         if op == 0 and sess.phase == "stage_b_normal":
             vers = [r.u32() for _ in range(4)]
             LOG.info("[%s] Stage B ClientHello versions=%s", sess.peer, [hex(v) for v in vers])
-            # 189: fxdynimginfo.ssd SmartStream (empty payload is valid COSmartStream)
-            sess.send_packet(bc.PacketWriter(189, 2).smartstream(b""))
-            # 2, 1, 53: stage-B synchronization markers (see docs for region-gated fields)
-            sess.send_packet(bc.PacketWriter(2, 2).u8(0))
-            sess.send_packet(bc.PacketWriter(1, 2).u8(0))
-            sess.send_packet(bc.PacketWriter(53, 2).u8(0))
+            # Stage B resource sync: each of 189 / 2 / 1 / 53 is `u8 hasUpdate` [+ smartstream].
+            for s2c_op, client_ver in ((189, vers[0]), (2, vers[1]), (1, vers[2]), (53, None)):
+                payload = self.resources.get(s2c_op)
+                need = payload is not None and (
+                    self.force_resource_sync
+                    or client_ver is None
+                    or client_ver != self.resource_versions.get(s2c_op)
+                )
+                m = sess.s2c_mode
+                w = bc.PacketWriter(s2c_op, m).u8(1 if need else 0)
+                if need and payload is not None:
+                    w.smartstream(payload)
+                LOG.info("[%s] Stage B sync op=%d hasUpdate=%d (%s)",
+                         sess.peer, s2c_op, int(need),
+                         f"{len(payload)}B" if payload is not None else "no local file")
+                sess.send_packet(w)
             sess.phase = "login"
             return
 
@@ -178,7 +212,7 @@ class BnBServer:
                 target = r.string()
                 LOG.info("[%s] channel select %r -> redirect", sess.peer, target)
                 ip_u32 = struct.unpack(">I", bytes(int(x) for x in self.redirect_ip.split(".")))[0]
-                w = bc.PacketWriter(7, 2)
+                w = bc.PacketWriter(7, sess.s2c_mode)
                 w.u8(1)          # success (any code not in {0,2,4,5,11})
                 w.u8(0)          # world/server type
                 w.u32(1)         # channel id (low 16 bits used)
@@ -203,13 +237,13 @@ class BnBServer:
         sess.logged_in = True
         # Allow explicit failure injection for testing via account name
         if sess.accounts[0] == "badpass":
-            sess.send_packet(bc.PacketWriter(4, 2).u8(1))
+            sess.send_packet(bc.PacketWriter(4, sess.s2c_mode).u8(1))
             return
         if sess.accounts[0] == "dup":
-            sess.send_packet(bc.PacketWriter(4, 2).u8(2))
+            sess.send_packet(bc.PacketWriter(4, sess.s2c_mode).u8(2))
             return
 
-        w = bc.PacketWriter(4, 2)
+        w = bc.PacketWriter(4, sess.s2c_mode)
         w.u8(0)                    # login success
         w.u16(1)                   # sub_5D9EE9 key/ver
         w.u8(n_acct)               # MUST equal count sent in C->S 31
@@ -238,10 +272,11 @@ class BnBServer:
         sess.send_packet(w)
 
 
-async def run_self_test(host: str = "127.0.0.1", port: int = 18510) -> None:
+async def run_self_test(host: str = "127.0.0.1", port: int = 0) -> None:
     logging.basicConfig(level=logging.WARNING)
     server = BnBServer()
     srv = await asyncio.start_server(server.handle_client, host, port)
+    port = srv.sockets[0].getsockname()[1]  # ephemeral port: avoids collisions
     async with srv:
         reader, writer = await asyncio.open_connection(host, port)
         cli = bc.SocketCipherState(is_server=False)
@@ -249,8 +284,8 @@ async def run_self_test(host: str = "127.0.0.1", port: int = 18510) -> None:
         # 1. Read Stage A (Connect mode 0)
         buf = bytearray()
         while True:
-            buf.extend(await reader.read(1024))
-            total = bc.peek_frame_length(bytes(buf[:8]), 0, is_connect=True)
+            buf.extend(await asyncio.wait_for(reader.read(65536), timeout=5))
+            total = bc.peek_frame_length(bytes(buf[:16]), 0, is_connect=True)
             if total and len(buf) >= total:
                 frame = bytes(buf[:total]); del buf[:total]
                 break
@@ -259,23 +294,43 @@ async def run_self_test(host: str = "127.0.0.1", port: int = 18510) -> None:
         assert ra.u8() == 0
         ra.i16(); ra.i16()
         key_a = ra.u32()
+        ra.string()
+        assert ra.u8() == 0  # extFlag
+        assert ra.remaining == 0
         assert cli.key_a == (key_a & 0xFF)
+        s2c_mode = 3  # client switched recv mode to 3 inside sub_5D86DD
 
         def send_c(w: bc.PacketWriter):
             writer.write(w.build(cli))
 
         async def read_s() -> bc.DecodedPacket:
             while True:
-                total = bc.peek_frame_length(bytes(buf[:8]), 2, is_connect=False)
+                total = bc.peek_frame_length(bytes(buf[:16]), s2c_mode, is_connect=False)
                 if total and len(buf) >= total:
                     frame = bytes(buf[:total]); del buf[:total]
-                    return bc.parse_frame(frame, 2, cli, is_connect=False)
-                buf.extend(await reader.read(1024))
+                    return bc.parse_frame(frame, s2c_mode, cli, is_connect=False)
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=5)
+                if not chunk:
+                    raise RuntimeError("server closed connection unexpectedly during self-test")
+                buf.extend(chunk)
 
         # 2. Stage B C->S 0 -> expect S->C 189, 2, 1, 53
         send_c(bc.PacketWriter(0, 2).u32(1).u32(2).u32(3).u32(4))
-        got = [(await read_s()).opcode for _ in range(4)]
+        stage_b_pkts = [await read_s() for _ in range(4)]
+        got = [p.opcode for p in stage_b_pkts]
         assert got == [189, 2, 1, 53], got
+        decoded_stage_b = {}
+        for p in stage_b_pkts:
+            rb = bc.PacketReader(p.payload, s2c_mode)
+            has_update = rb.u8()
+            if has_update:
+                inner = rb.smartstream()
+                decoded_stage_b[p.opcode] = inner
+            assert rb.remaining == 0, f"op {p.opcode} leftover={rb.remaining}"
+        assert 189 not in decoded_stage_b  # fxdynimginfo.ssd was deleted in base commit
+        assert len(br.decode_csysstr(decoded_stage_b[2])) == 5335
+        assert br.decode_multisvr(decoded_stage_b[1])["servers"][0]["ip"] == "127.0.0.1"
+        assert len(br.decode_filterstr(decoded_stage_b[53])) == 30
 
         # 3. C->S 31 + C->S 11 -> expect S->C 4 success
         w31 = bc.PacketWriter(31, 2).u8(1)
@@ -286,7 +341,7 @@ async def run_self_test(host: str = "127.0.0.1", port: int = 18510) -> None:
         send_c(w11)
         login_pkt = await read_s()
         assert login_pkt.opcode == 4
-        rl = bc.PacketReader(login_pkt.payload, 2)
+        rl = bc.PacketReader(login_pkt.payload, s2c_mode)
         assert rl.u8() == 0
         rl.u16()
         assert rl.u8() == 1
@@ -309,6 +364,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="BnB TW reference protocol server skeleton")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8510)
+    ap.add_argument("--login-ip", default="127.0.0.1", help="IP written into multisvr.ssd sync")
+    ap.add_argument("--no-force-sync", action="store_true", help="only push resources when client version differs")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
@@ -317,7 +374,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     async def _serve():
-        server = BnBServer()
+        server = BnBServer(login_ip=args.login_ip, login_port=args.port,
+                           force_resource_sync=not args.no_force_sync)
         srv = await asyncio.start_server(server.handle_client, args.host, args.port)
         LOG.info("BnB TW reference server listening on %s:%d", args.host, args.port)
         async with srv:
