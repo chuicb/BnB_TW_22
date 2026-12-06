@@ -10,7 +10,7 @@
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
 > - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap` / `esfn`）、`Fx.idx` v15 鏈式 XOR 解碼與地圖表（319 張 `mapId` → 名稱）與 Stage B 封包產生器
 > - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、回合結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
-> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/135/153 與 C→S 6/64/75/76/78/80/87/95/147/149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與可選 8B 中繼前綴辨識）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/125/135/137–140/146/149/153/166/171/190/191 與 C→S 6/64/75/76/78/80/87/95/113/126/129–131/136/137/141–143/147–149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識）
 > - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_inspect.py`（**8/8**）、`test_emu_server.py`（**9/9**），共 **41/41** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
@@ -312,7 +312,7 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 - 單一 frame 線路總長 = `payloadLen + 2` bytes（`len` 最大值 `0xFF`，即 payload ≤ 254B）。
 - 若 payload 超過 254B，`sub_693100` 印出 `"Request to send too long udp packet"` 並回傳錯誤碼 2。
 
-### 5.3 CUDPPeerMan 前綴、可選伺服器中繼 8B 前綴與內層遊戲封包
+### 5.3 CUDPPeerMan 前綴、伺服器中繼 8B 前綴協商（149/147/125）與內層遊戲封包
 
 進入 `CUDPPeerManBase`（`sub_5EC943` 接收、`sub_5ECA87` 廣播、`sub_5ECB1E` 單播）的 raw payload **沒有統一的 2-byte 前綴**，長度依首 byte `type` 而定：
 
@@ -322,15 +322,27 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 | `1` | **`01 senderSlot` + `BE16(opcode)` + Mode 0 欄位** | 發送端：`sub_5ECB1E` 寫 `[1, *(peerMan+1900)=localSlot]`。接收端：`sub_5EC595` 驗證來源後剝除前 2 bytes，交給 `sub_5AA5BF` → Stage `vft+232`。**這是伺服器據以權威綁定 `(endpoint → senderSlot)` 的唯一可靠依據。** |
 | `4` | **`04`**（**1 byte** keepalive） | 接收端：`sub_5EC943`（`v6-1 == 3`）呼叫 `vtbl+36` → `CUDPPeerManBase::sub_5ECA51`，**僅執行 `*(this+476) = timeGetTime()` 就返回，完全不回送 pong！**（伺服器同樣只需刷新存活時間，**不可回 pong**，以免客戶端再次觸發無意義處理。） |
 
-**可選伺服器中繼 8B 前綴（`CUDPPeer::sub_5EC374`）**：當 `*(peer+76) != 0` 時，客戶端會**額外**向 `(*(peer+64), *(peer+68), *(peer+72))` 多發一份前置 8 bytes 的副本（兩個 u32 由 `sub_669030` 寫為 **Big-Endian**）：
+**伺服器中繼回退 8B 前綴（`CUDPPeer::sub_5EC374`）**：台版客戶端**沒有把 UDP 遊戲包封進 TCP 的隧道信封**（對 `0x5ECA62` 反組譯確認 TCP 路徑只送原始 UDP payload 給對等端）。當 P2P 打洞失敗或對等 UDP 中斷時，回退機制是「**TCP 控制封包協商（149/147/125） → 改發帶 8B 前綴的 UDP 中繼副本**」。當 `*(peer+76) != 0` 且已設定 `relayIp`（`peerMan+1884 != 0`）時，客戶端會向 `(*(peer+64), *(peer+68))`＝`(relayIp, relayPort)` 發送前置 8 bytes 的 UDP 副本（兩個 u32 由 `sub_669030` 寫為 **Big-Endian**）：
 
 ```text
-[sender_uid: u32 BE] [target_token: u32 BE] [raw inner...]
+[my_uid: u32 BE] [peer_uid: u32 BE] [raw inner...]
 ```
 
-- **關鍵事實**：`sub_5EC374` 中 `if (*(this+76) != 0)` **沒有 `else`**——無論是否發送 8B 前綴副本，後面都會把**不加前綴的 raw inner** 發往該 peer 的 **3 組候選位址**（S→C 135 填入的 `(relayIp, udpPort)`）。因此實務上發往伺服器 relay port 的流量以 **raw 3B 打洞 / raw type-1 / raw 1B keepalive** 為主，8B 前綴僅為可選路徑。
-- `sender_uid` 與 `sub_5D92B6` 同源（**S→C op 4 的 `v18` UID**）；`target_token` 為對端 UID 或廣播 token（`0`）。
-- **解析陷阱**：小 UID（如 `1001 = 0x000003E9`）首 byte 為 `0x00`，且 raw type-1 遊戲包也可能長度 ≥10。`emu_server.py` **優先以 raw inner 解析**（type 0 長度 3、type 4 長度 1、type 1 交給 UDP opcode 解碼）；`bnb_inspect.py` 只有在帶前綴解碼成立而直連解碼不成立（或首 byte 非 0/1/4）時才剝除 8B 前綴。
+伺服器收到後**必須剝除這 8 bytes**，把後面的 **raw inner** 重新以 `sub_693D70` 封框（CRC-8）轉交給 `peer_uid`——因為接收端 `sub_5EC943` 只認得以 `0 / 1 / 4` 開頭的 raw inner。
+
+**中繼協商狀態機（`CUDPPeerMan::sub_57BEF6` / `sub_5ECBF0`）**：
+
+| 觸發 | 客戶端本地動作 | 發出的 TCP 封包 | 伺服器應補齊的有向中繼邊 |
+|---|---|---|---|
+| 打洞狀態 2 逾時（`HIWORD==0`） | **已**呼叫 `sub_5ECBF0(peerSlot)`（自己 → peer 已開） | **C→S 149**：`u8 peerSlot` | 僅需向 `peerSlot` 發 **S→C 125：`u8 senderSlot`**（補齊 peer → 自己） |
+| 收包狀態 3 逾 `1000×udpMode` ms（`HIWORD==1`） | **未**呼叫 `sub_5ECBF0` | **C→S 147**：`u8 peerSlot, u32 elapsedMs, u8 udpMode` | 向回報者發 **125(peerSlot)**、向對端發 **125(senderSlot)**（雙向都補） |
+| 收到 **S→C 125**（僅 stage 13 `CGameStage::sub_4F672F` 處理） | `sub_5ECBF0(time, peerSlot)`：若 `relayIp!=0`，設 `CUDPPeer+76 = 1` | —（無 TCP 回應） | — |
+
+`emu_server.py` 以 `Room.relay_links: set[(from_slot, to_slot)]` 記錄已啟用的有向邊，重複的 147/149 自動去重（不會重發 125），在 `send_round_start`／`end_round` 清空，玩家中途離房時剪除相關邊；無效的 `peerSlot`（自己、空槽）直接忽略。
+
+- `my_uid` 與 `sub_5D92B6` 同源（**S→C op 4 的 `v18` UID**）；`peer_uid` 為目標槽位 UID（`j[141+slot]`），`0` 表示廣播給全房其他成員。
+- **前綴判別與防冒充（已修復 raw 誤判）**：raw type-1 遊戲包的第 9 byte（payload 內）也可能恰好為 `0/1/4`，不能單憑 `fr[8]` 剝前綴。`emu_server.py` 僅在 `cand_uid` **等於已綁定端點的 UID**（或同 IP 在局成員的 UID）時才剝除 8B 前綴；若已綁定端點卻填同房**其他人**的 UID（同 NAT 冒充），整包丟棄；`peer_uid` 若非 `0` 且非同房其他成員（含指向自己），同樣丟棄且不污染 `last_punch`。帶 8B 前綴的 keepalive 總長為 **9 bytes**（`8 + 1`），與 type-0 打洞（≥11B）一併支援。
+- **離線檢視器啟發式**：`bnb_inspect.py` 無房間狀態，僅在帶前綴解碼恰好耗盡而直連解碼不成立（或首 byte 非 `0/1/4`、或 `len==9 && fr[8]==4`）時剝除 8B 前綴。
 - **候選位址白名單**：`sub_5EC595` 只接受來自 S→C 135 各 peer 3 組候選 `(ip, port)` 的 UDP 封包；因此 S→C 135 的每個佔用槽位都應填入 `(serverIp, udpPort)`。
 - **打洞路由（補集消除）**：type-0 打洞包不帶 senderSlot。若來源 endpoint 已由 type-1 綁定則直接轉發給 `targetSlot`；否則同房至多 8 人，`targetSlot` 若恰只有 1 個尚未收到打洞的其他槽位，即可唯一補集推得發送者（`emu_server.py` 的 `pending_punch` / `_resolve_pending`），且每次學到新打洞都會重跑解析並快取 `last_punch[uid][targetSlot]` 供後連線對端重放。
 

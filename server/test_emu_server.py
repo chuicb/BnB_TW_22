@@ -597,6 +597,51 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                         await g.expect(136)
                     await g.expect(135)
 
+                room = srv.rooms[room_id]
+                uids = [room.members[i].uid for i in range(3)]
+
+                # --- S->C 125 bidirectional relay negotiation (sub_5ECBF0) ---
+                # Invalid targets (self slot / empty slot) are ignored without state changes.
+                g0.send(bc.PacketWriter(147, 2).u8(0).u32(999).u8(1))
+                g0.send(bc.PacketWriter(149, 2).u8(5))
+                await asyncio.sleep(0.02)
+                self.assertEqual(room.relay_links, set())
+                # op147(0 -> 1): reporter did NOT enable locally -> server sends 125(1) to g0
+                # AND 125(0) to g1.
+                g0.send(bc.PacketWriter(147, 2).u8(1).u32(1200).u8(1))
+                _, r = await g0.expect(125)
+                self.assertEqual((r.u8(), r.remaining), (1, 0))
+                _, r = await g1.expect(125)
+                self.assertEqual((r.u8(), r.remaining), (0, 0))
+                self.assertEqual(room.relay_links, {(0, 1), (1, 0)})
+                # Reverse op149(1 -> 0) on an already-complete pair emits NO extra 125.
+                g1.send(bc.PacketWriter(149, 2).u8(0))
+                await asyncio.sleep(0.02)
+                # op149(0 -> 2): g0 already enabled 0->2 locally; ONLY g2 gets 125(0).
+                g0.send(bc.PacketWriter(149, 2).u8(2))
+                _, r = await g2.expect(125)
+                self.assertEqual((r.u8(), r.remaining), (0, 0))
+                g2.send(bc.PacketWriter(147, 2).u8(0).u32(1500).u8(1))
+                await asyncio.sleep(0.02)
+                self.assertEqual(room.relay_links, {(0, 1), (1, 0), (0, 2), (2, 0)})
+                # Stage-13 TCP control/desync packets must be absorbed (148 logs a warning) and
+                # NEVER echoed as same-number S->C (stage 13 drops S->C 113; S->C 148 is kill UI).
+                g0.send(bc.PacketWriter(113, 2).u8(0x30).u16(120).u16(80).u8(255).u8(1))
+                g0.send(bc.PacketWriter(113, 2).u8(0x40).u16(40).u16(40).u8(255).u8(1).u8(2).u8(3).u8(5))
+                g0.send(bc.PacketWriter(126, 2).u8(255))
+                g0.send(bc.PacketWriter(131, 2).u8(1).u8(0).u8(3).u8(4))
+                g0.send(bc.PacketWriter(143, 2).string("gg").u8(1).u8(2))
+                # Chat broadcast proves no stray 125 / echoed 113 / 148 sits ahead of 21 on ANY client.
+                with self.assertLogs("bnb.emu", level="WARNING") as cm:
+                    g0.send(bc.PacketWriter(148, 2).u8(255).u32(uids[0]).u8(2))
+                    g0.send(bc.PacketWriter(16, 2).string("after-125"))
+                    for g in clients:
+                        _, rc = await g.expect(21)
+                        self.assertIn("after-125", rc.string())
+                        rc.u8()
+                        self.assertEqual(rc.remaining, 0)
+                self.assertTrue(any("op148 Game_SyncErrorReport" in m and "code=2" in m for m in cm.output))
+
                 # All 3 clients share 127.0.0.1 with distinct ports (NAT case).
                 us = [emu.UdpTestClient() for _ in range(3)]
                 try:
@@ -628,6 +673,30 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await us[0].recv_inner())[0], b"\x01\x02" + op2)
                     self.assertEqual((await us[1].recv_inner())[0], b"\x01\x02" + op2)
                     self.assertTrue(us[2].queue.empty())
+
+                    proto = srv.udp_transport.get_protocol()
+                    punches_before = dict(proto.last_punch.get(uids[0], {}))
+                    self.assertEqual(set(punches_before), {1, 2})  # from the 6 raw punches above
+                    # 9B prefixed keepalive [myUid][peerUid][0x04]: stripped, NO pong, does NOT
+                    # get misclassified as a type-0 punch (last_punch unchanged).
+                    us[0].send_inner(struct.pack(">II", uids[0], uids[1]) + b"\x04", relay)
+                    await asyncio.sleep(0.02)
+                    self.assertEqual(proto.last_punch.get(uids[0], {}), punches_before)
+                    self.assertTrue(all(u.queue.empty() for u in us))
+
+                    # Same-NAT anti-spoof: us[1] is bound to uids[1]; claiming uids[0] is dropped.
+                    us[1].send_inner(struct.pack(">II", uids[0], uids[2]) + b"\x01\x00" + op2, relay)
+                    # Self-addressed target_token is rejected without caching slot 7.
+                    us[0].send_inner(struct.pack(">II", uids[0], uids[0]) + b"\x00\x01\x07", relay)
+                    await asyncio.sleep(0.02)
+                    self.assertEqual(proto.last_punch.get(uids[0], {}), punches_before)
+                    self.assertTrue(all(u.queue.empty() for u in us))
+
+                    # Valid 8B-prefixed unicast from slot 0 -> uid[2]: server strips the prefix and
+                    # delivers ONLY to us[2] (real clients send separate per-peer datagrams).
+                    us[0].send_inner(struct.pack(">II", uids[0], uids[2]) + b"\x01\x00" + op2, relay)
+                    self.assertEqual((await us[2].recv_inner())[0], b"\x01\x00" + op2)
+                    self.assertTrue(us[0].queue.empty() and us[1].queue.empty())
                 finally:
                     for u in us:
                         u.close()

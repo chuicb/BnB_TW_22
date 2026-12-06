@@ -34,15 +34,18 @@ Implements the wire state machine verified against CA.exe (TW build):
                   C->S 145 (load ack) -> S->C 136 + 135 (RoundStart)    [sub_4F2065]
                   S->C 153 ends round -> stage 12                     [sub_4F2D1A]
                   C->S 149 (u8 slot) / 147 (u8 slot,u32 ms,u8 mode)   [sub_57BEF6]
+                  -> S->C 125 (u8 slot) completes directed relay     [sub_4F672F/5ECBF0]
 
   [MTUDP relay listener :8521 UDP (or --udp-port)]
    12. Datagrams: [u8 len][inner][u8 crc8(poly 0x07, residue 0)]      [sub_693100/693D70]
-                  Real TW clients have CUDPPeer+76 == 0 (sub_5EC081 never sets it),
-                  so they send RAW inner frames to the candidate addrs:
+                  While CUDPPeer+76 == 0 (normal P2P), clients send RAW inner frames:
                     type 0: [0, 0|1, targetSlot] (3B hole punch; byte1 is NOT senderSlot!)
                     type 1: [1, senderSlot, u16 BE op, payload...]
                     type 4: [4] (1B keepalive; sub_5ECA51 only timestamps, NO pong)
-                  Optional 8B [sender_uid:u32BE][target:u32BE] prefix is still accepted.
+                  Once sub_5ECBF0(slot) runs (local C->S 149 or S->C 125) with relayIp != 0,
+                  CUDPPeer+76 = 1 and sub_5EC374 sends [myUid:u32BE][peerUid:u32BE][raw inner]
+                  to (relayIp, relayPort). Server strips the 8B prefix (bound-UID verified,
+                  9B prefixed keepalive supported) and forwards the raw inner to peerUid.
 
 Run:
     python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --udp-port 8521 --login-ip 127.0.0.1
@@ -131,7 +134,7 @@ class Session:
     client_sk: Tuple[int, int] = (0, 0)
     logged_in: bool = False
     channel_pushed: bool = False
-    lobby_ready: bool = False  # set once C->S 40 (or 64) confirms CLobbyStage (stage 11) is active
+    lobby_ready: bool = False  # set by CLobbyStage OnEnter C->S 64/80/296/301 (stage 11), NOT op 40
     uid: int = 0
     nick: str = ""
     char_id: int = 0
@@ -185,6 +188,9 @@ class Room:
     map_id: int = 298
     map_name: str = "Village00"
     round_deadline_handle: Optional[asyncio.TimerHandle] = None
+    # Directed edges (from_slot, to_slot) where from_slot has enabled the 8B-prefixed relay copy
+    # toward to_slot (CUDPPeer+76=1 via local op149 sub_5ECBF0 or remote S->C 125).
+    relay_links: Set[Tuple[int, int]] = field(default_factory=set)
 
     def free_slot(self) -> int:
         for s in range(self.max_slots):
@@ -203,11 +209,15 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
     """Server-side MTUDP relay for real CA.exe raw candidate traffic (+ optional 8B prefix).
 
     S->C 135 advertises (redirect_ip, udp_port) as all three NAT candidate addresses of each
-    occupied peer slot. Real TW clients never set CUDPPeer+76 (sub_5EC081 leaves it 0), so
-    sub_5EC374 sends RAW frames to those candidates:
+    occupied peer slot. Initially sub_5EC374 sends RAW frames to those candidates:
       - type 0: [0, 0|1, targetSlot]  (3B hole punch — byte1 is a flag, NOT senderSlot!)
       - type 1: [1, senderSlot, u16 BE op, payload...]
       - type 4: [4]                   (1B keepalive — receiver sub_5ECA51 only timestamps)
+    Once sub_5ECBF0(slot) runs (locally on C->S 149, or on S->C 125) while relayIp != 0, the client
+    sets CUDPPeer+76 = 1 and ALSO sends an 8B-prefixed copy to (relayIp, relayPort):
+      [u32 BE myUid][u32 BE peerUid][raw inner...]
+    The receiving client (sub_5EC943) does NOT understand that prefix, so the server MUST strip
+    it and forward only the raw inner frame to peerUid.
     Endpoint attribution order:
       1. already-bound (ip, port) == member.udp_addr (with type-1 slot consistency check);
       2. explicit 8B sender_uid (must match TCP peer_ip);
@@ -365,19 +375,31 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
             sender_uid: Optional[int] = None
             target_token: Optional[int] = None
             inner = raw_inner
-            # Optional 8B relay prefix [sender_uid: u32 BE][target_token: u32 BE] (dead branch in
-            # TW client because peer+76==0, kept for tooling). Require a known same-IP UID so a
-            # raw type-1 payload can never be misread as a prefix.
-            if len(raw_inner) >= 10 and raw_inner[8] in (0, 1, 4):
+            # 8B relay prefix [myUid: u32 BE][peerUid: u32 BE], emitted once CUDPPeer+76==1
+            # (sub_5ECBF0 via local op149 or S->C 125, with relayIp != 0). Note a prefixed 1B
+            # keepalive is exactly 9 bytes! Require a known same-IP UID, and if this endpoint is
+            # already bound, the claimed UID MUST match the bound member (same-NAT anti-spoof).
+            if ((len(raw_inner) >= 10 and raw_inner[8] in (0, 1, 4))
+                    or (len(raw_inner) == 9 and raw_inner[8] == 4)):
                 cand_uid, cand_target = struct.unpack_from(">II", raw_inner, 0)
-                known_uid = any(
-                    m.uid == cand_uid and m.peer_ip == addr[0]
-                    for rm in self.server.rooms.values() if rm.started
-                    for m in rm.members.values()
-                )
-                if known_uid:
+                _, bound_m = self._find_bound(addr)
+                if bound_m is not None and cand_uid == bound_m.uid:
                     sender_uid, target_token = cand_uid, cand_target
                     inner = raw_inner[8:]
+                else:
+                    other_uid = any(
+                        m.uid == cand_uid and m.peer_ip == addr[0]
+                        for rm in self.server.rooms.values() if rm.started
+                        for m in rm.members.values()
+                    )
+                    if bound_m is not None and other_uid:
+                        LOG.warning("[udp] prefixed uid=%d spoof from bound uid=%d at %s (drop)",
+                                    cand_uid, bound_m.uid, addr)
+                        continue
+                    if other_uid:
+                        sender_uid, target_token = cand_uid, cand_target
+                        inner = raw_inner[8:]
+                    # else: raw frame whose byte 8 merely happens to be 0/1/4 — keep inner intact.
             if not inner:
                 continue
             ptype = inner[0]
@@ -395,6 +417,10 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                 bound_room, bound_sender = self._find_bound(addr)
                 if bound_sender is not None:
                     if target_token is not None:
+                        if not self._valid_target_token(bound_room, bound_sender, target_token):
+                            LOG.debug("[udp] drop punch with bad target_token=%s from uid=%d",
+                                      target_token, bound_sender.uid)
+                            continue
                         self.last_punch.setdefault(bound_sender.uid, {})[target_slot] = out
                         self._forward(bound_room, bound_sender, out, target_token)
                     else:
@@ -419,6 +445,10 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                 else:
                     self.pending_punch.pop(addr, None)
                     if target_token is not None:
+                        if not self._valid_target_token(room, sender, target_token):
+                            LOG.debug("[udp] drop punch with bad target_token=%s from uid=%d",
+                                      target_token, sender.uid)
+                            continue
                         self.last_punch.setdefault(sender.uid, {})[target_slot] = out
                         self._forward(room, sender, out, target_token)
                     else:
@@ -432,6 +462,10 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                 room, sender = self._find_sender(addr, sender_slot, sender_uid)
                 if room is None or sender is None:
                     LOG.debug("[udp] unattributed type-1 slot=%d from %s (dropped)", sender_slot, addr)
+                    continue
+                if not self._valid_target_token(room, sender, target_token):
+                    LOG.debug("[udp] drop type-1 with bad target_token=%s from uid=%d",
+                              target_token, sender.uid)
                     continue
                 newly_bound = sender.udp_addr is None
                 if sender.udp_addr != addr:
@@ -454,15 +488,22 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
         LOG.info("[udp] bound %s (uid=%d slot=%d room=%d) -> %s:%d",
                  sender.nick, sender.uid, sender.slot, room.room_id, addr[0], addr[1])
 
+    @staticmethod
+    def _valid_target_token(room: Room, sender: Session, target_token: Optional[int]) -> bool:
+        """8B prefix target_token is the PEER UID (j[141+slot] passed by sub_5ECD63); 0 = broadcast."""
+        if not target_token:
+            return True
+        return any(m is not sender and m.uid == target_token for m in room.members.values())
+
     def _forward(self, room: Room, sender: Session, out: bytes, target_token: Optional[int]) -> None:
         assert self.transport is not None
+        if not self._valid_target_token(room, sender, target_token):
+            LOG.debug("[udp] invalid/self unicast target %s from uid=%d (dropped)",
+                      target_token, sender.uid)
+            return
         if target_token:
-            targets = [m for s, m in room.members.items()
-                       if m is not sender and target_token in (m.uid, s)]
-            if not targets:
-                LOG.debug("[udp] unknown unicast target %d from uid=%d (dropped)",
-                          target_token, sender.uid)
-                return
+            targets = [m for m in room.members.values()
+                       if m is not sender and m.uid == target_token]
         else:
             targets = [m for m in room.members.values() if m is not sender]
         for member in targets:
@@ -1234,24 +1275,74 @@ class BnBServer:
                 self.broadcast_lobby_room_update(room, mask=0x10)
             return
 
+        if op in (129, 130):
+            # C->S 129 (bonus stage) / 130 (stage change): u8 ack(1) sent by sub_4F588D / sub_4F574C
+            # after the client rebuilds CGameContext in response to S->C 166 (sub_4F59E4).
+            ack = r.u8() if r.remaining else 0
+            LOG.info("[%s] op%d StageChange/BonusLoadAck ack=%d phase=%s",
+                     sess.peer, op, ack, sess.phase)
+            return
+
         if op == 149:
-            # C->S 149 (sub_57BEF6 HIWORD==0): u8 peerSlot — state 2 had no UDP for >6000 ms.
+            # C->S 149 (CUDPPeerMan::sub_57BEF6 HIWORD==0): u8 peerSlot — state 2 punch failed
+            # for >6000 ms. The reporting client ALREADY called sub_5ECBF0(peerSlot) locally
+            # (setting its CUDPPeer[peerSlot]+76=1 -> sends 8B-prefixed copy to relay).
+            # The PEER has NOT: complete the reverse link with S->C 125(senderSlot) to the peer.
             peer_slot = r.u8() if r.remaining else 0xFF
+            room, peer = self._game_peer(sess, peer_slot)
+            if room is None or peer is None:
+                LOG.warning("[%s] op149 invalid peerSlot=%d (slot=%d phase=%s); ignored",
+                            sess.peer, peer_slot, sess.slot, sess.phase)
+                return
             sess.udp_fallback = True
-            LOG.info("[%s] op149 UDP punch timeout to peerSlot=%d (>6s); marking udp_fallback",
-                     sess.peer, peer_slot)
+            LOG.info("[%s] op149 UDP punch timeout slot=%d -> peerSlot=%d (>6s)",
+                     sess.peer, sess.slot, peer_slot)
+            room.relay_links.add((sess.slot, peer.slot))  # already done locally by sub_57BEF6
+            if self._ensure_relay_link(room, peer, sess):
+                LOG.info("[room %d] relay fallback enabled: slot %d <-> slot %d (via op149)",
+                         room.room_id, sess.slot, peer.slot)
             return
 
         if op == 147:
-            # C->S 147 (sub_57BEF6 HIWORD==1): u8 peerSlot, u32BE elapsedMs, u8 udpMode —
-            # state 3 exceeded peer+132 (1000 * udpMode) without UDP traffic.
+            # C->S 147 (CUDPPeerMan::sub_57BEF6 HIWORD==1): u8 peerSlot, u32BE elapsedMs, u8 udpMode —
+            # state 3 exceeded peer+132 (1000 * udpMode) without UDP traffic. Unlike op149, the
+            # reporting client did NOT call sub_5ECBF0: enable BOTH directions via S->C 125.
             peer_slot = r.u8() if r.remaining else 0xFF
             elapsed = r.u32() if r.remaining >= 4 else 0
             udp_mode = r.u8() if r.remaining else 0
+            room, peer = self._game_peer(sess, peer_slot)
+            if room is None or peer is None:
+                LOG.warning("[%s] op147 invalid peerSlot=%d (slot=%d phase=%s); ignored",
+                            sess.peer, peer_slot, sess.slot, sess.phase)
+                return
             sess.udp_timeouts += 1
             sess.udp_fallback = True
-            LOG.info("[%s] op147 UDP peer timeout peerSlot=%d elapsed=%dms mode=%d (count=%d)",
-                     sess.peer, peer_slot, elapsed, udp_mode, sess.udp_timeouts)
+            LOG.info("[%s] op147 UDP peer timeout slot=%d -> peerSlot=%d elapsed=%dms mode=%d (count=%d)",
+                     sess.peer, sess.slot, peer_slot, elapsed, udp_mode, sess.udp_timeouts)
+            fwd = self._ensure_relay_link(room, sess, peer)
+            rev = self._ensure_relay_link(room, peer, sess)
+            if fwd or rev:
+                LOG.info("[room %d] relay fallback enabled: slot %d <-> slot %d (via op147)",
+                         room.room_id, sess.slot, peer.slot)
+            return
+
+        if op == 148:
+            # C->S 148 (sub_4EAB99): u8 slot(255=self), u32 uid, u8 code — client-side desync /
+            # validation failure report (e.g. S->C 138 kind>10 -> 1; S->C 140 fail -> 2).
+            # NEVER echo/broadcast op 148: S->C 148 (sub_4F2F8B) is an unrelated kill/result UI!
+            rslot = r.u8() if r.remaining else 0xFF
+            ruid = r.u32() if r.remaining >= 4 else 0
+            rcode = r.u8() if r.remaining else 0
+            LOG.warning("[%s] op148 Game_SyncErrorReport from slot=%d: targetSlot=%d uid=%d code=%d",
+                        sess.peer, sess.slot, rslot, ruid, rcode)
+            return
+
+        if op in (113, 126, 131, 136, 137, 141, 142, 143):
+            # Stage-13 TCP game control / script events. Same-number S->C opcodes in CGameStage do
+            # NOT mirror these (stage 13 has no S->C 113 handler at all; S->C 136 is load-done;
+            # S->C 137..143 are server-authoritative cell/entity events). Until the authoritative
+            # game-state milestone, parse & log them here instead of blind echoing.
+            self._log_game_control(sess, op, r)
             return
 
         if op == 8:
@@ -1264,6 +1355,70 @@ class BnBServer:
             return
 
         self._log_unhandled(sess, op, r, pkt)
+
+    def _log_game_control(self, sess: Session, op: int, r: bc.PacketReader) -> None:
+        """Decode & log verified stage-13 C->S control packets without echoing mismatched S->C ops."""
+        try:
+            if op == 113 and r.remaining >= 5:
+                b0 = r.u8(); act = b0 >> 4; slot = b0 & 0x0F
+                x = r.u16(); y = r.u16()
+                tail = ""
+                if act in (1, 2) and r.remaining >= 8:
+                    tail = f" tile={r.u32()} tick={r.u32()}"
+                elif act == 3 and r.remaining >= 2:
+                    tail = f" target={r.u8()} flag={r.u8()}"
+                elif act == 4 and r.remaining >= 2:
+                    tgt = r.u8(); n = r.u8()
+                    cells = [(r.u8(), r.u8(), r.u8()) for _ in range(min(n, r.remaining // 3))]
+                    tail = f" target={tgt} cells={cells}"
+                LOG.debug("[%s] op113 Game_PlayerAction slot=%d act=%d pos=(%d,%d)%s rem=%d",
+                          sess.peer, slot, act, x, y, tail, r.remaining)
+                return
+            if op == 126 and r.remaining >= 1:
+                LOG.debug("[%s] op126 Game_UsePin targetSlot=%d", sess.peer, r.u8())
+                return
+            if op == 131 and r.remaining >= 1:
+                n = r.u8()
+                cells = [(r.u8(), r.u8(), r.u8()) for _ in range(min(n, r.remaining // 3))]
+                LOG.debug("[%s] op131 Game_TrapSyncList entries(slot,y,x)=%s", sess.peer, cells)
+                return
+            if op == 143 and r.remaining >= 1:
+                txt = r.string()
+                k = r.u8() if r.remaining else 0
+                em = r.u8() if r.remaining else 0
+                LOG.info("[%s] op143 Game_MacroChat slot=%d kind=%d emoticon=%d text=%r",
+                         sess.peer, sess.slot, k, em, txt)
+                return
+        except bc.PacketCodecError:
+            pass
+        LOG.debug("[%s] game control op=%d len=%d", sess.peer, op, r.remaining)
+
+    def _game_peer(self, sess: Session, peer_slot: int) -> Tuple[Optional[Room], Optional[Session]]:
+        """Validate a C->S 147/149 report against the sender's active game room."""
+        if sess.phase not in ("game_loading", "game") or sess.room_id is None:
+            return None, None
+        room = self.rooms.get(sess.room_id)
+        if room is None or not room.started or peer_slot == sess.slot:
+            return None, None
+        peer = room.members.get(peer_slot)
+        if peer is None or peer is sess:
+            return None, None
+        return room, peer
+
+    def _ensure_relay_link(self, room: Room, from_member: Session, to_member: Session) -> bool:
+        """Enable from_member -> to_member 8B relay copy once via S->C 125 (sub_5ECBF0).
+
+        CGameStage op 125 reads u8 slot and calls sub_5ECBF0(Time_1, slot): when S->C 135 gave a
+        non-zero relayIp (peerMan+1884 != 0), that sets CUDPPeer[slot]+76 = 1 so sub_5EC374 also
+        sends [u32 BE myUid][u32 BE peerUid][raw inner] to (relayIp, relayPort)."""
+        edge = (from_member.slot, to_member.slot)
+        if edge in room.relay_links:
+            return False
+        room.relay_links.add(edge)
+        if not self.udp_port or from_member.closed:
+            return False
+        from_member.send_packet(bc.PacketWriter(125, from_member.s2c_mode).u8(to_member.slot & 0xFF))
+        return True
 
     def _write_lobby_user_list(self, w: bc.PacketWriter) -> None:
         """sub_5935DC lobby user list — shared by S->C 16 tail and S->C 78 (sub_4B990D):
@@ -1605,6 +1760,7 @@ class BnBServer:
         if room.round_started:
             return
         room.round_started = True
+        room.relay_links.clear()
         relay_port = self.udp_port or 0
         relay_ip_le = ip_to_wire_u32(self.redirect_ip) if relay_port else 0
         # Candidate IPs in the 10-slot loop go straight to sub_693B50 (no htonl in sub_5ECD63),
@@ -1663,6 +1819,7 @@ class BnBServer:
             room.round_deadline_handle = None
         room.started = False
         room.round_started = False
+        room.relay_links.clear()
         if self.udp_transport is not None:
             proto = self.udp_transport.get_protocol()
             if isinstance(proto, MtudpRelayProtocol):
@@ -1806,6 +1963,7 @@ class BnBServer:
         if room is None:
             return
         room.members = {s: m for s, m in room.members.items() if m is not sess}
+        room.relay_links = {(a, b) for (a, b) in room.relay_links if a != old_slot and b != old_slot}
         if not room.members:
             if room.round_deadline_handle is not None:
                 room.round_deadline_handle.cancel()
@@ -1893,9 +2051,9 @@ class ProtocolTestClient:
 
     PUSH_OPS = frozenset({78, 82, 85, 86})
     STAGE_FORBIDDEN = {
-        10: frozenset({78, 82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 135, 136, 153, 157, 182}),
-        11: frozenset({93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 135, 136, 153, 157, 182}),
-        12: frozenset({82, 85, 86, 135, 136, 153, 157, 182, 190}),
+        10: frozenset({78, 82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 125, 135, 136, 153, 157, 182}),
+        11: frozenset({93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 125, 135, 136, 153, 157, 182}),
+        12: frozenset({82, 85, 86, 125, 135, 136, 153, 157, 182, 190}),
         13: frozenset({82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 113}),
     }
 
@@ -2524,12 +2682,17 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             finally:
                 u1.close(); u2.close()
 
-            # 13b. UDP fallback reports C->S 149 (u8 slot) and 147 (u8 slot, u32 ms, u8 mode)
+            # 13b. UDP fallback: g2(slot 1) op149(peer 0) already enabled 1->0 locally; server
+            # completes reverse link by sending S->C 125(u8 slot=1) ONLY to g1. Subsequent op147
+            # on the same pair is deduplicated (next expected packet on g1 must be 157, not 125).
             g2.send(bc.PacketWriter(149, 2).u8(0))
+            _, r125 = await g1.expect(125)
+            assert (r125.u8(), r125.remaining) == (1, 0)
             g2.send(bc.PacketWriter(147, 2).u8(0).u32(1500).u8(1))
             await asyncio.sleep(0.02)
             m2 = server.rooms[room_id].members[1]
             assert m2.udp_fallback and m2.udp_timeouts == 1
+            assert server.rooms[room_id].relay_links == {(0, 1), (1, 0)}
 
             # 14. Mid-game C->S 78 leave from g2 -> g1 gets 157 then 153 (auto end: <2 players),
             #     g2 gets S->C 78 lobby user list; watcher g3 gets S->C 85 (inGame=0, count=1).
@@ -2582,7 +2745,8 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
     print("SELF-TEST PASSED: Login(StageA/B, op4 real-uid/v23, op5/7) -> Channel(op6 client-sk ticket pop, "
           "op16/40/64, full map table 50, room dir 82/85/86, CCreateDlg 75, join 76, map 87->109, "
           "ready/team/char server-repacked, 93->109/113 (deferred 182) ->145->136/135, "
-          "raw MTUDP 3B punch/type-1/1B ping(no pong)/CRC8, 147/149, mid-game 78->157/153->prepare, "
+          "raw MTUDP 3B punch/type-1/1B ping(no pong)/CRC8, 149/147->125 relay negotiation, "
+          "mid-game 78->157/153->prepare, "
           "prepare 78->78 + room remove 86) — stage-batch exact")
 
 

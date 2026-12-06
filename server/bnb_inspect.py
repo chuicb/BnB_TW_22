@@ -743,6 +743,166 @@ class PayloadDecoder:
                 add("mode", "u8", r.u8())
                 return self._finish("Game_UdpTimeoutReport (sub_57BEF6: u8 peerSlot, u32 ms, u8 mode)", out, r, payload)
 
+            # ------------------------------------------------------------------
+            # Stage 13 (CGameStage) TCP game-control / relay negotiation
+            # ------------------------------------------------------------------
+            if direction == "s2c" and op == 125:
+                add("peerSlot", "u8", r.u8())
+                return self._finish("Game_EnableRelayToPeer (sub_4F672F:125 -> sub_5ECBF0)", out, r, payload)
+
+            if direction == "c2s" and op in (129, 130):
+                add("ack", "u8", r.u8())
+                nm = "Game_BonusAck (sub_4F588D)" if op == 129 else "Game_StageChangeAck (sub_4F574C)"
+                return self._finish(nm, out, r, payload)
+
+            if direction == "c2s" and op == 126:
+                add("targetSlot", "u8", r.u8())
+                return self._finish("Game_UsePin (sub_4F3D22: u8 targetSlot, 255=none)", out, r, payload)
+
+            if direction == "c2s" and op == 113:
+                b0 = r.u8()
+                act = b0 >> 4
+                add("slot", "u8", b0 & 0x0F)
+                add("action", "u8", act)
+                add("x", "u16", r.u16())
+                add("y", "u16", r.u16())
+                if act in (1, 2):
+                    add("tileVal", "u32", r.u32())
+                    add("tick", "u32", r.u32())
+                elif act == 3:
+                    add("targetSlot", "u8", r.u8())
+                    add("flag", "u8", r.u8())
+                elif act == 4:
+                    add("targetSlot", "u8", r.u8())
+                    cnt = r.u8(); add("count", "u8", cnt)
+                    for i in range(cnt):
+                        add(f"items[{i}].x", "u8", r.u8())
+                        add(f"items[{i}].y", "u8", r.u8())
+                        add(f"items[{i}].val", "u8", r.u8())
+                elif act not in (6, 11):
+                    return None
+                return self._finish("Game_PlayerAction (sub_4F3C7B / 4EDB76 / 4EDF1F / 4F3D22)", out, r, payload)
+
+            if direction == "c2s" and op == 131:
+                cnt = r.u8(); add("count", "u8", cnt)
+                for i in range(cnt):
+                    add(f"entries[{i}].slot", "u8", r.u8())
+                    add(f"entries[{i}].y", "u8", r.u8())
+                    add(f"entries[{i}].x", "u8", r.u8())
+                return self._finish("Game_TrapSyncList (sub_4F1525 / sub_4F17A1)", out, r, payload)
+
+            if direction == "c2s" and op == 136:
+                add("objId", "u16", r.u16())
+                add("state20", "raw[20]", r.raw(20).hex())
+                return self._finish("Game_ComponentSync20 (sub_578D03)", out, r, payload)
+
+            if direction == "c2s" and op == 137:
+                add("objId", "u16", r.u16())
+                add("param", "u32", r.u32())
+                return self._finish("Game_DestroyObject (sub_579EE3)", out, r, payload)
+
+            if direction == "c2s" and op in (141, 142):
+                n = 3 if op == 141 else 4
+                for i in range(n):
+                    add(f"v{i + 1}", "u8", r.u8())
+                return self._finish(
+                    "Game_ComponentEvent3 (sub_58585E)" if op == 141 else "Game_NeedleQueue4 (sub_4E8A8A)",
+                    out, r, payload)
+
+            if direction == "c2s" and op == 143:
+                add("text", "str", r.string())
+                add("kind", "u8", r.u8())
+                add("emoticon", "u8", r.u8())
+                return self._finish("Game_MacroChat (sub_587967)", out, r, payload)
+
+            if direction == "c2s" and op == 148:
+                add("slot", "u8", r.u8())
+                add("uid", "u32", r.u32())
+                add("code", "u8", r.u8())
+                return self._finish("Game_DesyncReport (sub_4EAB99: 1=op138, 2=op140)", out, r, payload)
+
+            if direction == "s2c" and op == 137:
+                cnt = r.u8(); add("count", "u8", cnt)
+                for i in range(cnt):
+                    add(f"cells[{i}].pos", "u16", r.u16())
+                    kind = r.u8(); add(f"cells[{i}].kind", "u8", kind)
+                    if kind == 0:
+                        add(f"cells[{i}].val", "u32", r.u32())
+                return self._finish("Game_CellBatchUpdate (sub_4EC8CB)", out, r, payload)
+
+            if direction == "s2c" and op == 138:
+                add("kind", "u8", r.u8())
+                add("a", "u32", r.u32())
+                add("b", "u32", r.u32())
+                add("c", "u32", r.u32())
+                add("d", "u8", r.u8())
+                add("e", "u8", r.u8())
+                add("f", "u8", r.u8())
+                fl = r.u8()
+                add("slot", "u8", fl & 0x0F)
+                add("flags", "u8", f"0x{fl:02X} (b5=ext3,b6,b7)", fl)
+                if fl & 0x20:
+                    for k in range(3):
+                        add(f"ext[{k}]", "u8", r.u8())
+                add("x", "u16", r.u16())
+                add("y", "u16", r.u16())
+                sub = r.u8(); add("sub", "u8", sub)
+                if sub in (1, 2):
+                    add("subVal", "u8", r.u8())
+                return self._finish("Game_EntitySpawn (sub_4EC331)", out, r, payload)
+
+            if direction == "s2c" and op == 139:
+                b0 = r.u8()
+                add("slot", "u8", b0 & 0x0F)
+                add("sub", "u8", b0 >> 4)
+                add("pos", "u16", r.u16())
+                add("v15", "u8", r.u8())
+                add("v16", "u8", r.u8())
+                return self._finish("Game_TileAction (sub_4EC6AE)", out, r, payload)
+
+            if direction == "s2c" and op in (140, 171):
+                vals = [r.u8() for _ in range(6)]
+                for i, v in enumerate(vals):
+                    add(f"v{i + 1}", "u8", v)
+                return self._finish(
+                    "Game_ItemPickup (sub_4EC806)" if op == 140 else "Game_ComponentState6 (sub_4EC561)",
+                    out, r, payload)
+
+            if direction == "s2c" and op == 146:
+                fl = r.u8()
+                add("slot", "u8", fl & 0x0F)
+                add("flags", "u8", f"0x{fl:02X} (b6,b7)", fl)
+                add("tileX", "u8", r.u8())
+                add("tileY", "u8", r.u8())
+                return self._finish("Game_MapObjectState (sub_4EEB75)", out, r, payload)
+
+            if direction == "s2c" and op == 149:
+                add("componentId", "u16", r.u16())
+                if r.remaining:
+                    add("componentPayload", f"raw[{r.remaining}]", r.raw(r.remaining).hex())
+                return self._finish("Game_ComponentDispatch (sub_4EB0BB -> component vtbl+100)", out, r, payload)
+
+            if direction == "s2c" and op == 166:
+                m = r.u8(); add("mode", "u8", m)
+                add("tick", "u32", r.u32())
+                if m == 1:
+                    add("mapOrId", "u16", r.u16())
+                    add("scores[8]", "raw[8]", r.raw(8).hex())
+                elif 2 <= m <= 5:
+                    add("mapOrId", "u16", r.u16())
+                    add("subMode", "u8", r.u8())
+                elif m != 0:
+                    return None
+                return self._finish("Game_SubRoundTransition (sub_4F59E4 -> C->S 129/130)", out, r, payload)
+
+            if direction == "s2c" and op == 190:
+                return self._finish("Game_BadNetworkKick (sub_4F054D: empty -> 'BadNetwork')", out, r, payload)
+
+            if direction == "s2c" and op == 191:
+                add("slot", "u8", r.u8())
+                return self._finish("BannedByHackKick (sub_4F0621 / sub_4AD3CA: u8 slot -> 'BannedByHack2')",
+                                    out, r, payload)
+
             if direction == "s2c" and op == 153:
                 kind = r.u8()
                 add("resultKind", "u8", f"{kind} (-> stage {19 if kind == 3 else 12})", kind)
@@ -1089,14 +1249,16 @@ def decode_udp_datagram(decoder: PayloadDecoder, data: bytes, ts: Optional[float
     for fr in frames:
         rec: Dict[str, Any] = {"ts": ts, "label": label, "transport": "UDP", "direction": direction,
                                "wire_len": len(fr) + 2}
-        # Optional server-relay prefix (CUDPPeer::sub_5EC374 dead branch when peer+76==0; real TW
-        # clients ALWAYS send RAW inner frames): [u32 BE sender_uid][u32 BE target_token]
+        # Server-relay fallback prefix (CUDPPeer::sub_5EC374 once peer+76==1 via local C->S 149
+        # sub_5ECBF0 or S->C 125, with relayIp != 0): [u32 BE my_uid][u32 BE peer_uid][raw inner].
+        # Before fallback (peer+76==0), real TW clients send RAW inner frames directly.
         # Raw inner layouts:
         #   type 0: [0, 0|1, targetSlot]  (3B hole punch — byte1 is a FLAG, not senderSlot!)
         #   type 1: [1, senderSlot, u16 BE op, payload...]
-        #   type 4: [4]                   (1B keepalive, sub_5EC943 -> sub_5ECA51; NO pong)
+        #   type 4: [4]                   (1B keepalive, sub_5EC943 -> sub_5ECA51; NO pong;
+        #                                  9B total when carrying the 8B relay prefix)
         suid = tuid = None
-        if len(fr) >= 10 and fr[8] in (0, 1, 4):
+        if len(fr) >= 9 and fr[8] in (0, 1, 4):
             inner = fr[8:]
             if fr[0] in (0, 4):
                 suid, tuid = struct.unpack_from(">II", fr, 0)

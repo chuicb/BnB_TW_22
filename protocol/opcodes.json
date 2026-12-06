@@ -12924,8 +12924,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_113",
-     "desc": "",
+     "name": "Game_PlayerAction",
+     "desc": "對局角色動作/放水球/受困死亡（C→S，與 S→C 113 載圖不同！sub_4F3C7B/4EDB76/4EDF1F/4F3D22：u8 slot|act<<4, u16 x, u16 y；act=1/2 加 u32 tileVal,u32 tick；act=3 加 u8 targetSlot(255=無),u8 flag；act=4 加 u8 targetSlot,u8 n,n×{u8 x,u8 y,u8 val}；act=6/11 無尾段）",
      "default_mode": 2,
      "site_count": 23,
      "variants": [
@@ -13886,7 +13886,20 @@
        "key": "DetectedHacking",
        "text": ""
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F3C7B/0x4EDB76/0x4EDF1F/0x4F3D22",
+      "fields": [
+       "u8 slotAct (low4=slot, hi4=act)",
+       "u16 x",
+       "u16 y",
+       "if act in {1,2}: u32 tileVal, u32 tick",
+       "if act==3: u8 targetSlot (255=-1 none), u8 flag (0|1)",
+       "if act==4: u8 targetSlot, u8 count, count * {u8 x, u8 y, u8 val} (sub_4E1424)",
+       "if act in {6,11}: (no tail)"
+      ],
+      "note": "TCP C2S 113 in stage 13 is player action, completely unrelated to S2C 113 map load. Total payload = 5B (act 6/11), 7B (act 3), 7+3n B (act 4), 13B (act 1/2)."
+     }
     }
    ],
    "s2c": [
@@ -16045,8 +16058,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_125",
-     "desc": "",
+     "name": "Game_EnableRelayToPeer",
+     "desc": "開啟對指定槽位的伺服器 UDP 中繼（僅 CGameStage::sub_4F672F case 125：u8 peerSlot → sub_5ECBF0(time, peerSlot)；relayIp!=0 時設 CUDPPeer+76=1，之後 sub_5EC374 改送 [u32BE myUid][u32BE peerUid][raw inner] 至中繼端點）",
      "stages": [
       "CGameStage"
      ],
@@ -16064,7 +16077,14 @@
        ],
        "entry": "0x5ECBF0"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F672F:125/0x5ECBF0",
+      "fields": [
+       "u8 peerSlot"
+      ],
+      "note": "CGameStage ONLY (dropped in stages 10/11/12). Calls sub_5ECBF0(time, peerSlot): if relayIp!=0, sets CUDPPeer+76=1 so sub_5EC374 sends [u32BE myUid][u32BE peerUid][raw inner] to (relayIp, relayPort)."
+     }
     }
    ]
   },
@@ -16074,8 +16094,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_126",
-     "desc": "",
+     "name": "Game_UsePin",
+     "desc": "對局使用針（自救/救人）目標（sub_4F3D22：u8 targetSlot，255(-1)=無目標）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16101,7 +16121,13 @@
      ],
      "owner_classes": [
       "CGameStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F3D22",
+      "fields": [
+       "u8 targetSlot (255=-1 none)"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -16409,8 +16435,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_129",
-     "desc": "",
+     "name": "Game_BonusAck",
+     "desc": "回覆 S→C 166 mode==1 獎勵/加分結算初始化完成（sub_4F588D：u8=1）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16436,7 +16462,14 @@
      ],
      "owner_classes": [
       "CGameStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F588D",
+      "fields": [
+       "u8 ack (==1)"
+      ],
+      "note": "Reply after S2C 166 mode==1 bonus setup."
+     }
     }
    ],
    "s2c": [
@@ -16549,8 +16582,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_130",
-     "desc": "",
+     "name": "Game_StageChangeAck",
+     "desc": "回覆 S→C 166 mode 2..5 小回合/模式切換初始化完成（sub_4F574C：u8=1）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -16576,7 +16609,14 @@
      ],
      "owner_classes": [
       "CGameStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F574C",
+      "fields": [
+       "u8 ack (==1)"
+      ],
+      "note": "Reply after S2C 166 mode 2..5 stage-change setup."
+     }
     }
    ],
    "s2c": [
@@ -16620,8 +16660,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_131",
-     "desc": "",
+     "name": "Game_TrapSyncList",
+     "desc": "對局陷阱/受困格點批次同步（sub_4F1525 / sub_4F17A1：u8 n, n×{u8 slot, u8 y, u8 x}）",
      "default_mode": 2,
      "site_count": 2,
      "variants": [
@@ -16682,7 +16722,14 @@
      "owner_classes": [
       "CGameStage",
       "CMapActionAirplane"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F1525/0x4F17A1",
+      "fields": [
+       "u8 count",
+       "count * {u8 slot, u8 y, u8 x}"
+      ]
+     }
     }
    ],
    "s2c": []
@@ -17142,7 +17189,7 @@
     {
      "proto": "TCP",
      "name": "Game_MapAction",
-     "desc": "地圖腳本動作同步（u16 actionType, raw[20]，sub_578D03；CMapActionCreateScriptObj 等）",
+     "desc": "地圖腳本/元件動作同步（u16 actionType, raw[20]，sub_578D03 → CSendPacket::sub_695710 固定 20B）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17174,7 +17221,14 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x578D03",
+      "fields": [
+       "u16 actionType",
+       "raw[20] actionData (sub_695710)"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -17218,8 +17272,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_ObjInteract",
-     "desc": "遊戲物件/NPC/外魂互動（u16 objId, u32 arg，sub_579EE3）",
+     "name": "Game_ObjDestroy",
+     "desc": "遊戲腳本物件銷毀通知（u16 objId, u32 nParam，sub_579EE3；Destroyed object called destroy again 防重入）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17250,14 +17304,21 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x579EE3",
+      "fields": [
+       "u16 objId",
+       "u32 nParam"
+      ]
+     }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_137",
-     "desc": "",
+     "name": "Game_CellBatchUpdate",
+     "desc": "對局格子批次更新（sub_4EC8CB：u8 n, n×{u16 pos(sub_4E0EC2 拆格點), u8 kind, [if kind==0: u32 val]}；kind==1 清除/爆炸，kind==0 放置）",
      "stages": [
       "CGameStage"
      ],
@@ -17290,7 +17351,14 @@
        ],
        "entry": "0x437EA7"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EC8CB",
+      "fields": [
+       "u8 count",
+       "count * {u16 pos, u8 kind, [if kind==0: u32 val]}"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17365,8 +17433,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_138",
-     "desc": "",
+     "name": "Game_EntitySpawn",
+     "desc": "對局實體/物件生成（sub_4EC331：u8 kind(>10 回報 C→S 148 code=1), 3×u32, 3×u8, u8 slot|flags(b5=後接3×u8), [3×u8], u16 x, u16 y, u8 sub, [if sub in (1,2): u8 subVal]）",
      "stages": [
       "CGameStage"
      ],
@@ -17454,7 +17522,26 @@
        ],
        "entry": "0x501E4D"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EC331",
+      "fields": [
+       "u8 kind (>10 -> C2S 148 code=1)",
+       "u32 a",
+       "u32 b",
+       "u32 c",
+       "u8 d",
+       "u8 e",
+       "u8 f",
+       "u8 slotFlags (low4=slot, b7, b6, b5=hasExt3)",
+       "if b5: u8 ext0, u8 ext1, u8 ext2",
+       "u16 x",
+       "u16 y",
+       "u8 sub",
+       "if sub in {1,2}: u8 subVal"
+      ],
+      "note": "Base 19B + 3B if flags&0x20 + 1B if sub in {1,2}."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17588,8 +17675,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_139",
-     "desc": "",
+     "name": "Game_TileAction",
+     "desc": "對局格子互動/水球狀態（sub_4EC6AE：u8 slot|sub<<4, u16 pos, u8 v15, u8 v16；sub<=3 走 sub_4425CF，sub>3 走 sub_442542）",
      "stages": [
       "CGameStage"
      ],
@@ -17622,7 +17709,16 @@
        ],
        "entry": "0x437EA7"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EC6AE",
+      "fields": [
+       "u8 slotSub (low4=slot, hi4=sub)",
+       "u16 pos",
+       "u8 v15",
+       "u8 v16"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17668,8 +17764,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_140",
-     "desc": "",
+     "name": "Game_ItemPickup",
+     "desc": "對局拾取道具/格子狀態（sub_4EC806：6×u8 → sub_4E7716；失敗回報 C→S 148 code=2）",
      "stages": [
       "CGameStage"
      ],
@@ -17712,7 +17808,19 @@
        ],
        "entry": "0x69E900"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EC806",
+      "fields": [
+       "u8 v8",
+       "u8 v3",
+       "u8 n0xC",
+       "u8 v10",
+       "u8 n8_3",
+       "u8 v5"
+      ],
+      "note": "6B -> sub_4E7716; returns 0 -> client sends C2S 148(v5, code=2)."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -17726,7 +17834,7 @@
     {
      "proto": "TCP",
      "name": "Game_ObjGridSync",
-     "desc": "遊戲物件（魂/怪物）格點移動同步（u8 objIdx, u8 y, u8 x，sub_58585E）",
+     "desc": "遊戲腳本物件格點同步（3×u8，sub_58585E）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17765,7 +17873,15 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x58585E",
+      "fields": [
+       "u8 a1",
+       "u8 a2",
+       "u8 a3"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -17813,8 +17929,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_TileUpdate",
-     "desc": "地圖格子/道具狀態更新（u8 slot, u8 b1, u8 b2, u8 b3，sub_4E8A8A）",
+     "name": "Game_NeedleQueue4",
+     "desc": "對局佇列槽位狀態 flush（4×u8，sub_4E8A8A ← sub_4E9399；經 sub_57B69C 重用封包）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17861,7 +17977,16 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4E8A8A",
+      "fields": [
+       "u8 n0xBa",
+       "u8 b4",
+       "u8 b8",
+       "u8 b12"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -17909,8 +18034,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_ItemEvent",
-     "desc": "遊戲道具事件/黃金旗（str itemKey 如 Item/ItemGoldFlag, u8 idx, u8 val，sub_587967）",
+     "name": "Game_MacroChat",
+     "desc": "對局快捷訊息/表情（sub_587967 ← sub_587EDD：str text(sub_449BE1 查表), u8 kind, u8 emoticon）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -17949,7 +18074,15 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x587967",
+      "fields": [
+       "str text",
+       "u8 kind",
+       "u8 emoticon"
+      ]
+     }
     }
    ],
    "s2c": [
@@ -18334,8 +18467,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_146",
-     "desc": "",
+     "name": "Game_MapObjectState",
+     "desc": "對局地圖物件狀態（sub_4EEB75：u8 slot|flags(b6,b7), u8 tileX, u8 tileY → sub_45E46C）",
      "stages": [
       "CGameStage"
      ],
@@ -18363,7 +18496,15 @@
        ],
        "entry": "0x4EEB75"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EEB75",
+      "fields": [
+       "u8 slotFlags (low4=slot, b6, b7)",
+       "u8 tileX",
+       "u8 tileY"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -18377,7 +18518,7 @@
     {
      "proto": "TCP",
      "name": "Game_UdpTimeoutReport",
-     "desc": "UDP 對等節點逾時回報（u8 peerSlot, u32 elapsedMs, u8 mode，CUDPPeerMan::sub_57BEF6）",
+     "desc": "UDP 對等節點逾時回報 HIWORD==1（u8 peerSlot, u32 elapsedMs, u8 udpMode，CUDPPeerMan::sub_57BEF6；本地未開中繼，伺服器須向雙方補 S→C 125）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -18425,9 +18566,9 @@
       "fields": [
        "u8 peerSlot",
        "u32 elapsedMs",
-       "u8 mode"
+       "u8 udpMode"
       ],
-      "note": "Peer UDP timeout report -> mark udp_fallback for that peer."
+      "note": "HIWORD==1 (state 3 exceeded 1000*udpMode ms without UDP traffic): client did NOT run sub_5ECBF0 locally; server must enable BOTH directions via S2C 125 (deduped)."
      }
     }
    ],
@@ -18487,8 +18628,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Game_PlayerStateEvent",
-     "desc": "角色受困/死亡/復活等狀態事件（u8 slot(-1=自己), u32 uid, u8 code(0/5/7…)，sub_4EAB99）",
+     "name": "Game_SyncErrorReport",
+     "desc": "對局狀態校驗失敗/不同步回報（sub_4EAB99：u8 slot(255=-1 自己), u32 uid(j[141+slot] 或自己 UID), u8 code；例如 S→C 138 kind>10 報 code=1、S→C 140 sub_4E7716 失敗報 code=2；與 S→C 148 擊殺面板完全不同）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -18527,14 +18668,23 @@
         }
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EAB99",
+      "fields": [
+       "u8 slot (255=-1 self)",
+       "u32 uid (self uid if slot==255 else j[141+slot])",
+       "u8 code"
+      ],
+      "note": "Desync/validation report from RX handlers (e.g. S2C 138 kind>10 -> code=1; S2C 140 sub_4E7716 fail -> code=2). NOT mirrored by S2C 148."
+     }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_148",
-     "desc": "",
+     "name": "Game_KillResultPanel",
+     "desc": "對局擊殺/結算資訊面板（CGameStage vtbl+344 = sub_4F2F8B，複合 UI 版面配置尚未逐欄位核實；絕非 C→S 148 的鏡像）",
      "stages": [
       "CGameStage"
      ],
@@ -18602,7 +18752,7 @@
     {
      "proto": "TCP",
      "name": "Game_UdpFallbackNotify",
-     "desc": "UDP 對等節點回退 TCP 通知（u8 peerSlot，CUDPPeerMan::sub_57BEF6）",
+     "desc": "UDP 打洞逾時回退通知 HIWORD==0（u8 peerSlot，sub_57BEF6；客戶端已本地呼叫 sub_5ECBF0(peerSlot) 開啟向該 peer 的 8B 前綴 UDP 中繼，伺服器僅需對 peerSlot 補 S→C 125(senderSlot)）",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -18634,15 +18784,15 @@
       "fields": [
        "u8 peerSlot"
       ],
-      "note": "Peer UDP fallback notification (1 byte) -> mark udp_fallback for that peer."
+      "note": "HIWORD==0 (punch state 2 timeout >6s): client ALREADY ran sub_5ECBF0(peerSlot) locally (sender->peer active); server only sends S2C 125(senderSlot) to peerSlot to complete peer->sender."
      }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_149",
-     "desc": "",
+     "name": "Game_ComponentDispatch",
+     "desc": "對局元件事件轉發（sub_4EB0BB：u16 componentId，比對元件 vtbl+104，命中則將剩餘 reader 交給元件 vtbl+100 解析，長度依元件而異）",
      "stages": [
       "CGameStage"
      ],
@@ -18660,7 +18810,14 @@
        ],
        "entry": "0x4EB0BB"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EB0BB",
+      "fields": [
+       "u16 componentId",
+       "remaining bytes: component-specific (vtbl+100)"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19299,8 +19456,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_166_NoPayload",
-     "desc": "僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送",
+     "name": "Game_SubRoundTransition",
+     "desc": "小回合結算/獎勵/模式切換（sub_4F59E4：u8 mode, u32 stateSeed(寫入 this+64032)；mode==0 無尾段；mode==1 加 u16 id + raw[8] 並回 C→S 129(u8=1)；mode 2..5 加 u16 id + u8 subMode(sub_4F574C 內讀) 並回 C→S 130(u8=1)）",
      "stages": [
       "CGameStage"
      ],
@@ -19311,7 +19468,17 @@
         "CGameStage"
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F59E4/0x4F574C",
+      "fields": [
+       "u8 mode",
+       "u32 stateSeed (-> this+64032)",
+       "if mode==1: u16 id, raw[8] scores (-> C2S 129 u8=1)",
+       "if mode in 2..5: u16 id, u8 subMode (read inside sub_4F574C -> C2S 130 u8=1)"
+      ],
+      "note": "mode==0: 5B total (sub_4F439E, no ack)."
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -19542,8 +19709,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_171",
-     "desc": "",
+     "name": "Game_ComponentState6",
+     "desc": "對局元件 6 位元組狀態（sub_4EC561：6×u8）",
      "stages": [
       "CGameStage"
      ],
@@ -19586,7 +19753,18 @@
        ],
        "entry": "0x43827E"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4EC561",
+      "fields": [
+       "u8 v1",
+       "u8 n0xF9",
+       "u8 n0xC_1",
+       "u8 n0xE_2",
+       "u8 n0xC",
+       "u8 n0xE_1"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -20276,7 +20454,7 @@
     {
      "proto": "TCP",
      "name": "AntiHack_Kick",
-     "desc": "外掛偵測斷線通知（u8 code，sub_4AD3CA；BannedByHack / BannedByHack2）",
+     "desc": "外掛偵測斷線通知（u8 slot，大廳 sub_4AD3CA / 對局 sub_4F0621 皆讀單一 u8 slot 查 j[153+slot] 玩家名，記錄 BannedByHack2 / BannedByHack 並彈窗回大廳）",
      "stages": [
       "CChatStage",
       "CGameStage"
@@ -20296,7 +20474,14 @@
        ],
        "entry": "0x6666F0"
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4F0621/0x4AD3CA",
+      "fields": [
+       "u8 slot"
+      ],
+      "note": "Reads u8 slot -> nick j[153+slot], logs BannedByHack2/BannedByHack and returns to lobby (sub_4EAFC2)."
+     }
     }
    ],
    "s2c_handler_classes": [

@@ -346,6 +346,72 @@ class TestInspector(unittest.TestCase):
                 for k, v in expected.items():
                     self.assertEqual(got[k], v, f"{direction} {op}: {k}")
 
+    def test_game_stage_tcp_and_prefixed_udp_decoders(self):
+        cases = [
+            ("s2c", 125, bc.PacketWriter(125, 1).u8(3).body()[2:], {"peerSlot": 3}),
+            ("c2s", 129, bc.PacketWriter(129, 2).u8(1).body()[2:], {"ack": 1}),
+            ("c2s", 130, bc.PacketWriter(130, 2).u8(1).body()[2:], {"ack": 1}),
+            ("c2s", 126, bc.PacketWriter(126, 2).u8(255).body()[2:], {"targetSlot": 255}),
+            # C->S 113 action variants (high nibble): 0x3 (7B), 0x2 (13B), 0x4 (7+3n B), 0xB (5B)
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0x32).u16(120).u16(80).u8(255).u8(1).body()[2:],
+             {"slot": 2, "action": 3, "x": 120, "y": 80, "targetSlot": 255, "flag": 1}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0x21).u16(40).u16(40).u32(7).u32(9000).body()[2:],
+             {"slot": 1, "action": 2, "tileVal": 7, "tick": 9000}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0x40).u16(41).u16(42).u8(255).u8(2)
+             .u8(1).u8(2).u8(5).u8(3).u8(4).u8(6).body()[2:],
+             {"action": 4, "count": 2, "items[1].val": 6}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0xB3).u16(10).u16(20).body()[2:],
+             {"slot": 3, "action": 11, "x": 10, "y": 20}),
+            ("c2s", 131, bc.PacketWriter(131, 2).u8(2).u8(0).u8(3).u8(4).u8(1).u8(5).u8(6).body()[2:],
+             {"count": 2, "entries[1].slot": 1, "entries[1].x": 6}),
+            ("c2s", 136, bc.PacketWriter(136, 2).u16(9).raw(bytes(range(20))).body()[2:],
+             {"objId": 9, "state20": bytes(range(20)).hex()}),
+            ("c2s", 137, bc.PacketWriter(137, 2).u16(12).u32(77).body()[2:], {"objId": 12, "param": 77}),
+            ("c2s", 141, bc.PacketWriter(141, 2).u8(1).u8(2).u8(3).body()[2:], {"v3": 3}),
+            ("c2s", 142, bc.PacketWriter(142, 2).u8(1).u8(2).u8(3).u8(4).body()[2:], {"v4": 4}),
+            ("c2s", 143, bc.PacketWriter(143, 2).string("gg").u8(1).u8(2).body()[2:],
+             {"text": "gg", "kind": 1, "emoticon": 2}),
+            ("c2s", 148, bc.PacketWriter(148, 2).u8(255).u32(1001).u8(2).body()[2:],
+             {"slot": 255, "uid": 1001, "code": 2}),
+            ("s2c", 137, bc.PacketWriter(137, 1).u8(2).u16(17).u8(0).u32(5).u16(18).u8(1).body()[2:],
+             {"count": 2, "cells[0].val": 5, "cells[1].kind": 1}),
+            ("s2c", 138, bc.PacketWriter(138, 1).u8(3).u32(1).u32(2).u32(3).u8(4).u8(5).u8(6)
+             .u8(0x22).u8(7).u8(8).u8(9).u16(40).u16(80).u8(2).u8(11).body()[2:],
+             {"kind": 3, "slot": 2, "ext[2]": 9, "sub": 2, "subVal": 11}),
+            ("s2c", 139, bc.PacketWriter(139, 1).u8(0x41).u16(52).u8(1).u8(2).body()[2:],
+             {"slot": 1, "sub": 4, "pos": 52}),
+            ("s2c", 140, bc.PacketWriter(140, 1).u8(1).u8(2).u8(3).u8(4).u8(5).u8(6).body()[2:], {"v6": 6}),
+            ("s2c", 146, bc.PacketWriter(146, 1).u8(0xC2).u8(7).u8(8).body()[2:],
+             {"slot": 2, "flags": 0xC2, "tileX": 7, "tileY": 8}),
+            ("s2c", 149, bc.PacketWriter(149, 1).u16(15).raw(b"\xAA\xBB").body()[2:],
+             {"componentId": 15, "componentPayload": "aabb"}),
+            ("s2c", 166, bc.PacketWriter(166, 1).u8(1).u32(100).u16(298).raw(bytes(8)).body()[2:],
+             {"mode": 1, "tick": 100, "mapOrId": 298}),
+            ("s2c", 166, bc.PacketWriter(166, 1).u8(3).u32(200).u16(12).u8(4).body()[2:],
+             {"mode": 3, "subMode": 4}),
+            ("s2c", 166, bc.PacketWriter(166, 1).u8(0).u32(300).body()[2:], {"mode": 0, "tick": 300}),
+            ("s2c", 190, b"", {}),
+            ("s2c", 191, bc.PacketWriter(191, 1).u8(2).body()[2:], {"slot": 2}),
+        ]
+        for direction, op, body, expected in cases:
+            with self.subTest(direction=direction, op=op):
+                mode = 1 if direction == "s2c" else 2
+                d = self.dec.decode(op, body, mode, direction)
+                self.assertNotIn("error", d, d)
+                self.assertEqual(d["consumed"], d["total"], d)
+                got = {f["name"]: f["num"] if isinstance(f["value"], str) and f["type"] != "str"
+                       and f["num"] is not None else f["value"] for f in d["fields"]}
+                for k, v in expected.items():
+                    self.assertEqual(got[k], v, f"{direction} {op}: {k}")
+
+        # 9B server-relay prefixed keepalive [myUid][peerUid][0x04]
+        for uid1 in (0x0000002A, 0x0100002A, 0x0400002A):
+            pka = bi.decode_udp_datagram(
+                self.dec, bc.udp_encode_frame(struct.pack(">II", uid1, 99) + b"\x04"))
+            self.assertEqual(len(pka), 1, pka)
+            self.assertEqual(pka[0]["peer_type"], "KeepAlive", pka)
+            self.assertEqual((pka[0]["relay_sender_uid"], pka[0]["relay_target_token"]), (uid1, 99))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
