@@ -1128,6 +1128,19 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     room.round_ending = False
                     srv._on_round_deadline(room.room_id)
                     self.assertEqual(ended, ["round_timer_expired"])
+                    room.started = True
+
+                    # The delayed-153 callback clears its own handle, so the pending state stays
+                    # observable and a later cancel_round_handles() has nothing stale to cancel.
+                    room.round_ending = True
+                    room.round_end_handle = asyncio.get_running_loop().call_later(
+                        30, srv._finish_delayed_round_end, room.room_id)
+                    fired = room.round_end_handle
+                    ended.clear()
+                    srv._finish_delayed_round_end(room.room_id)
+                    self.assertIsNone(room.round_end_handle)
+                    self.assertEqual(ended, ["round_decided"])
+                    self.assertFalse(fired.cancelled())  # already executed, not cancelled
                 finally:
                     srv.end_round = orig_end_round
             finally:
