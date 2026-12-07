@@ -1164,6 +1164,42 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_room_cap_applies_to_every_create_path(self):
+        """The 500-room cap used to live only in the op81 dispatch branch, so op75 (the normal
+        create dialog) could keep allocating rooms past it. The gate now lives in create_room()."""
+        async with RunningServer() as srv:
+            _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "cap1", expect_ip=HOST)
+            g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
+            real_rooms = srv.rooms
+            srv.rooms = {}
+            try:
+                for i in range(emu.MAX_ROOMS):
+                    srv.rooms[i] = emu.Room(room_id=i, room_no=i, title="filler", chief_uid=0)
+                self.assertEqual(len(srv.rooms), emu.MAX_ROOMS)
+
+                # op75 (create dialog) must now be refused with CantCreateRoom(3).
+                g1.send(bc.PacketWriter(75, 2).string("over").string("")
+                        .u8(0).u8(1).u8(0).u8(0).u32(0))
+                _, r79 = await g1.expect(79)
+                self.assertEqual(r79.u8(), 3)
+                self.assertEqual(len(srv.rooms), emu.MAX_ROOMS)
+
+                # op81 (quick create) keeps behaving the same way.
+                g1.send(bc.PacketWriter(81, 2).u8(1).u8(0).u32(0))
+                _, r81 = await g1.expect(79)
+                self.assertEqual(r81.u8(), 3)
+                self.assertEqual(len(srv.rooms), emu.MAX_ROOMS)
+
+                # Dropping one room frees exactly one slot.
+                srv.rooms.pop(next(iter(srv.rooms)))
+                g1.send(bc.PacketWriter(75, 2).string("fits").string("")
+                        .u8(0).u8(1).u8(0).u8(0).u32(0))
+                _, r_ok = await g1.expect(79)
+                self.assertEqual(r_ok.u8(), 0, "create must succeed once below the cap")
+            finally:
+                srv.rooms = real_rooms
+                await g1.close()
+
     async def test_lobby_user_list_broadcast_matches_per_receiver_build(self):
         """The fan-out must stay byte-identical to building each S->C 78 individually (the
         optimisation only shares the sorted occupant list), and must be (world, channel) scoped."""
