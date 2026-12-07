@@ -1330,6 +1330,109 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 for g in clients:
                     await g.close()
 
+    async def test_unpaid_active_use_grants_no_credit_or_effect(self):
+        """sub_44E498 is all-or-nothing: when the local active/cash charge is missing the client
+        never calls sub_57B757, so a spoon-fed 113 act=0 must be dropped WITHOUT granting a
+        Dart/Remote credit, a Potion cure or shield_pending (and without partial deduction)."""
+        async with RunningServer() as srv:
+            clients, room, _ = await self._start_game(srv)
+            g0 = clients[0]
+            try:
+                async def barrier(tag: str) -> None:
+                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    for g in clients:
+                        _, rc = await g.expect(21)
+                        self.assertIn(tag, rc.string())
+
+                async def arm(slot: int, type_id: int, count: int = 1) -> None:
+                    st = room.stats_for(slot)
+                    st.active_type, st.active_count = type_id, count
+
+                async def act0(slot: int, used: int, type_id: int, cash: int = 0) -> None:
+                    px, py = room.player_pos.get(slot, (40, 39))
+                    g0.send(bc.PacketWriter(113, 2).u8(slot & 0x0F).u16(px).u16(py)
+                            .u8(used).u8(type_id).u8(cash))
+
+                st = room.stats_for(0)
+                p = room.player_pos[0]
+
+                # 1) Dart (f2=21) with no active and no cash -> no credit, no peer S->C 144.
+                await act0(0, 1, bsim.TYPE_ID_DART)
+                await barrier("unpaid-dart")
+                self.assertFalse(any(k[0] == 0 for k in room.active_credits))
+
+                # 2) Remote (f2=28) with no charge -> no credit (op107|0x40 stays gated).
+                await act0(0, 1, bsim.TYPE_ID_REMOTE_BOMB)
+                await barrier("unpaid-remote")
+                self.assertFalse(any(k[0] == 0 for k in room.active_credits))
+
+                # 3) Potion (f2=25) with a negative status but no charge -> NO cure.
+                st.set_status("slow", 600, time.monotonic())
+                await act0(0, 1, 88)
+                await barrier("unpaid-potion")
+                self.assertTrue(st.has_status("slow", time.monotonic()))
+
+                # 4) Shield (f2=29, 91 ItemShield) -> NO shield_pending, so act=10 cannot arm it.
+                await act0(0, 1, 91)
+                await barrier("unpaid-shield")
+                self.assertFalse(st.has_status("shield_pending", time.monotonic()))
+                g0.send(bc.PacketWriter(113, 2).u8(0xA0).u16(p[0]).u16(p[1]))
+                await barrier("unpaid-shield-act10")
+                self.assertFalse(st.has_status("shield", time.monotonic()))
+
+                # 5) Cash-only use with cash but no active stack: cash IS the payment -> allowed,
+                #    proves the guard rejects unpaid requests only (no over-restriction).
+                st.cash_items[bsim.TYPE_ID_DART] = 2
+                await act0(0, 0, bsim.TYPE_ID_DART, cash=1)
+                for peer in clients[1:]:
+                    _, r = await peer.expect(144)
+                    self.assertEqual(r.u8(), 0x00)
+                    self.assertEqual((r.u16(), r.u16()), p)
+                    self.assertEqual((r.u8(), r.u8(), r.u8(), r.remaining),
+                                     (0, bsim.TYPE_ID_DART, 1, 0))
+                self.assertEqual(st.cash_items.get(bsim.TYPE_ID_DART), 1)
+                self.assertTrue(room.consume_credit(0, bsim.USE_ACTION_DART, time.monotonic()))
+
+                # 6) BOTH charges requested but cash is short -> rejected ATOMICALLY: the active
+                #    stack must NOT be consumed and no credit is granted (no partial deduction).
+                await arm(0, bsim.TYPE_ID_DART, 2)
+                st.cash_items.pop(bsim.TYPE_ID_DART, None)
+                await act0(0, 1, bsim.TYPE_ID_DART, cash=1)
+                await barrier("short-cash-atomic")
+                self.assertEqual((st.active_type, st.active_count), (bsim.TYPE_ID_DART, 2))
+                self.assertEqual(st.cash_items.get(bsim.TYPE_ID_DART, 0), 0)
+                self.assertFalse(room.consume_credit(0, bsim.USE_ACTION_DART, time.monotonic()))
+
+                # 7) Sanity: paid active Dart still works (unpaid guard does not break the flow).
+                await arm(0, bsim.TYPE_ID_DART, 1)
+                await act0(0, 1, bsim.TYPE_ID_DART)
+                for peer in clients[1:]:
+                    _, r = await peer.expect(144)
+                    self.assertEqual(r.u8(), 0x00)
+                    self.assertEqual((r.u16(), r.u16()), p)
+                    self.assertEqual((r.u8(), r.u8(), r.u8(), r.remaining),
+                                     (1, bsim.TYPE_ID_DART, 0, 0))
+                self.assertEqual((st.active_type, st.active_count), (-1, 0))
+                self.assertTrue(room.consume_credit(0, bsim.USE_ACTION_DART, time.monotonic()))
+
+                # 8) Once the round is decided (153 pending) item use is refused even with a valid
+                #    charge: sub_44E498 does not run on a dead local match, so act=0/act=10 are
+                #    replays. Charges stay intact and no shield can be armed.
+                await arm(0, 91, 1)
+                room.round_ending = True
+                await act0(0, 1, 91)
+                await act0(0, 0, bsim.TYPE_ID_DART, cash=1)
+                g0.send(bc.PacketWriter(113, 2).u8(0xA0).u16(p[0]).u16(p[1]))
+                await barrier("round-ending-item-guard")
+                self.assertEqual((st.active_type, st.active_count), (91, 1))
+                self.assertFalse(st.has_status("shield_pending", time.monotonic()))
+                self.assertFalse(st.has_status("shield", time.monotonic()))
+                self.assertFalse(any(k[0] == 0 for k in room.active_credits))
+                room.round_ending = False
+            finally:
+                for g in clients:
+                    await g.close()
+
     async def test_drill_123_echo_154_multi_hp_and_pre_deduct(self):
         """C->S 123 (sub_44B65D) -> S->C 154 (sub_4F672F case 154 -> sub_4ECD11) to ALL incl. sender.
         StrongBox02 (2,6) has 2 HP: drill #1 -> anim-14 survive (HP 1), drill #2 -> break + local
