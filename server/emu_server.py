@@ -2888,7 +2888,11 @@ class BnBServer:
             LOG.debug("[room %d] op142 rejected: slot=%d has no active GreenDevil scatter window",
                       room.room_id, slot)
             return
-        room.greendevil_allow[slot] = min(allowed_until, now + 1.5)  # GreenDevil drops one pool item
+        # Rate limit: each GreenDevil scatter consumes part of the granted window instead of
+        # resetting it. The old `min(allowed_until, now + 1.5)` shrank the deadline towards
+        # `now + 1.5` only when it was already shorter, i.e. it never throttled a fresh window
+        # and could extend an almost-expired one; `allowed_until - 1.5` is monotonic.
+        room.greendevil_allow[slot] = max(0.0, allowed_until - 1.5)
         pos = room.player_pos.get(slot)
         if pos is not None and room.cell_of_px(*pos) == (row, col):
             LOG.debug("[room %d] op142 rejected self-cell slot=%d cell=(%d,%d)",
