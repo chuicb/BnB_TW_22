@@ -1777,6 +1777,23 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(129, room.picked_items)
                 self.assertEqual(room.stats_for(0).bombs, bombs_before)  # no effect applied
                 room.stats_for(0).mount_type = old_mount
+
+                # GreenDevil scatter window is CONSUMED, never extended: a 10s grant must not be
+                # reset (nor stretched) by repeated S->C 142, and the deadline only decreases.
+                now = time.monotonic()
+                room.greendevil_allow[0] = now + 10.0
+                deadline = room.greendevil_allow[0]
+                g0.send(bc.PacketWriter(142, 2).u8(0).u8(127).u8(0).u8(1))
+                await barrier("greendevil-consumes-window")
+                self.assertLess(room.greendevil_allow[0], deadline)
+                self.assertGreater(room.greendevil_allow[0], now)
+                # Drain the window down to expiry: after 7 consumes the grant is gone.
+                for _ in range(7):
+                    room.greendevil_allow[0] = max(0.0, room.greendevil_allow[0] - 1.5)
+                room.greendevil_allow[0] = time.monotonic() - 0.001
+                g0.send(bc.PacketWriter(142, 2).u8(0).u8(127).u8(0).u8(1))
+                await barrier("greendevil-expired")
+                self.assertLessEqual(room.greendevil_allow[0], time.monotonic())
             finally:
                 for g in clients:
                     await g.close()
