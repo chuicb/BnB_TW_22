@@ -1302,6 +1302,92 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             for g in clients:
                 await g.close()
 
+    async def test_profile_cache_cap_evicts_offline_but_never_online_accounts(self):
+        """MAX_PROFILES bounds the profile cache, but it is a SOFT cap: evicting a live account
+        would drop its wins/lucci, i.e. corrupt data. So offline rows go first and an online
+        population larger than the cap simply overflows it."""
+        async with RunningServer() as srv:
+            clients = []
+            for i in range(3):
+                _, a = await emu.client_login_and_redirect(HOST, srv.login_port, f"onl{i}",
+                                                           expect_ip=HOST)
+                clients.append(await emu.client_enter_lobby(HOST, srv.redirect_port, a))
+            online = {s.accounts[0] for s in srv.active_sessions if s.logged_in and s.accounts}
+            self.assertEqual(len(online), 3)
+            saved = emu.MAX_PROFILES
+            emu.MAX_PROFILES = 2          # deliberately below the online population
+            try:
+                for i in range(40):
+                    srv.profile_for("filler%03d" % i)
+                self.assertTrue(online <= set(srv.profiles),
+                                "no online account may ever be evicted")
+                # Everything that is NOT online must have been trimmed away; the cache may not
+                # keep growing while the cap is saturated by live sessions.
+                self.assertLessEqual(set(srv.profiles), online,
+                                     "eviction must drop every offline row first")
+                self.assertLessEqual(len(srv.profiles), 3,
+                                     "cache must not grow past the online population")
+            finally:
+                emu.MAX_PROFILES = saved
+            # Now the ordinary path: with nothing online, the cap trims to the soft limit.
+            for g in clients:
+                await g.close()
+            clients = []
+            await asyncio.sleep(0.4)
+            saved = emu.MAX_PROFILES
+            emu.MAX_PROFILES = 5
+            try:
+                for i in range(40):
+                    srv.profile_for("solo%03d" % i)
+                self.assertLessEqual(len(srv.profiles), emu.MAX_PROFILES + emu.MAX_PROFILES // 10,
+                                     "offline-only cache must respect the soft cap")
+            finally:
+                emu.MAX_PROFILES = saved
+            for g in clients:
+                await g.close()
+
+    async def test_mid_round_disconnects_reap_rooms_sessions_and_pending_timers(self):
+        """Long-run stability: a hard drop (transport.abort, like kill -9) of every player in a
+        live room must leave nothing behind. Deliberately asserts the *observable* end state
+        (no rooms, no sessions, no timer holding a dead room/session after the grace window)
+        rather than trying to detect every un-cancelled handle: a TimerHandle removes itself
+        from the loop once it fires, so a leak that expires on its own is invisible here.
+
+        Scope note: this caught nothing when cancel_round_handles() was stubbed out, because
+        those timers expire within the observation window anyway. It pins the post-condition,
+        not the cancellation call sites.
+        """
+        async with RunningServer() as srv:
+            loop = asyncio.get_running_loop()
+
+            def refs_to_dead_objects():
+                live = [h for h in getattr(loop, "_scheduled", []) if not h.cancelled()]
+                out = []
+                for h in live:
+                    cb = getattr(h, "_callback", None)
+                    owner = getattr(cb, "__self__", None)
+                    args = getattr(h, "_args", ()) or ()
+                    if isinstance(owner, (emu.Room, emu.Session)) or any(
+                            isinstance(a, (emu.Room, emu.Session)) for a in args):
+                        out.append(h)
+                return out
+
+            for _ in range(3):
+                tc = TestEmuServerWire()
+                clients, room, _ = await tc._start_game(srv)
+                members = [s for s in srv.active_sessions if s.room_id == room.room_id]
+                self.assertEqual(len(members), 2)
+                for s in members:
+                    s.closed = True
+                    s.writer.transport.abort()
+                await asyncio.sleep(0.35)
+            # Let every deferred handle (prepare-sync fallback and friends) expire.
+            await asyncio.sleep(1.2)
+            self.assertEqual(len(srv.rooms), 0, "aborted rooms must be reaped")
+            self.assertEqual(len(srv.active_sessions), 0)
+            self.assertEqual(refs_to_dead_objects(), [],
+                             "no scheduled timer may still pin a dead room/session")
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 
