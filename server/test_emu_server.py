@@ -1164,6 +1164,34 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_op10_check_id_and_kick_confirm_always_reply(self):
+        """C->S 10 (CLoginStage::sub_567400) has two variants and the client blocks the login
+        flow until S->C 5 arrives: str accountId -> availability, empty -> kick-dup confirm.
+        Both used to be silently dropped before auth."""
+        rs = RunningServer()
+        async with rs as srv:
+            port = rs.game_srv.sockets[0].getsockname()[1]
+            c1 = emu.ProtocolTestClient()
+            await c1.connect(HOST, port)
+            c1.send(bc.PacketWriter(10, 2))  # empty payload: kick the duplicate session
+            _, r5 = await c1.expect(5)
+            self.assertEqual(r5.u8(), 0, "0 = available / proceed")
+            self.assertEqual(r5.remaining, 0)
+
+            c2 = emu.ProtocolTestClient()
+            await c2.connect(HOST, port)
+            c2.send(bc.PacketWriter(10, 2).string("some_account"))
+            _, r5b = await c2.expect(5)
+            self.assertEqual(r5b.u8(), 0)
+            self.assertEqual(r5b.remaining, 0)
+
+            # The reply must not hijack the real login flow: a normal login still works after it.
+            _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "after-op10",
+                                                        expect_ip=HOST)
+            self.assertTrue(a1, "login must still succeed after an op10 probe")
+            await c1.close()
+            await c2.close()
+
     async def test_room_cap_applies_to_every_create_path(self):
         """The 500-room cap used to live only in the op81 dispatch branch, so op75 (the normal
         create dialog) could keep allocating rooms past it. The gate now lives in create_room()."""
