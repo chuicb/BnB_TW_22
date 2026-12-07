@@ -1146,6 +1146,24 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_mtudp_pending_punch_cache_is_bounded(self):
+        """An unbound endpoint is keyed by (ip, port); punches from arbitrary source ports must
+        not grow the relay's pending cache without limit (UDP source spoofing / floods)."""
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+            punch = bc.udp_encode_frame(bytes((0, 0, 1)))  # type-0 hole punch for slot 1
+            for port in range(2000, 2000 + 1500):
+                proto.datagram_received(punch, ("10.9.9.9", port))
+            self.assertLessEqual(len(proto.pending_punch), emu.MAX_PENDING_PUNCH)
+            # A real, already-cached endpoint still gets served after eviction pressure.
+            proto.pending_punch.clear()
+            proto.datagram_received(punch, ("10.9.9.9", 2001))
+            self.assertIn(("10.9.9.9", 2001), proto.pending_punch)
+            proto.pending_punch.clear()
+
     async def test_camp01_pushable_box_arbitration(self):
         """Chief C->S 87 selects Camp01 (map 18): 18 real MovableBoxes preloaded from .i16."""
         async with RunningServer() as srv:
