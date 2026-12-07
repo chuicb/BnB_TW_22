@@ -205,6 +205,7 @@ class Session:
     ready: bool = False
     need_prepare_sync: bool = False  # 93/102/104 full state deferred until client is in stage 12
     clear_empty_slots: bool = False  # post-153 full 8-slot wipe (sub_4F2D1A destroyed CUsers)
+    prepare_sync_handle: Optional[asyncio.TimerHandle] = None  # single coalescing flush timer
     load_req_sent: bool = False  # S->C 182 sent (must happen after client enters stage 13)
     load_ack: bool = False
     udp_addr: Optional[Tuple[str, int]] = None
@@ -275,7 +276,16 @@ class Session:
         if self._drain_task is not None:
             self._drain_task.cancel()
             self._drain_task = None
+        self.cancel_prepare_sync()
         self.read_paused = False
+
+    def cancel_prepare_sync(self) -> None:
+        """Drop the coalesced prepare-room flush timer (room leave / disconnect)."""
+        if self.prepare_sync_handle is not None:
+            self.prepare_sync_handle.cancel()
+            self.prepare_sync_handle = None
+        self.need_prepare_sync = False
+        self.clear_empty_slots = False
 
     def send_packet(self, w: bc.PacketWriter) -> None:
         self.send_body(w.body(), w.mode, w.is_connect)
@@ -366,6 +376,7 @@ class Room:
     round_deadline_handle: Optional[asyncio.TimerHandle] = None
     round_end_handle: Optional[asyncio.TimerHandle] = None
     load_deadline_handle: Optional[asyncio.TimerHandle] = None
+    load_flush_handle: Optional[asyncio.TimerHandle] = None  # deferred S->C 182 batch
     tick_handle: Optional[asyncio.TimerHandle] = None
     round_ending: bool = False
     team_mode: bool = False       # map_data.is_team_map (Map/* raw[2] > 1); False = FFA
@@ -432,7 +443,7 @@ class Room:
 
     def cancel_round_handles(self) -> None:
         for attr in ("round_deadline_handle", "round_end_handle",
-                     "load_deadline_handle", "tick_handle"):
+                     "load_deadline_handle", "load_flush_handle", "tick_handle"):
             h = getattr(self, attr)
             if h is not None:
                 h.cancel()
@@ -3850,7 +3861,10 @@ class BnBServer:
         self.broadcast_lobby_room_update(room, mask=0x01)
         try:
             loop = asyncio.get_running_loop()
-            loop.call_later(self.load_request_delay, self._flush_load_requests, room.room_id)
+            if room.load_flush_handle is not None:
+                room.load_flush_handle.cancel()
+            room.load_flush_handle = loop.call_later(
+                self.load_request_delay, self._flush_load_requests, room.room_id)
             if self.load_timeout > 0:
                 room.load_deadline_handle = loop.call_later(
                     self.load_timeout, self._on_load_deadline, room.room_id)
@@ -3859,7 +3873,10 @@ class BnBServer:
 
     def _flush_load_requests(self, room_id: int) -> None:
         room = self.rooms.get(room_id)
-        if room is None or not room.started or room.round_started:
+        if room is None:
+            return
+        room.load_flush_handle = None
+        if not room.started or room.round_started:
             return
         for member in room.members.values():
             if not member.load_req_sent and not member.closed:
@@ -4086,16 +4103,30 @@ class BnBServer:
             self._schedule_prepare_sync(member, clear_empty=True)
 
     def _schedule_prepare_sync(self, sess: Session, clear_empty: bool = False) -> None:
+        """Coalesce into ONE deferred flush per session.
+
+        Every ready/team/char change schedules a flush; without coalescing a 12-player room
+        toggling ready would queue an unbounded number of TimerHandles (each pinning the
+        Session past leave_room). Re-arming keeps the LAST `clear_empty` value and the latest
+        deadline, so a post-153 full-8-slot wipe can never be downgraded by a later plain sync.
+        """
         sess.need_prepare_sync = True
-        sess.clear_empty_slots = clear_empty
+        sess.clear_empty_slots = sess.clear_empty_slots or clear_empty
+        if sess.prepare_sync_handle is not None:
+            sess.prepare_sync_handle.cancel()
+            sess.prepare_sync_handle = None
         try:
             loop = asyncio.get_running_loop()
-            loop.call_later(self.load_request_delay, self._flush_prepare_sync, sess)
+            sess.prepare_sync_handle = loop.call_later(
+                self.load_request_delay, self._flush_prepare_sync, sess)
         except RuntimeError:
-            pass
+            sess.need_prepare_sync = False
 
     def _flush_prepare_sync(self, sess: Session) -> None:
+        sess.prepare_sync_handle = None
         if not sess.need_prepare_sync or sess.closed or sess.room_id is None:
+            sess.need_prepare_sync = False
+            sess.clear_empty_slots = False
             return
         room = self.rooms.get(sess.room_id)
         if room is None or room.started:
@@ -4191,7 +4222,7 @@ class BnBServer:
 
     def leave_room(self, sess: Session, broadcast: bool = True) -> None:
         old_udp_addr = sess.udp_addr
-        sess.need_prepare_sync = False
+        sess.cancel_prepare_sync()
         # Clear FIRST: leave_room may synchronously call end_round -> lobby broadcasts, and this
         # session is no longer inside CLobbyStage until it sends C->S 40/64/80 again.
         sess.lobby_ready = False

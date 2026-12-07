@@ -1330,6 +1330,53 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 for g in clients:
                     await g.close()
 
+    async def test_prepare_sync_timer_coalescing_and_leave_cancel(self):
+        """_schedule_prepare_sync must keep exactly ONE deferred flush per session: ready/team
+        toggles coalesce, a post-153 clear_empty wipe is never downgraded by a later plain sync,
+        and leaving the room cancels the pending flush so no prepare state leaks afterwards."""
+        async with RunningServer() as srv:
+            g0, g1, room_id = await self._create_two_player_room(srv)
+            try:
+                room = srv.rooms[room_id]
+                sess = room.members[1]
+                # Rapid ready toggles: 6 schedules -> 1 live handle, flag stays armed.
+                for i in range(6):
+                    srv._schedule_prepare_sync(sess)
+                    self.assertTrue(sess.need_prepare_sync)
+                    self.assertIsNotNone(sess.prepare_sync_handle)
+                first = sess.prepare_sync_handle
+                self.assertIsNotNone(first)
+                # Re-arming replaces (and cancels) the previous handle instead of piling up.
+                srv._schedule_prepare_sync(sess)
+                self.assertIsNot(sess.prepare_sync_handle, first)
+                self.assertTrue(first.cancelled())
+
+                # clear_empty (post-153 8-slot wipe) must survive a later plain sync.
+                srv._schedule_prepare_sync(sess, clear_empty=True)
+                srv._schedule_prepare_sync(sess)
+                self.assertTrue(sess.clear_empty_slots)
+
+                # Leave room: pending timer cancelled and flags cleared -> no prepare state after.
+                srv.leave_room(sess)
+                self.assertIsNone(sess.prepare_sync_handle)
+                self.assertFalse(sess.need_prepare_sync)
+                self.assertFalse(sess.clear_empty_slots)
+                # Flushing after leave is a no-op (no room_id, nothing armed).
+                srv._flush_prepare_sync(sess)
+                self.assertFalse(sess.need_prepare_sync)
+
+                # Room-scoped deferred timers are tracked too: cancel_round_handles clears the
+                # S->C 182 load-flush handle so an emptied room leaves nothing scheduled.
+                room.load_flush_handle = asyncio.get_running_loop().call_later(
+                    30, srv._flush_load_requests, room.room_id)
+                handle = room.load_flush_handle
+                srv.leave_room(room.members[0])
+                self.assertTrue(handle.cancelled())
+                self.assertIsNone(room.load_flush_handle)
+                self.assertNotIn(room_id, srv.rooms)
+            finally:
+                await g0.close(); await g1.close()
+
     async def test_unpaid_active_use_grants_no_credit_or_effect(self):
         """sub_44E498 is all-or-nothing: when the local active/cash charge is missing the client
         never calls sub_57B757, so a spoon-fed 113 act=0 must be dropped WITHOUT granting a
