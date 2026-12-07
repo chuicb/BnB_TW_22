@@ -1164,6 +1164,78 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_post_round_prepare_packets_never_share_the_153_batch(self):
+        """S->C 153 switches the client stage 13 -> 12. Any 93/102/104 in the SAME TCP batch is
+        dispatched with the old stage and dropped by CA.exe, so the resync must be deferred by a
+        dedicated grace window rather than the load-stage fallback delay."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g1 = clients[1]
+            # The wire driver raises AssertionError ('REAL-CLIENT STAGE DROP') if a prepare
+            # packet lands in a batch still dispatched as stage 13.
+            srv.end_round(room, reason="batch-boundary")
+            # expect() applies the real batch/stage semantics: a prepare packet that shared the
+            # 153 batch raises 'REAL-CLIENT STAGE DROP' instead of being returned.
+            await g1.expect(153)
+            # The wire driver applies nextStage only once the current read batch is drained, so
+            # every prepare packet has to arrive in a LATER batch than the 153 (a shared batch
+            # would raise here). Relative order among 93/102/104 is not significant.
+            seen = []
+            try:
+                while not {93, 102, 104} <= set(seen):
+                    pkt = await asyncio.wait_for(g1.read_s(), timeout=0.6)
+                    seen.append(pkt.opcode)
+            except asyncio.TimeoutError:
+                self.fail(f"prepare resync incomplete: only saw {seen}")
+            self.assertTrue({93, 102, 104} <= set(seen), f"saw {seen}")
+            self.assertFalse(room.started)
+            # Drain the remaining prepare mirrors (104 slot flags, 103 entries) before the chat
+            # round-trip, otherwise expect(21) would trip over them first.
+            backlog = 0
+            try:
+                while True:
+                    await asyncio.wait_for(g1.read_s(), timeout=0.25)
+                    backlog += 1
+            except asyncio.TimeoutError:
+                pass
+            self.assertGreater(backlog, 0, "prepare mirrors should follow the 153")
+            g1.send(bc.PacketWriter(16, 2).string("after-resync"))
+            _, r = await g1.expect(21)
+            self.assertIn("after-resync", r.string())
+            for g in clients:
+                await g.close()
+
+    async def test_peer_drop_mid_round_keeps_survivor_usable(self):
+        """A transport abort mid-round must clean up the dropped member without emitting
+        prepare-stage packets to peers that are still in stage 13."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g0, g1 = clients
+            victim = next(s for s in srv.active_sessions
+                          if s.room_id is not None and s.slot == 0)
+            victim.closed = True
+            victim.writer.transport.abort()
+            # Read continuously (no blocking sleep): a sleep would let the 157 ghost-slot packet
+            # and the post-153 prepare mirrors pile into ONE socket buffer, which the wire driver
+            # would then dispatch as a single stage-13 batch -- an artifact of the harness, not of
+            # the server. Draining in real time mirrors CA.exe.
+            seen = []
+            try:
+                while True:
+                    pkt = await asyncio.wait_for(g1.read_s(), timeout=0.5)
+                    seen.append(pkt.opcode)
+            except asyncio.TimeoutError:
+                pass
+            self.assertNotIn(0, room.members, "dropped member must leave the room")
+            self.assertEqual(len(srv.active_sessions), 1)
+            self.assertGreaterEqual(len(seen), 1, "survivor must be told about the ghost slot")
+            g1.send(bc.PacketWriter(16, 2).string("survivor-alive"))
+            _, r = await g1.expect(21)
+            self.assertIn("survivor-alive", r.string())
+            await g1.close()
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 
