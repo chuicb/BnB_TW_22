@@ -19,6 +19,24 @@ logging.getLogger("bnb.emu").setLevel(logging.CRITICAL)
 HOST = "127.0.0.1"
 
 
+def reset_chat_bucket(srv, client=None) -> None:
+    """Chat doubles as a sync barrier in these tests, so refill every sender's flood bucket.
+
+    Test clients do not hold a reference to their server-side Session, so refill all of them;
+    test rooms only ever hold a handful of members.
+    """
+    __ = client
+    for sess in srv.active_sessions:
+        if sess.logged_in:
+            sess.chat_tokens, sess.chat_tokens_at = float(emu.CHAT_BURST), 0.0
+
+
+def sync_chat(srv, client, text: str) -> None:
+    """Send a chat message used only as a TCP sync barrier (never throttled by the flood guard)."""
+    reset_chat_bucket(srv)
+    client.send(bc.PacketWriter(16, 2).string(text))
+
+
 class RunningServer:
     def __init__(self, **kwargs):
         kwargs.setdefault("redirect_ip", HOST)
@@ -783,7 +801,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 with self.assertLogs("bnb.emu", level="WARNING") as cm:
                     g0.send(bc.PacketWriter(107, 2).u8(0).u32(1).u8(1).u8(1).u8(0).u8(1))
                     g0.send(bc.PacketWriter(110, 2).u8(1).u8(1).u8(1).u8(1).u8(2).u8(0))
-                    g0.send(bc.PacketWriter(16, 2).string("prep-alive"))
+                    sync_chat(srv, g0, "prep-alive")
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn("prep-alive", rc.string())
@@ -878,7 +896,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 # 4) Position update via C->S 113 act=8 (SetPos) puts slot 0 at cell (row=1, col=1).
                 # act=11 (shield absorb) WITHOUT an active shield must be rejected.
                 g0.send(bc.PacketWriter(113, 2).u8(0xB0).u16(40).u16(79))
-                g0.send(bc.PacketWriter(16, 2).string("no-shield-gate"))
+                sync_chat(srv, g0, "no-shield-gate")
                 for g in clients:
                     await g.expect(21)
                 await self._move_to(clients, 0, 1, 1)
@@ -889,7 +907,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 # is open and (1,4) is FixedBox -> rests at (1,3). Transposed (2,1) is a FixedBox,
                 # so swapped parsing would find NO bomb. Broadcast S->C 139 to ALL.
                 g0.send(bc.PacketWriter(112, 2).u8(0).u8(1).u8(2))
-                g0.send(bc.PacketWriter(16, 2).string("no-shoe-gate"))
+                sync_chat(srv, g0, "no-shoe-gate")
                 for g in clients:
                     await g.expect(21)
                 self.assertEqual((room.bombs[2].row, room.bombs[2].col), (1, 2))
@@ -969,7 +987,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 # 9) Dart throw C->S 120 -> S->C 145 (flag=0 + 8B) to OTHER member ONLY (proves no 140).
                 # Real client sends 113 act=0(ItemDart 84) first, then 200ms-flushed C->S 120.
                 g0.send(bc.PacketWriter(120, 2).u8(0).u16(40).u16(79).u8(1).u16(80))  # no credit
-                g0.send(bc.PacketWriter(16, 2).string("no-dart-gate"))
+                sync_chat(srv, g0, "no-dart-gate")
                 for g in clients:
                     await g.expect(21)
                 await self._arm_active(clients, room, 0, bsim.TYPE_ID_DART)
@@ -1044,7 +1062,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 # 11) Truncated C->S 107 is caught; stream stays healthy for subsequent chat.
                 with self.assertLogs("bnb.emu", level="WARNING") as cm:
                     g0.send(bc.PacketWriter(107, 2).u8(0).u16(0x1234))
-                    g0.send(bc.PacketWriter(16, 2).string("game-alive"))
+                    sync_chat(srv, g0, "game-alive")
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn("game-alive", rc.string())
@@ -1082,7 +1100,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 room.round_ending = True
                 try:
                     g0.send(bc.PacketWriter(112, 2).u8(0).u8(pos[0]).u8(pos[1]))
-                    g0.send(bc.PacketWriter(16, 2).string("kick-blocked-end"))
+                    sync_chat(srv, g0, "kick-blocked-end")
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn("kick-blocked-end", rc.string())
@@ -1093,7 +1111,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     g0.send(bc.PacketWriter(109, 2).u16(key).u8(pos[0]).u8(pos[1]).u16(0))
                     g0.send(bc.PacketWriter(110, 2).u8(7).u8(pos[0]).u8(pos[1])
                             .u8(pos[0]).u8(pos[1] + 1).u8(0))
-                    g0.send(bc.PacketWriter(16, 2).string("op109-110-blocked-end"))
+                    sync_chat(srv, g0, "op109-110-blocked-end")
                     for g in clients:
                         _, rc2 = await g.expect(21)
                         self.assertIn("op109-110-blocked-end", rc2.string())
@@ -1145,6 +1163,40 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     srv.end_round = orig_end_round
             finally:
                 await g0.close(); await g1.close()
+
+    async def test_chat_flood_is_throttled_but_normal_chat_passes(self):
+        """op16 fans out to N receivers, so an unthrottled sender multiplies egress."""
+        async with RunningServer() as srv:
+            clients, room, _ = await self._start_game(srv)
+            g0 = clients[0]
+            sender = next(s for s in srv.active_sessions
+                          if s.room_id is not None and s.slot == 0)
+            # Let the token bucket run dry with a burst, then a normal message must be refused.
+            sender.chat_tokens, sender.chat_tokens_at = 0.0, 0.0
+            for i in range(emu.CHAT_BURST + 5):
+                g0.send(bc.PacketWriter(16, 2).string(f"flood{i}"))  # raw: must be throttled
+            await asyncio.sleep(0.35)
+            # Still (essentially) dry: 15 messages cannot all pass with CHAT_BURST tokens.
+            self.assertLess(sender.chat_tokens, 1.0)
+            # Refilling after a full interval makes the next message go through again.
+            await asyncio.sleep(emu.CHAT_REFILL_SEC + 0.05)
+            g0.send(bc.PacketWriter(16, 2).string("after-refill"))
+            _, rc = await g0.expect(21)
+            self.assertIn("after-refill", rc.string())
+
+    async def test_concurrent_session_cap_refuses_new_connections(self):
+        """The TCP listeners must refuse connections past MAX_SESSIONS instead of growing."""
+        async with RunningServer() as srv:
+            self.assertLessEqual(len(srv.active_sessions), emu.MAX_SESSIONS)
+            fake = set(range(emu.MAX_SESSIONS))  # full table without opening 512 sockets
+            real = srv.active_sessions
+            srv.active_sessions = fake  # type: ignore[assignment]
+            try:
+                over = emu.ProtocolTestClient()
+                with self.assertRaises(Exception):
+                    await asyncio.wait_for(over.connect(srv.host, srv.game_port), timeout=3)
+            finally:
+                srv.active_sessions = real
 
     async def test_mtudp_pending_punch_cache_is_bounded(self):
         """An unbound endpoint is keyed by (ip, port); punches from arbitrary source ports must
@@ -1277,7 +1329,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
 
                 async def assert_no_stray_drop_packets(tag: str) -> None:
                     # Any stray S->C 138/142/151/181/137 ahead of chat fails expect(21) immediately.
-                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    sync_chat(srv, g0, tag)
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn(tag, rc.string())
@@ -1414,7 +1466,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(victim.inst_id, room.items)
                 self.assertIn(victim.inst_id, room.picked_items)
                 g0.send(bc.PacketWriter(111, 2).u8(0).u8(victim.inst_id).u8(victim.type_id))
-                g0.send(bc.PacketWriter(16, 2).string("burned-no-141"))
+                sync_chat(srv, g0, "burned-no-141")
                 for g in clients:
                     _, rc = await g.expect(21)
                     self.assertIn("burned-no-141", rc.string())
@@ -1434,7 +1486,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((r.u8(), r.u8()), (1, 0))
                     self.assertEqual(r.remaining, 0)
                 g1.send(bc.PacketWriter(111, 2).u8(1).u8(live.inst_id).u8(live.type_id))
-                g1.send(bc.PacketWriter(16, 2).string("dup-no-141"))
+                sync_chat(srv, g1, "dup-no-141")
                 for g in clients:
                     _, rc = await g.expect(21)
                     self.assertIn("dup-no-141", rc.string())
@@ -1540,7 +1592,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             g0 = clients[0]
             try:
                 async def barrier(tag: str) -> None:
-                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    sync_chat(srv, g0, tag)  # chat is a barrier here, not the subject
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn(tag, rc.string())
@@ -1644,7 +1696,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             g0, g1 = clients
             try:
                 async def barrier(tag: str) -> None:
-                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    sync_chat(srv, g0, tag)  # chat is a barrier here, not the subject
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn(tag, rc.string())
@@ -1749,7 +1801,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 await g0.expect(109)
                 self.assertIsNone(b2.fuse_handle)
                 await asyncio.sleep(0.14)  # > fuse_fallback: stale timer must NOT fire in stage 12
-                g0.send(bc.PacketWriter(16, 2).string("post-end-clean"))
+                sync_chat(srv, g0, "post-end-clean")
                 _, rc = await g0.expect(21)
                 self.assertIn("post-end-clean", rc.string())
                 self.assertEqual(room.bombs, {})
@@ -1767,7 +1819,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((room.stats_for(0).bombs, room.stats_for(0).power), (1, 1))
 
                 async def barrier(tag: str) -> None:
-                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    sync_chat(srv, g0, tag)  # chat is a barrier here, not the subject
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn(tag, rc.string())
@@ -1980,7 +2032,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([room.effective_team(s) for s in range(4)], [0, 0, 1, 1])
 
                 async def barrier(tag: str) -> None:
-                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    sync_chat(srv, g0, tag)  # chat is a barrier here, not the subject
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn(tag, rc.string())
@@ -2198,7 +2250,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(room.effective_team(0), room.effective_team(1))
 
                 async def barrier(tag: str) -> None:
-                    g0.send(bc.PacketWriter(16, 2).string(tag))
+                    sync_chat(srv, g0, tag)  # chat is a barrier here, not the subject
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn(tag, rc.string())
@@ -2653,7 +2705,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 # Chat broadcast proves no stray 125 / echoed 148 sits ahead of 21 on ANY client.
                 with self.assertLogs("bnb.emu", level="WARNING") as cm:
                     g0.send(bc.PacketWriter(148, 2).u8(255).u32(uids[0]).u8(2))
-                    g0.send(bc.PacketWriter(16, 2).string("after-125"))
+                    sync_chat(srv, g0, "after-125")
                     for g in clients:
                         _, rc = await g.expect(21)
                         self.assertIn("after-125", rc.string())
@@ -2788,10 +2840,10 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 await b1.expect(103); await b1.expect(104)  # b2 departure -> slot-1 clear + flags
 
                 # Lobby chat in ch0 reaches ch0 lobby (a2) only; b1's next chat is its OWN message.
-                a2.send(bc.PacketWriter(16, 2).string("ch0-only"))
+                sync_chat(srv, a2, "ch0-only")
                 _, ra2 = await a2.expect(21)
                 self.assertEqual(ra2.string(), "a_two : ch0-only")
-                b1.send(bc.PacketWriter(16, 2).string("ch1-own"))  # b1 in prepare -> room chat self
+                sync_chat(srv, b1, "ch1-own")  # b1 in prepare -> room chat self
                 _, rb1 = await b1.expect(21)
                 self.assertEqual(rb1.string(), "b_one : ch1-own")
 
@@ -2826,7 +2878,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 g = conns[-1]
                 for start, want_n, first_nick in ((0, 12, "u00"), (12, 1, "u12"), (24, 0, None)):
                     # Flush all in-flight lobby-join 78 broadcasts into g.pushes first via chat barrier.
-                    g.send(bc.PacketWriter(16, 2).string(f"sync-{start}"))
+                    sync_chat(srv, g, f"sync-{start}")
                     _, rbar = await g.expect(21)
                     self.assertIn(f"sync-{start}", rbar.string())
                     g.pushes.pop(78, None)
@@ -3094,7 +3146,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 emu.MAX_RX_BUFFER = old_cap
             try:
                 raw_msg = "\x01//System\x07" + "Z" * 200
-                ga.send(bc.PacketWriter(16, 2).string(raw_msg))
+                sync_chat(srv, ga, raw_msg)
                 for g in (ga, gb):
                     _, rc = await g.expect(21)
                     line = rc.string()
