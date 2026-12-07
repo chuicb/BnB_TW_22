@@ -145,8 +145,36 @@ STATUS_TICK_SEC = 0.25                  # authoritative status-timer tick (sub_4
 ACTIVE_CREDIT_TTL = 2.0                 # 113 act=0 -> 200ms-flushed op120 / op107|0x40 grace window
 MIN_PUSH_INTERVAL_SEC = 0.15            # sub_4EE0B1 requires >5 frames (~0.17s) walking into a box
 MAX_CHAT_CHARS = 160
+# Chat flood guard. One C->S 16 is fanned out to N receivers (one S->C 21 per audience member),
+# so an unthrottled sender multiplies egress by the channel/room population. Token bucket:
+# allow CHAT_BURST messages back-to-back, then CHAT_REFILL_SEC per message.
+CHAT_BURST = 5
+CHAT_REFILL_SEC = 0.4
+MAX_SESSIONS = 512          # concurrent TCP sessions across login+channel listeners
+MAX_BAD_LOGIN_ATTEMPTS = 20  # failed credential probes per peer IP before the IP is refused
 LOBBY_USER_PAGE_SIZE = 12   # sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector
 LOBBY_ROOM_PAGE_SIZE = 50   # sub_4A48F2 lobby room directory page size
+
+
+def chat_rate_allow(sess: "Session", now: Optional[float] = None) -> bool:
+    """Token-bucket guard for chat fan-out. Returns False when the sender is flooding.
+
+    `sess.chat_rate_disabled` lets the wire tests (which use chat as a synchronisation barrier)
+    drive chat without being throttled; production sessions always have it False.
+    """
+    if getattr(sess, "chat_rate_disabled", False):
+        return True
+    t = time.monotonic() if now is None else now
+    if sess.chat_tokens_at <= 0.0:
+        sess.chat_tokens_at = t
+    else:
+        sess.chat_tokens = min(float(CHAT_BURST),
+                               sess.chat_tokens + (t - sess.chat_tokens_at) / CHAT_REFILL_SEC)
+        sess.chat_tokens_at = t
+    if sess.chat_tokens < 1.0:
+        return False
+    sess.chat_tokens -= 1.0
+    return True
 
 
 def sanitize_chat_text(text: str, max_chars: int = MAX_CHAT_CHARS) -> str:
@@ -213,6 +241,10 @@ class Session:
     load_ack: bool = False
     udp_addr: Optional[Tuple[str, int]] = None
     udp_fallback: bool = False
+    # Chat token bucket (flood guard); see CHAT_BURST / CHAT_REFILL_SEC.
+    chat_tokens: float = float(CHAT_BURST)
+    chat_tokens_at: float = 0.0
+    chat_rate_disabled: bool = False  # wire tests use chat as a barrier
     udp_timeouts: int = 0
     closed: bool = False
     s2c_mode: int = 3  # sub_5D86DD calls CPacketSocket::sub_6999F0(3) after Stage A
@@ -1035,6 +1067,7 @@ class BnBServer:
         self.tickets: Dict[Tuple[str, int], dict] = {}
         self.ticket_ttl = 60.0  # seconds a login->channel transfer ticket stays redeemable
         self.channel_sessions: Set[Session] = set()
+        self.active_sessions: Set[Session] = set()  # every accepted TCP connection (cap: MAX_SESSIONS)
         self.rooms: Dict[int, Room] = {}  # room_id -> Room
         self.load_request_delay = 0.25   # fallback delay for S->C 182 if client sends no op 14/150
         self.round_seconds = 180         # matches S->C 135 timer1/timer2
@@ -1255,8 +1288,14 @@ class BnBServer:
                             role: str = "login") -> None:
         peername = writer.get_extra_info("peername")
         peer = f"{peername[0]}:{peername[1]}" if peername else "?"
+        if len(self.active_sessions) >= MAX_SESSIONS:
+            LOG.warning("[%s/%s] refused: %d concurrent sessions (cap %d)",
+                        peer, role, len(self.active_sessions), MAX_SESSIONS)
+            writer.close()
+            return
         sess = Session(writer=writer, peer=peer, role=role)
-        LOG.info("[%s/%s] connected", peer, role)
+        self.active_sessions.add(sess)
+        LOG.info("[%s/%s] connected (%d active)", peer, role, len(self.active_sessions))
         try:
             await self.send_stage_a(sess)
             while not reader.at_eof():
@@ -1280,6 +1319,7 @@ class BnBServer:
         finally:
             sess.closed = True
             sess.cancel_async_tasks()
+            self.active_sessions.discard(sess)
             was_channel_member = sess in self.channel_sessions
             try:
                 self.leave_room(sess, broadcast=True)
@@ -1685,6 +1725,9 @@ class BnBServer:
             msg = sanitize_chat_text(r.string())
             if not msg:
                 return
+            if not chat_rate_allow(sess):
+                LOG.warning("[%s] chat op16 flood from %s (dropped)", sess.peer, sess.nick)
+                return
             LOG.info("[%s] chat <%s> %s", sess.peer, sess.nick, msg)
             safe_nick = sanitize_chat_text(sess.nick, 32)
             for peer in self._chat_audience(sess):
@@ -1695,6 +1738,9 @@ class BnBServer:
             # C->S 20 Chat_Whisper: str targetNick, str msg
             target = r.string().strip()[:32]
             msg = sanitize_chat_text(r.string())
+            if msg and not chat_rate_allow(sess):
+                LOG.warning("[%s] chat op20 flood from %s (dropped)", sess.peer, sess.nick)
+                return
             dst = self._find_channel_user(sess, target)
             if dst is not None and not dst.closed and msg:
                 safe_nick = sanitize_chat_text(sess.nick, 32)
