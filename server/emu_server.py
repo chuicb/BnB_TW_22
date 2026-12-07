@@ -3099,6 +3099,13 @@ class BnBServer:
         # sub_44E8A1 (act=12) writes the TARGET's px/py into the base header, not the sender's!
         if act != 12:
             room.player_pos[slot] = (px, py)
+        # After the round is decided (153 pending, round_end_delay) the client may still flush
+        # in-flight bubble/flame reactions, but it must not consume items or arm new effects:
+        # sub_44E498 only runs while the local match is live, so such packets are replayed/spoofed.
+        if room.round_ending and act in (0, 10, 12, 14, 15):
+            LOG.debug("[room %d] op113 act=%d slot=%d ignored: round already decided",
+                      room.room_id, act, slot)
+            return
         catalog = self._load_item_catalog() if act in (0, 1, 3, 12, 14, 15) else None
         self_needle_ids = (catalog.use_action_type_ids(bsim.USE_ACTION_SELF_NEEDLE,
                                                        bsim.TOUCH_NEEDLE_TYPE_IDS)
@@ -3247,19 +3254,25 @@ class BnBServer:
             use_action = item.fields[2] if item is not None else -1
             pre_key = (slot, t1)
             already_pre = room.pre_deducted.get(pre_key, 0.0) > now
+            # All-or-nothing like sub_44E498: a client without the charge never reaches
+            # sub_57B757, so an unpaid request must NOT grant a Dart/Remote credit, a Potion
+            # cure or shield_pending. Validate EVERY requested deduction before any side effect
+            # (cash first so a short charge cannot leave the active stack already consumed).
+            if t2 > 0 and not already_pre and st.cash_items.get(t1, 0) < t2:
+                LOG.info("[room %d] op113 act=0 rejected: slot=%d lacks cash type=%d "
+                         "(have=%d need=%d)", room.room_id, slot, t1,
+                         st.cash_items.get(t1, 0), t2)
+                return
+            if t0 > 0 and not already_pre and not bsim.consume_active(st, {t1}, count=t0):
+                LOG.info("[room %d] op113 act=0 rejected: slot=%d lacks active type=%d "
+                         "(active=%d x%d)", room.room_id, slot, t1, st.active_type, st.active_count)
+                return
             if already_pre:
                 room.pre_deducted.pop(pre_key, None)
-            if t0 > 0:
-                if not already_pre and not bsim.consume_active(st, {t1}, count=t0):
-                    LOG.info("[room %d] op113 act=0 rejected: slot=%d lacks active type=%d "
-                             "(active=%d x%d)", room.room_id, slot, t1, st.active_type, st.active_count)
-                    return
             if t2 > 0 and not already_pre:
-                have = st.cash_items.get(t1, 0)
-                if have >= t2:
-                    st.cash_items[t1] = have - t2
-                    if sess.profile is not None:
-                        sess.profile.cash_items[t1] = st.cash_items[t1]
+                st.cash_items[t1] -= t2
+                if sess.profile is not None:
+                    sess.profile.cash_items[t1] = st.cash_items[t1]
             if t0 == 0 and t2 == 0:
                 return  # pure echo without consumption
             if use_action in (bsim.USE_ACTION_DART, bsim.USE_ACTION_REMOTE_BOMB):
