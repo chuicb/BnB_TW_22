@@ -1164,6 +1164,125 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_registration_ops_answer_login_stage(self):
+        """C->S 3/4/12 are the new-user registration dialog; each blocks until S->C 5 or 6."""
+        rs = RunningServer()
+        async with rs as srv:
+            port = rs.game_srv.sockets[0].getsockname()[1]
+            async def fresh():
+                c = emu.ProtocolTestClient()
+                await c.connect(HOST, port)
+                return c
+            c = await fresh()
+            c.send(bc.PacketWriter(3, 2).string("reg_check"))
+            _, r = await c.expect(5)
+            self.assertEqual((r.u8(), r.remaining), (0, 0))
+            self.assertIn("reg_check", srv.profiles)
+
+            c = await fresh()
+            c.send(bc.PacketWriter(4, 2).string("reg4").string("").string("").string("")
+                   .string("").u8(0))
+            _, r = await c.expect(6)
+            self.assertEqual(r.u8(), 0)
+            self.assertIn("reg4", srv.profiles)
+
+            c = await fresh()
+            c.send(bc.PacketWriter(12, 2).u8(1).string("reg12").string("").string("")
+                   .string("").string("").u32(0).u32(0))
+            _, r = await c.expect(6)
+            self.assertEqual(r.u8(), 0)
+
+            # Empty id is a hard error the dialog understands (2 = failed).
+            c = await fresh()
+            c.send(bc.PacketWriter(3, 2).string(""))
+            _, r = await c.expect(5)
+            self.assertEqual(r.u8(), 2)
+            await c.close()
+
+    async def test_user_info_70_has_exactly_the_client_field_sequence(self):
+        """S->C 70 PUserInfoResult is a fixed 52-field template (0x4368BF); both optional
+        branches are dead in this build because the feature table pointer is never set."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g0 = clients[0]
+            g0.send(bc.PacketWriter(70, 2).u8(0).string(""))
+            _, r = await g0.expect(70)
+            seq = ['u32','u32','u32','u8','str','u8','str','str','u8',
+                   'u32','u32','u32','u32','u32','u8','u32','str','u16','str',
+                   'u32','u8','u32','u32','u32','u32','u32','u32','u32',
+                   'u32','u32','str','u16','str','str','str',
+                   'u32','u32','u32','u32','u8','u32','u32','u32','u8','str','u32','str','str']
+            for kind in seq:
+                if kind == 'str':
+                    r.string()
+                elif kind == 'u8':
+                    r.u8()
+                elif kind == 'u16':
+                    r.u16()
+                else:
+                    r.u32()
+            self.assertEqual(r.remaining, 0, "S->C 70 must consume exactly its own payload")
+
+    async def test_lobby_chat_extensions_and_room_setting_update(self):
+        """C->S 72 (gold megaphone), 97 (second chat tab), 91/92 (ban vote), 79 (room settings)."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g0, g1 = clients
+
+            g0.send(bc.PacketWriter(72, 2).u8(1).u8(15).string("megaphone"))
+            for g in (g0, g1):
+                _, r = await g.expect(21)
+                self.assertIn("megaphone", r.string())
+                self.assertEqual(r.u8(), 1, "megaphone must be a gold broadcast")
+
+            g0.send(bc.PacketWriter(97, 2).string("second-tab"))
+            for g in (g0, g1):
+                _, r = await g.expect(21)
+                self.assertIn("second-tab", r.string())
+
+            target_uid = room.members[1].uid
+            g0.send(bc.PacketWriter(91, 2).u32(target_uid).u8(0))
+            for g in (g0, g1):
+                _, r = await g.expect(21)
+                self.assertTrue(r.string().startswith("//"))
+                self.assertIn("BanVoteStarted", r.string())
+
+            g0.send(bc.PacketWriter(92, 2).u32(target_uid).u8(1))
+            for g in (g0, g1):
+                _, r = await g.expect(21)
+                r.string()
+                self.assertIn("BanVoteCast", r.string())
+            await g0.close()
+            await g1.close()
+
+    async def test_room_settings_and_slot_grid_ops(self):
+        """C->S 79 (chief room settings -> S->C 93) and C->S 95 (prepare slot grid -> S->C 104)."""
+        rs = RunningServer()
+        async with rs as srv:
+            _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "setter", expect_ip=HOST)
+            g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
+            g1.send(bc.PacketWriter(75, 2).string("first").string("").u8(0).u8(1).u8(0).u8(0).u32(0))
+            await g1.expect(79)
+            await g1.expect(93)
+            await g1.expect(102)
+            await g1.expect(104)
+            room = next(iter(srv.rooms.values()))
+
+            g1.send(bc.PacketWriter(79, 2).string("renamed").u8(2).u8(0).u8(1).u32(9))
+            _, r93 = await g1.expect(93)
+            self.assertEqual(r93.string(), "renamed")
+            self.assertEqual(r93.string(), "")
+            self.assertEqual((r93.u8(), r93.u8()), (2, 1))
+            self.assertEqual((room.title, room.mode, room.f2002, room.group),
+                             ("renamed", 2, 1, 9))
+
+            g1.send(bc.PacketWriter(95, 2).u8(0).u8(1).u8(2).u16(3))
+            _, r104 = await g1.expect(104)
+            self.assertEqual(r104.u8() & 0xFF, 0)
+            await g1.close()
+
     async def test_op10_check_id_and_kick_confirm_always_reply(self):
         """C->S 10 (CLoginStage::sub_567400) has two variants and the client blocks the login
         flow until S->C 5 arrives: str accountId -> availability, empty -> kick-dup confirm.
