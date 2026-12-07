@@ -1388,10 +1388,18 @@ class BnBServer:
             pkt = bc.parse_frame(frame, 2, sess.crypto, is_connect=False)
             LOG.debug("[%s/%s] C->S op=%d (0x%02X) phase=%s ctr=%d payload=%dB",
                       sess.peer, sess.role, pkt.opcode, pkt.opcode, sess.phase, pkt.ctr, len(pkt.payload))
-            if sess.role == "login":
-                await self.dispatch_login(sess, pkt)
-            else:
-                await self.dispatch_channel(sess, pkt)
+            # Frame decoding already succeeded, so the stream is still in sync. A handler that
+            # runs out of payload therefore reflects ONE malformed packet, not a desync: skip it
+            # and keep the session alive. Killing the connection here would let any truncated
+            # packet (an empty op16 costs nothing to send) evict a player mid-round.
+            try:
+                if sess.role == "login":
+                    await self.dispatch_login(sess, pkt)
+                else:
+                    await self.dispatch_channel(sess, pkt)
+            except bc.PacketCodecError as exc:
+                LOG.warning("[%s/%s] C->S op=%d payload rejected (%dB): %s; packet dropped",
+                            sess.peer, sess.role, pkt.opcode, len(pkt.payload), exc)
             if sess.closed:
                 return
 
