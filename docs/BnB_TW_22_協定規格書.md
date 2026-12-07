@@ -954,7 +954,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   - 觸發時設 `round_ending = True`、取消回合計時器、**拒收後續 107/110/111/112/120/123/126/142**，先讓 **S→C 144 act=4＋158** 送達，再經 `round_end_delay`（預設 **4.0 秒**，讓死亡／勝利動畫播完）呼叫 `end_round("round_decided")` → **第 1 批 `153(0,0)`＋大廳 `85(0x81)`**；**第 2 批（切 stage 12 後）完整重建 8 槽**：`93 → 102(全部佔用槽) → 104(全部佔用槽) → 103(全部空槽) → 104(房長) → 109(mapId, mapGroup)`。下次開局於 `start_game` **重新抽 `itemSeed`**，不重用上一局種子。
   - 對局中玩家 `C→S 78` 離房：廣播 `157(slot)` 後，若剩 `< 2` 人**立即** `end_round`，否則重跑 `_check_round_outcome()`（隊制整隊退光亦會自動結算）。
   - **Session 背壓與輸入衛生**：TX 緩衝 `> 1 MiB` 暫停讀取、`≤ 256 KiB` 恢復、`> 8 MiB` 中止連線；RX 除 `bc.MAX_FRAME_BYTES` 單封包上限外，另以 `MAX_RX_BUFFER = 2 * bc.MAX_FRAME_BYTES` 限制在途緩衝；聊天 `sanitize_chat_text` 去控制碼、去前後空白，**前導 `/` 先補一個空白再截斷至 `max_chars`（≤160）**，避免截斷後再補字造成 161 字元。
-  - **延遲同步計時器合併**：準備室狀態延遲送出（`load_request_delay`）在 `Session` 上僅保留**單一** `prepare_sync_handle`，重複排程會取消舊 handle（避免 12 人反覆 ready 累積無上限 `TimerHandle` 並在離房後仍持有 Session）；`clear_empty`（153 後 8 槽重建）以 OR 合併，永不因後續普通同步而降級；`leave_room`／斷線一律取消，flush 時再以即時 `room_id` 重查房間。
+  - **延遲同步計時器合併**：準備室狀態延遲送出（`load_request_delay`）在 `Session` 上僅保留**單一** `prepare_sync_handle`，重複排程會取消舊 handle（避免 12 人反覆 ready 累積無上限 `TimerHandle` 並在離房後仍持有 Session）；`clear_empty`（153 後 8 槽重建）以 OR 合併，永不因後續普通同步而降級；`leave_room`／斷線一律取消，flush 時再以即時 `room_id` 重查房間；房間層級的延遲 S→C 182 (`load_flush_handle`) 同樣納入 `cancel_round_handles()`，最後一人離房即取消，不留殘存計時器。
 
 ##### (7.5) 道具效果、角色能力上限、`CItemSpotOwner` 250 池與水球／死亡狀態機（Milestone 2）
 

@@ -376,6 +376,7 @@ class Room:
     round_deadline_handle: Optional[asyncio.TimerHandle] = None
     round_end_handle: Optional[asyncio.TimerHandle] = None
     load_deadline_handle: Optional[asyncio.TimerHandle] = None
+    load_flush_handle: Optional[asyncio.TimerHandle] = None  # deferred S->C 182 batch
     tick_handle: Optional[asyncio.TimerHandle] = None
     round_ending: bool = False
     team_mode: bool = False       # map_data.is_team_map (Map/* raw[2] > 1); False = FFA
@@ -442,7 +443,7 @@ class Room:
 
     def cancel_round_handles(self) -> None:
         for attr in ("round_deadline_handle", "round_end_handle",
-                     "load_deadline_handle", "tick_handle"):
+                     "load_deadline_handle", "load_flush_handle", "tick_handle"):
             h = getattr(self, attr)
             if h is not None:
                 h.cancel()
@@ -3860,7 +3861,10 @@ class BnBServer:
         self.broadcast_lobby_room_update(room, mask=0x01)
         try:
             loop = asyncio.get_running_loop()
-            loop.call_later(self.load_request_delay, self._flush_load_requests, room.room_id)
+            if room.load_flush_handle is not None:
+                room.load_flush_handle.cancel()
+            room.load_flush_handle = loop.call_later(
+                self.load_request_delay, self._flush_load_requests, room.room_id)
             if self.load_timeout > 0:
                 room.load_deadline_handle = loop.call_later(
                     self.load_timeout, self._on_load_deadline, room.room_id)
@@ -3869,7 +3873,10 @@ class BnBServer:
 
     def _flush_load_requests(self, room_id: int) -> None:
         room = self.rooms.get(room_id)
-        if room is None or not room.started or room.round_started:
+        if room is None:
+            return
+        room.load_flush_handle = None
+        if not room.started or room.round_started:
             return
         for member in room.members.values():
             if not member.load_req_sent and not member.closed:

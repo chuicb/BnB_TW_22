@@ -1364,6 +1364,16 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 # Flushing after leave is a no-op (no room_id, nothing armed).
                 srv._flush_prepare_sync(sess)
                 self.assertFalse(sess.need_prepare_sync)
+
+                # Room-scoped deferred timers are tracked too: cancel_round_handles clears the
+                # S->C 182 load-flush handle so an emptied room leaves nothing scheduled.
+                room.load_flush_handle = asyncio.get_running_loop().call_later(
+                    30, srv._flush_load_requests, room.room_id)
+                handle = room.load_flush_handle
+                srv.leave_room(room.members[0])
+                self.assertTrue(handle.cancelled())
+                self.assertIsNone(room.load_flush_handle)
+                self.assertNotIn(room_id, srv.rooms)
             finally:
                 await g0.close(); await g1.close()
 
