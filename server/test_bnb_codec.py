@@ -1,5 +1,6 @@
 """Unit & golden-vector tests for bnb_codec (stdlib only: python3 server/test_bnb_codec.py)."""
 import os
+import random
 import struct
 import sys
 import unittest
@@ -8,6 +9,41 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class TestParserRobustness(unittest.TestCase):
+    """Untrusted-input hardening: random bytes must only ever raise codec errors."""
+
+    def test_parse_frame_never_raises_unexpected_exceptions(self):
+        rnd = random.Random(7)
+        for _ in range(600):
+            data = bytes(rnd.randrange(256)
+                         for _ in range(rnd.choice([0, 1, 2, 3, 4, 8, 16, 64, 255, 1024])))
+            for mode in (0, 1, 2, 3):
+                try:
+                    bc.parse_frame(data, mode, bc.SocketCipherState(is_server=True),
+                                   is_connect=bool(mode & 1))
+                except bc.PacketCodecError:
+                    pass  # PacketCodecError/CheckByteError/ChecksumError are all expected
+                # anything else propagates and fails the test
+
+    def test_udp_decode_datagram_never_raises_unexpected_exceptions(self):
+        rnd = random.Random(11)
+        for _ in range(2000):
+            data = bytes(rnd.randrange(256)
+                         for _ in range(rnd.choice([0, 1, 2, 3, 4, 9, 16, 64, 255, 300, 1500])))
+            try:
+                bc.udp_decode_datagram(data)
+            except bc.PacketCodecError:
+                pass
+
+    def test_reader_underflow_is_a_codec_error(self):
+        r = bc.PacketReader(b"\x01", 0)
+        with self.assertRaises(bc.PacketCodecError):
+            r.u32()
+        r = bc.PacketReader(b"\x00\x05ab", 0)  # claims 5 bytes, carries 2
+        with self.assertRaises(bc.PacketCodecError):
+            r.string()
 
 
 class TestPrimitivesAndCiphers(unittest.TestCase):
