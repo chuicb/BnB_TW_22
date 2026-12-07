@@ -134,6 +134,9 @@ GAME_START_ERRORS = {
 
 # Transport / robustness limits.
 MAX_RX_BUFFER = 2 * bc.MAX_FRAME_BYTES  # tolerate at most two max-size frames in flight
+# Bound the MTUDP hole-punch cache: an unbound endpoint is keyed by (ip, port), and a peer that
+# never binds can emit punches from arbitrary source ports, so this must not grow without limit.
+MAX_PENDING_PUNCH = 256
 WRITE_HIGH_WATER_BYTES = 1 << 20        # pause socket reads when outbound queue exceeds 1 MiB
 WRITE_LOW_WATER_BYTES = 256 << 10       # resume reads once outbound queue drains below 256 KiB
 WRITE_ABORT_BYTES = 8 << 20             # unresponsive consumer (>8 MiB queued) -> disconnect
@@ -902,6 +905,12 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                         self._deliver_punch(bound_room, bound_sender, out, target_slot)
                     continue
                 if sender_uid is None and target_slot < 10:
+                    bucket = self.pending_punch.get(addr)
+                    if bucket is None and len(self.pending_punch) >= MAX_PENDING_PUNCH:
+                        # Evict the oldest cached endpoint(s) instead of growing unboundedly.
+                        for stale in list(self.pending_punch)[:MAX_PENDING_PUNCH // 4 or 1]:
+                            self.pending_punch.pop(stale, None)
+                        LOG.debug("[udp] pending punch cache full; evicted oldest entries")
                     self.pending_punch.setdefault(addr, {})[target_slot] = out
                 room, sender = self._find_sender(
                     addr, None, sender_uid, exclude_slot=target_slot if target_slot < 10 else None)
