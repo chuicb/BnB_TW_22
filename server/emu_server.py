@@ -153,6 +153,7 @@ CHAT_BURST = 5
 CHAT_REFILL_SEC = 0.4
 MAX_SESSIONS = 512          # concurrent TCP sessions across login+channel listeners
 MAX_PROFILES = 10000        # cached UserProfile rows (offline ones are evicted first)
+MAX_ROOMS = 500             # server-wide live rooms; create_room() is the single gate
 MAX_BAD_LOGIN_ATTEMPTS = 20  # failed credential probes per peer IP before the IP is refused
 LOBBY_USER_PAGE_SIZE = 12   # sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector
 LOBBY_ROOM_PAGE_SIZE = 50   # sub_4A48F2 lobby room directory page size
@@ -1833,10 +1834,10 @@ class BnBServer:
             n_players = r.u8() if r.remaining else 1
             chars = [r.u8() for _ in range(min(n_players, 2)) if r.remaining]
             flags = r.u32() if r.remaining >= 4 else 0
-            if len(self.rooms) >= 500 or (chars and self._resolve_char_id(chars[0]) is None):
+            if chars and self._resolve_char_id(chars[0]) is None:
                 sess.send_packet(bc.PacketWriter(79, sess.s2c_mode).u8(3))  # CantCreateRoom
                 return
-            self.create_room(sess, chars[0] if chars else 0, flags)
+            self.create_room(sess, chars[0] if chars else 0, flags)  # cap enforced inside
             return
 
         if op in (76, 67):
@@ -4280,7 +4281,15 @@ class BnBServer:
 
     def create_room(self, sess: Session, char_id: int = 0, flags: int = 0,
                     title: Optional[str] = None, password: str = "",
-                    f2002: int = 0, group: int = 0) -> Room:
+                    f2002: int = 0, group: int = 0) -> Optional[Room]:
+        """Create a room and move `sess` into it. Returns None when the room cap is hit."""
+        if len(self.rooms) >= MAX_ROOMS:
+            # Every create path (op75 dialog, op81 quick-create, auto-start) funnels through here,
+            # so the cap must live here rather than in one dispatch branch.
+            LOG.warning("[%s] room create refused: %d rooms (cap %d)",
+                        sess.peer, len(self.rooms), MAX_ROOMS)
+            sess.send_packet(bc.PacketWriter(79, sess.s2c_mode).u8(3))  # CantCreateRoom
+            return None
         self.leave_room(sess, broadcast=True)
         room_id = self.next_room_id
         self.next_room_id += 1
