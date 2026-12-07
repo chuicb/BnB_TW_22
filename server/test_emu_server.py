@@ -1491,6 +1491,42 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(undocumented, [],
                          f"server emitted undocumented S->C opcodes: {undocumented}")
 
+    async def test_room_invite_notifies_a_lobby_player_with_all_six_fields(self):
+        """C->S 21 Room_Invite -> S->C 25 Room_InviteNotify to the invitee only.
+
+        S->C 25 per RE is u16 roomNo, u32 roomId, str inviterNick, u8, str roomTitle, u8.
+        This path had no coverage at all, so the six-field layout was unverified."""
+        async with RunningServer() as srv:
+            srv.load_request_delay = 0.04
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g0, g1 = clients
+            # a third player sitting in the lobby, not in the room
+            _, a3 = await emu.client_login_and_redirect(HOST, srv.login_port, "invitee",
+                                                        expect_ip=HOST)
+            g3 = await emu.client_enter_lobby(HOST, srv.redirect_port, a3)
+            for g in (g0, g1, g3):
+                try:
+                    while True:
+                        await asyncio.wait_for(g.read_s(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    pass
+            g0.send(bc.PacketWriter(21, 2).u16(room.room_no).u32(room.room_id)
+                    .string("invitee"))
+            _, r25 = await g3.expect(25)
+            self.assertEqual(r25.u16(), room.room_no)
+            self.assertEqual(r25.u32(), room.room_id)
+            self.assertEqual(r25.string(), "hostp")
+            self.assertEqual(r25.u8(), 1)
+            self.assertEqual(r25.string(), room.title)
+            self.assertEqual(r25.u8(), 0)
+            self.assertEqual(r25.remaining, 0, "S->C 25 must be exactly six fields")
+            # the invitee must not have been dragged into the room
+            self.assertIsNone(next(s for s in srv.active_sessions
+                                   if s.accounts and s.accounts[0] == "invitee").room_id)
+            for g in (g0, g1, g3):
+                await g.close()
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 

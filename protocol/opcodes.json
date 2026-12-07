@@ -27118,8 +27118,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_296",
-     "desc": "",
+     "name": "Lobby_InitPull296",
+     "desc": "大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。【RE】建構 CSendPacket(296) 後直接 sub_57B757 發送，中間沒有 w_u8/w_u32 寫入，故 fields 為空；不期待 S→C 回應，伺服器僅記錄。",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -27414,8 +27414,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "TCP_C2S_301",
-     "desc": "",
+     "name": "Lobby_ChannelInfoPull",
+     "desc": "大廳 ChannelInfo 拉取（CLobbyStage::sub_4C99DC OnEnter，受特性開關 sub_5CDBF2(1) 控制）。【RE】同為 CSendPacket(301) 後直接 sub_57B757、無欄位寫入，故為無負載；緊接在後的是 \"LoadingChannelInfo\" 進度提示與 sub_5CFDA3，屬客戶端本地 UI 流程，伺服器端只需記錄、不回應。",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
