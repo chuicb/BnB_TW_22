@@ -4087,8 +4087,14 @@ class BnBServer:
 
     def _on_round_deadline(self, room_id: int) -> None:
         room = self.rooms.get(room_id)
-        if room is not None and room.started and room.round_started:
-            self.end_round(room, reason="round_timer_expired")
+        if room is None or not room.started or not room.round_started:
+            return
+        if room.round_ending:
+            # The round is already decided and _finish_delayed_round_end owns the pending S->C 153;
+            # ending now would skip the round_end_delay result animation the client is playing.
+            LOG.debug("[room %d] round deadline ignored: round already decided", room.room_id)
+            return
+        self.end_round(room, reason="round_timer_expired")
 
     def end_round(self, room: Room, reason: str = "server_end") -> None:
         """Return all remaining players to CPrepareStage via S->C 153 (sub_4F2D1A -> stage 12).
