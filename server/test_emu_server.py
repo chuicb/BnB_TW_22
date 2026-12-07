@@ -1236,6 +1236,49 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             self.assertIn("survivor-alive", r.string())
             await g1.close()
 
+    async def test_truncated_payload_drops_packet_not_the_session(self):
+        """Frame decoding succeeded, so a handler running out of payload means ONE malformed
+        packet, not a stream desync. Dropping the session there would let any truncated packet
+        (an empty op16 costs an attacker nothing) evict a player mid-round."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g1 = clients[1]
+            srv_probe = next(s for s in srv.active_sessions if s.room_id == room.room_id
+                             and s.slot == 1)
+            # op16 normally carries a string; an empty body must be rejected locally.
+            g1.send(bc.PacketWriter(16, 2))
+            await asyncio.sleep(0.3)
+            self.assertFalse(g1.reader.at_eof(), "truncated payload must not close the socket")
+            self.assertIs(srv_probe.room_id, room.room_id, "player must stay in the room")
+            # and the session is still fully functional afterwards
+            reset_chat_bucket(srv)
+            while True:
+                try:
+                    await asyncio.wait_for(g1.read_s(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    break
+            sync_chat(srv, g1, "payload-ok")
+            _, rw = await g1.expect(21)
+            self.assertIn("payload-ok", rw.string())
+
+    async def test_bad_checksum_still_closes_the_session(self):
+        """The counterpart guarantee: a real framing/checksum failure IS a desync, so the
+        connection must still be torn down rather than silently resynchronised."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g1 = clients[1]
+            # Build a well-formed frame, then corrupt its trailing check byte on the wire. The
+            # bytes are written raw (not through the client's encoder) so the client side does not
+            # try to parse its own malformed frame.
+            good = bytearray(bc.PacketWriter(16, 2).string("x").build(g1.crypto))
+            good[-1] ^= 0xFF
+            g1.writer.write(bytes(good))
+            await g1.writer.drain()
+            await asyncio.sleep(0.5)
+            self.assertTrue(g1.reader.at_eof(), "a checksum failure must close the connection")
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 
