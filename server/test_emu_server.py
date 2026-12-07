@@ -1164,6 +1164,34 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_profile_cache_is_bounded_and_keeps_online_rows(self):
+        """Profile rows are keyed by account name (arbitrary strings), so an unbounded cache is
+        an unauthenticated memory-growth path. Offline rows are evicted; online ones are kept."""
+        async with RunningServer() as srv:
+            srv.profiles.clear()
+            keep = srv.profile_for("keep-online", "keeper")
+            keep.last_seen = 0.0  # looks oldest; must still survive
+            # Pretend an online session owns that account.
+            class _Fake:
+                logged_in = True
+                accounts = ["keep-online"]
+                closed = False
+            real = srv.active_sessions
+            srv.active_sessions = set(real) | {_Fake()}
+            try:
+                for i in range(emu.MAX_PROFILES + 2500):
+                    srv.profile_for(f"churn-{i:06d}")
+            finally:
+                srv.active_sessions = real
+            self.assertLessEqual(len(srv.profiles), emu.MAX_PROFILES)
+            self.assertIn("keep-online", srv.profiles)
+            self.assertEqual(srv.profiles["keep-online"].uid, keep.uid)
+            # The cache is still functional after eviction: recent rows are retained and the
+            # evicted ones are the OLDEST (LRU), not the newest.
+            self.assertIn(f"churn-{emu.MAX_PROFILES + 2499:06d}", srv.profiles)
+            self.assertNotIn("churn-000000", srv.profiles)
+            srv.profiles.clear()
+
     async def test_chat_flood_is_throttled_but_normal_chat_passes(self):
         """op16 fans out to N receivers, so an unthrottled sender multiplies egress."""
         async with RunningServer() as srv:

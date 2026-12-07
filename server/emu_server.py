@@ -80,6 +80,7 @@ import logging
 import os
 import random
 import socket
+import heapq
 import struct
 import sys
 import time
@@ -151,6 +152,7 @@ MAX_CHAT_CHARS = 160
 CHAT_BURST = 5
 CHAT_REFILL_SEC = 0.4
 MAX_SESSIONS = 512          # concurrent TCP sessions across login+channel listeners
+MAX_PROFILES = 10000        # cached UserProfile rows (offline ones are evicted first)
 MAX_BAD_LOGIN_ATTEMPTS = 20  # failed credential probes per peer IP before the IP is refused
 LOBBY_USER_PAGE_SIZE = 12   # sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector
 LOBBY_ROOM_PAGE_SIZE = 50   # sub_4A48F2 lobby room directory page size
@@ -201,6 +203,7 @@ class UserProfile:
     wins: int = 0
     losses: int = 0
     cash_items: Dict[int, int] = field(default_factory=dict)
+    last_seen: float = 0.0  # monotonic; drives cache eviction, not gameplay
 
 
 def ip_to_wire_u32(ip: str) -> int:
@@ -1165,14 +1168,36 @@ class BnBServer:
             return str(ent["name"])
         return self.channel_name if (world, channel) == (1, 0) else f"World{world}-Ch{channel}"
 
+    def _evict_profiles(self) -> None:
+        """Bound the profile cache. Evict least-recently-seen OFFLINE accounts first: an
+        account with a live session keeps its row (uid/wins/lucci must survive the round)."""
+        if len(self.profiles) <= MAX_PROFILES:
+            return
+        online = {sess.accounts[0] for sess in self.active_sessions
+                  if sess.logged_in and sess.accounts}
+        excess = len(self.profiles) - MAX_PROFILES
+        # Trim in batches so eviction is amortised: evicting exactly one row per insert would
+        # make every login O(n log n) on a large cache.
+        target = max(excess, MAX_PROFILES // 10)
+        candidates = heapq.nsmallest(
+            target, ((p.last_seen, acct) for acct, p in self.profiles.items()
+                     if acct not in online))
+        for _ts, acct in candidates:
+            self.profiles.pop(acct, None)
+        if len(self.profiles) > MAX_PROFILES:
+            LOG.warning("profile cache still over cap (%d > %d): every account is online",
+                        len(self.profiles), MAX_PROFILES)
+
     def profile_for(self, account: str, nick: Optional[str] = None) -> UserProfile:
         prof = self.profiles.get(account)
         if prof is None:
             prof = UserProfile(account=account, uid=self.alloc_uid(),
                                nick=nick or account)
             self.profiles[account] = prof
+            self._evict_profiles()
         elif nick and prof.nick != nick:
             prof.nick = nick
+        prof.last_seen = time.monotonic()
         return prof
 
     def _build_multisvr(self) -> bytes:
