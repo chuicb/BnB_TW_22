@@ -82,7 +82,7 @@ class LEWriter:
         return self
 
     def cp_str(self, s: str) -> "LEWriter":
-        return self.raw_str(s.encode("cp950"))
+        return self.raw_str(bc.to_cp950_bytes(s))
 
     def bytes(self) -> bytes:
         return b"".join(self.parts)
@@ -275,9 +275,12 @@ def encode_channel_list(channels: List[Dict[str, object]]) -> bytes:
         raise ResourceFormatError("client channel arrays hold at most 64 entries (stride 0x400)")
     w = LEWriter().u16(len(channels))
     for ch in channels:
-        name_b = str(ch["name"]).encode("cp950")
-        if len(name_b) > 32:
-            raise ResourceFormatError(f"channel name exceeds 32-byte _mbsncpy buffer: {ch['name']!r}")
+        raw_name = bc.to_cp950_bytes(str(ch["name"]))
+        if len(raw_name) > 32:
+            # Clamp on a CP950 character boundary (client uses a 32-byte _mbsncpy buffer).
+            name_b = bc.to_cp950_bytes(raw_name, max_len=32)
+        else:
+            name_b = raw_name
         w.raw_str(name_b)
         w.u16(int(ch.get("f37900", 0)))
         w.u32(int(ch.get("f41996", 0)))

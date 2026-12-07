@@ -240,6 +240,36 @@ class TestStringsSmartStreamUdp(unittest.TestCase):
         self.assertEqual(r.smartstream(), blob)
         self.assertEqual(r.remaining, 0)
 
+    def test_malformed_smartstream_and_oversized_frame_guards(self):
+        import struct
+        import zlib
+        # blen == 0 must raise PacketCodecError (previously IndexError on body[0]).
+        with self.assertRaises(bc.PacketCodecError):
+            bc.smartstream_decode_inner(b"\x18\x00\x00\x00\x00")
+        # blen < 5 with flag=1 must raise PacketCodecError (previously struct.error).
+        with self.assertRaises(bc.PacketCodecError):
+            bc.smartstream_decode_inner(b"\x18\x01\x00\x00\x00\x01")
+        # Declared rawLen above limit rejected BEFORE decompressing (zip-bomb guard).
+        comp = zlib.compress(b"A" * 4096)
+        bomb = b"\x18" + struct.pack("<I", 5 + len(comp)) + b"\x01" + struct.pack("<I", 1 << 30) + comp
+        with self.assertRaises(bc.PacketCodecError):
+            bc.smartstream_decode_inner(bomb)
+        # Decompressed size mismatch / corrupt zlib stream -> PacketCodecError (not zlib.error).
+        bad = b"\x18" + struct.pack("<I", 5 + len(comp)) + b"\x01" + struct.pack("<I", 10) + comp
+        with self.assertRaises(bc.PacketCodecError):
+            bc.smartstream_decode_inner(bad)
+        # Mode-3 header claiming ~4 GiB body is rejected at peek time.
+        huge_hdr = bytes([0, 0]) + struct.pack(">I", (0xFFFFF000) ^ bc.XOR_U32) + b"\x00" * 4
+        with self.assertRaises(bc.PacketCodecError):
+            bc.peek_frame_length(huge_hdr, 3)
+        # CP950-unmappable characters are replaced instead of raising UnicodeEncodeError.
+        w = bc.PacketWriter(21, 3).string("你好\ud800🙂")
+        self.assertGreater(len(w.body()), 2)
+        # DBCS truncation never leaves a dangling lead byte.
+        trunc = bc.to_cp950_bytes("新" * 40000, max_len=0xFFFF)
+        self.assertLessEqual(len(trunc), 0xFFFF)
+        trunc.decode("cp950")  # must not raise UnicodeDecodeError
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

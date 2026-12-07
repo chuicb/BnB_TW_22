@@ -28,10 +28,13 @@ Reverse-engineered from CA.exe:
 
 * Map layout: CGameMap::sub_4E5845 (0x4E5845), all 319 TW maps use version=1000, 15x13:
     w[0]  version (1000; <1000 legacy: w[0]=width, w[1]=height, w[2]=nspawn, spawns at w[16])
-    w[1]  player count hint (+72)      w[2]  map mode (+84: 1=normal, 2=monster/soul)
+    w[1]  player count hint (+72)      w[2]  map mode (+84; 319 maps: 1x162, 4x128, 2x28, 3x1;
+                                               NOT ::j[2002] which comes from S->C 113 room.f2002)
     w[3]  width (+36)                  w[4]  height (+48)
     w[5]  nspawn (+96)                 w[6..10] reserved
-    w[11] round time base (+108, e.g. 60000 ms)   w[12..14] reserved (e.g. 22000)
+    w[11] obfuscated scalar at +108 via sub_444C00 + sub_4E2810(...,1000) (60000x275, 0x30,
+          30000x10, 10x2, 30x2; NOT the round timer — countdown comes from S->C 135 sub_4F2065)
+                                       w[12..14] reserved (e.g. 22000)
     w[15..18] +127864..+127876
     nspawn x { i32 col, i32 row }          -> map+128 + 8*k (used by sub_4F5263)
     u32 nLinks + nLinks x { i32 row1, col1, row2, col2 }  (ground link +80/+84)
@@ -145,6 +148,57 @@ class TileInfo:
     no_walk: bool
     data: Tuple[int, ...]
 
+    @property
+    def hp(self) -> int:
+        """sub_45D799 / sub_45D8DD: box HP = template d[1] (0 -> 1); decremented once per wave."""
+        if self.kind != TileKind.BOX:
+            return 0
+        return self.data[1] if self.data[1] > 0 else 1
+
+    @property
+    def hard_block(self) -> bool:
+        """sub_4E1E69: kind in (1, 2) or (kind == 0 and d[6] != 0)."""
+        return self.kind in (TileKind.STATIC, TileKind.BOX) or (
+            self.kind == TileKind.GROUND and self.data[6] != 0)
+
+    @property
+    def directional(self) -> bool:
+        """CGOTilePassable d[5] != 0: directional passability (d[5] == 0 = burnable grass)."""
+        return self.kind == TileKind.PASSABLE and self.data[5] != 0
+
+    @property
+    def burnable(self) -> bool:
+        """sub_4E6AB4 visited==1: CGOTilePassable with d[5] == 0 burns away on flame contact."""
+        return self.kind == TileKind.PASSABLE and self.data[5] == 0
+
+    def _dir_bytes(self, word: int) -> Tuple[bool, bool, bool, bool]:
+        if not self.directional:
+            return (True, True, True, True)
+        raw = self.data[word] & 0xFFFFFFFF
+        return tuple(bool((raw >> (8 * i)) & 0xFF) for i in range(4))  # type: ignore[return-value]
+
+    @property
+    def walk_dirs(self) -> Tuple[bool, bool, bool, bool]:
+        """sub_45E7FC: d[1] 4 LE bytes (0=L,1=U,2=R,3=D) gating PLAYER walking."""
+        return self._dir_bytes(1)
+
+    @property
+    def slide_dirs(self) -> Tuple[bool, bool, bool, bool]:
+        """sub_45E86E: d[2] 4 LE bytes gating BOMB sliding/throwing (e.g. Line01 L/R only)."""
+        return self._dir_bytes(2)
+
+    @property
+    def blast_dirs(self) -> Tuple[bool, bool, bool, bool]:
+        """sub_45E8E0: d[3] 4 LE bytes gating FLAME/blast rays (e.g. BombProof01..04, Tent)."""
+        return self._dir_bytes(3)
+
+    @property
+    def conveyor(self) -> Optional[Tuple[int, int]]:
+        """Ground d[3] == 2 (TileConv/*): (speed d[4], direction d[5] with 0=L,1=U,2=R,3=D)."""
+        if self.kind == TileKind.GROUND and self.data[3] == 2:
+            return (self.data[4], self.data[5])
+        return None
+
 
 @dataclass(frozen=True)
 class ObjectTemplate:
@@ -176,6 +230,60 @@ class MapBox:
     name: str
     movable: bool
     obj_key: int  # >=0 for MovableBox (row-major 0,1,2,...); -1 for FixedBox
+    hp: int = 1   # sub_45D799 / sub_45D8DD (StrongBox01=5, StrongBox02=2, others=1)
+
+
+@dataclass(frozen=True)
+class MapPolygon:
+    """sub_57B10A: Bula / pirate-ship soul polygon (i32 pairs)."""
+    points: Tuple[Tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class MapRegion:
+    """sub_57B10A: named map region, e.g. InnerSoul / OuterSoul on Bula* maps."""
+    name: str
+    col: int
+    row: int
+    f0: int
+    f1: int
+    f2: int
+
+
+@dataclass(frozen=True)
+class MapGroup:
+    index: int
+    name: str
+    map_names: Tuple[str, ...]
+
+
+def decode_map_group(payload: bytes) -> List[MapGroup]:
+    """Parse CData 'Attr/MapGroup': u32 nGroups + nGroups x { str name, u32 nMaps, nMaps x str }."""
+    r = br.LEReader(payload)
+
+    def read_str() -> str:
+        n = r.u32()
+        if n > r.remaining:
+            raise MapFormatError(f"MapGroup: string underflow ({n}B)")
+        return r._take(n).split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+
+    try:
+        ng = r.u32()
+        if ng > 256:
+            raise MapFormatError(f"MapGroup: implausible group count {ng}")
+        groups: List[MapGroup] = []
+        for idx in range(ng):
+            gname = read_str()
+            nm = r.u32()
+            if nm > 4096:
+                raise MapFormatError(f"MapGroup {gname!r}: implausible map count {nm}")
+            maps = tuple(read_str() for _ in range(nm))
+            groups.append(MapGroup(index=idx, name=gname, map_names=maps))
+    except br.ResourceFormatError as exc:
+        raise MapFormatError(f"MapGroup underflow: {exc}") from exc
+    if r.remaining != 0:
+        raise MapFormatError(f"MapGroup: {r.remaining} trailing bytes")
+    return groups
 
 
 @dataclass(frozen=True)
@@ -202,8 +310,13 @@ class MapData:
     ground_links: Tuple[Tuple[int, int, int, int], ...]
     ground_ids: Tuple[Tuple[int, ...], ...]
     object_ids: Tuple[Tuple[int, ...], ...]
-    # Permanent indestructible cells (kind==1 expanded w x h): sub_4E2574 (+114996 static part).
+    # Permanent indestructible cells (+114996 sub_4E2574/sub_4567F0): kind==1 objects (w x h)
+    # PLUS ground sub_4E1E69 cells (kind==0 && d[6]!=0: IslandA*, Cliff*, Waterway*).
+    # Blocks walking (sub_4E2CA7) and cross/line blast stepping (sub_4E3198).
     static_cells: frozenset[Tuple[int, int]]
+    # Permanent OBJECT-layer kind==1 cells only (+98616 sub_45DA3D part). Together with unbroken
+    # boxes this forms the blocker grid tested by square/ring blasts (sub_4E293E/sub_4E3E83).
+    object_static_cells: frozenset[Tuple[int, int]]
     # Cells with sub_4E2599 (+119676): kind==1 && d[3]!=0 (or kind==3 && d[6]!=0).
     no_walk_cells: frozenset[Tuple[int, int]]
     # All kind==2 boxes at round start (both FixedBox and MovableBox are solid & breakable).
@@ -212,6 +325,14 @@ class MapData:
     movable_boxes: Dict[Tuple[int, int], MapBox]
     # kind==3 CGOTilePassable initial cells -> tile_id.
     passable_cells: Dict[Tuple[int, int], int]
+    # kind==3 CGOTilePassable initial cells -> TileInfo (directional bytes / burnable flag).
+    passable_tiles: Dict[Tuple[int, int], TileInfo]
+    # Subset of passable_cells with d[5]==0 (Herb/Plant): destroyed by flame (sub_4E6AB4).
+    burnable_cells: frozenset[Tuple[int, int]]
+    # Ground TileConv cells (d[3]==2) -> (speed d[4], direction d[5]).
+    conveyor_cells: Dict[Tuple[int, int], Tuple[int, int]]
+    polygons: Tuple[MapPolygon, ...]
+    regions: Tuple[MapRegion, ...]
     item_weights: Tuple[Tuple[str, int], ...]
     drop_scale: int
     item_spots: Tuple[ItemSpot, ...]
@@ -229,6 +350,29 @@ class MapData:
         if not self.spawns:
             return SpawnPoint(col=1, row=1)
         return self.spawns[slot % len(self.spawns)]
+
+    @property
+    def is_bula(self) -> bool:
+        """Pirate-ship soul mode maps carry InnerSoul/OuterSoul regions and polygons (sub_57B10A)."""
+        return bool(self.regions or self.polygons)
+
+    @property
+    def has_multi_hp_boxes(self) -> bool:
+        return any(b.hp > 1 for b in self.boxes.values())
+
+    @property
+    def team_count(self) -> int:
+        """sub_4E7D4A (Map/* raw[2], stored in `map_mode`): 1 = FFA (no shared team), 2/4 = teams."""
+        return max(1, self.map_mode)
+
+    @property
+    def is_team_map(self) -> bool:
+        return self.team_count > 1
+
+    @property
+    def max_players(self) -> int:
+        """sub_4E7D30 (Map/* raw[5] == spawn count): hard player cap checked by sub_4D290F code 4."""
+        return len(self.spawns) if self.spawns else 8
 
 
 def decode_object_table(payload: bytes) -> List[Tuple[str, int]]:
@@ -269,8 +413,13 @@ def decode_tile_info_list(payload: bytes) -> Dict[str, TileInfo]:
             raise MapFormatError(f"tile {name!r} Data is {len(raw)}B (expected 52B)")
         d = struct.unpack("<13i", raw)
         kind = d[0]
-        if kind == TileKind.STATIC:
+        if kind not in (TileKind.GROUND, TileKind.STATIC, TileKind.BOX, TileKind.PASSABLE):
+            raise MapFormatError(f"tile {name!r} unknown kind {kind}")
+        # sub_4E1EFE / sub_4E1F1A: kind < 2 (Ground AND Static) uses d[1] x d[2]; Box/Passable = 1x1.
+        if kind < 2:
             w, h = d[1], d[2]
+            if w <= 0 or h <= 0:
+                w, h = 1, 1
         else:
             w, h = 1, 1
         movable = kind == TileKind.BOX and d[2] != 0
@@ -364,17 +513,21 @@ def parse_i16(plain: bytes, name: str, path: str, map_id: int,
         n_polys = r.u32()
         if n_polys > 4096:
             raise MapFormatError(f"{path}: bad polygon count {n_polys}")
+        polys: List[MapPolygon] = []
         for _ in range(n_polys):
             npts = r.u32()
-            if npts > 65536:
+            if npts > 65536 or 8 * npts > r.remaining:
                 raise MapFormatError(f"{path}: bad polygon point count {npts}")
-            r._take(8 * npts)
+            pts = struct.unpack(f"<{2 * npts}i", r._take(8 * npts)) if npts else ()
+            polys.append(MapPolygon(points=tuple(zip(pts[0::2], pts[1::2]))))
         n_regions = r.u32()
         if n_regions > 4096:
             raise MapFormatError(f"{path}: bad region count {n_regions}")
+        regions: List[MapRegion] = []
         for _ in range(n_regions):
-            read_str()
-            r._take(14)  # u8 col, u8 row, i32 f0, i32 f1, i32 f2 (capstone 0x57B23B..0x57B274)
+            rname = read_str()
+            rc, rr_, f0, f1, f2 = struct.unpack("<BBiii", r._take(14))
+            regions.append(MapRegion(name=rname, col=rc, row=rr_, f0=f0, f1=f1, f2=f2))
         script = read_str()
     except br.ResourceFormatError as exc:
         raise MapFormatError(f"{path}: post-grid underflow: {exc}") from exc
@@ -386,18 +539,41 @@ def parse_i16(plain: bytes, name: str, path: str, map_id: int,
             raise MapFormatError(f"{path}: tileId {tid} outside ObjectTable ({len(templates)})")
         return templates[tid]
 
-    # Validate ground ids; build collision/object sets exactly like sub_4E5845.
+    def expand_footprint(rr: int, cc: int, info: TileInfo):
+        """sub_4E5845: cell coord is bottom-left -> rows [rr-h+1..rr], cols [cc..cc+w-1]."""
+        for r2 in range(rr - info.height + 1, rr + 1):
+            for c2 in range(cc, cc + info.width):
+                if 0 <= r2 < height and 0 <= c2 < width:
+                    yield (r2, c2)
+
+    # Ground layer loop (sub_4E5845 first loop): sub_4E1E69 sets +114996 static_cells directly,
+    # including kind==0 && d[6]!=0 (IslandA*/Cliff*/Waterway*) expanded over d[1] x d[2].
+    static_cells: set[Tuple[int, int]] = set()
+    no_walk_cells: set[Tuple[int, int]] = set()
+    conveyor_cells: Dict[Tuple[int, int], Tuple[int, int]] = {}
     for rr in range(height):
         for cc in range(width):
             gid = ground_rows[rr][cc]
-            if gid != -1:
-                resolve(gid)
+            if gid == -1:
+                continue
+            ginfo = resolve(gid).tile_info
+            if ginfo is None:
+                continue  # purely decorative ground template without TileInfo entry
+            if ginfo.hard_block:
+                static_cells.update(expand_footprint(rr, cc, ginfo))
+            if ginfo.no_walk:
+                no_walk_cells.update(expand_footprint(rr, cc, ginfo))
+            conv = ginfo.conveyor
+            if conv is not None:
+                for cell in expand_footprint(rr, cc, ginfo):
+                    conveyor_cells[cell] = conv
 
-    static_cells: set[Tuple[int, int]] = set()
-    no_walk_cells: set[Tuple[int, int]] = set()
+    object_static_cells: set[Tuple[int, int]] = set()
     boxes: Dict[Tuple[int, int], MapBox] = {}
     movable_boxes: Dict[Tuple[int, int], MapBox] = {}
     passable_cells: Dict[Tuple[int, int], int] = {}
+    passable_tiles: Dict[Tuple[int, int], TileInfo] = {}
+    burnable_cells: set[Tuple[int, int]] = set()
     next_obj_key = 0
     for rr in range(height):
         for cc in range(width):
@@ -409,12 +585,11 @@ def parse_i16(plain: bytes, name: str, path: str, map_id: int,
             if info is None:
                 raise MapFormatError(f"{path}: object {tpl.name!r} (id={oid}) missing from TileInfoList")
             if info.kind == TileKind.STATIC:
-                for r2 in range(rr - info.height + 1, rr + 1):
-                    for c2 in range(cc, cc + info.width):
-                        if 0 <= r2 < height and 0 <= c2 < width:
-                            static_cells.add((r2, c2))
-                            if info.no_walk:
-                                no_walk_cells.add((r2, c2))
+                for cell in expand_footprint(rr, cc, info):
+                    static_cells.add(cell)
+                    object_static_cells.add(cell)
+                    if info.no_walk:
+                        no_walk_cells.add(cell)
             elif info.kind == TileKind.BOX:
                 if info.movable:
                     key = next_obj_key
@@ -422,12 +597,15 @@ def parse_i16(plain: bytes, name: str, path: str, map_id: int,
                 else:
                     key = -1
                 box = MapBox(row=rr, col=cc, tile_id=oid, name=tpl.name,
-                             movable=info.movable, obj_key=key)
+                             movable=info.movable, obj_key=key, hp=info.hp)
                 boxes[(rr, cc)] = box
                 if info.movable:
                     movable_boxes[(rr, cc)] = box
             elif info.kind == TileKind.PASSABLE:
                 passable_cells[(rr, cc)] = oid
+                passable_tiles[(rr, cc)] = info
+                if info.burnable:
+                    burnable_cells.add((rr, cc))
                 if info.no_walk:
                     no_walk_cells.add((rr, cc))
 
@@ -436,8 +614,13 @@ def parse_i16(plain: bytes, name: str, path: str, map_id: int,
         player_hint=player_hint, map_mode=map_mode, width=width, height=height,
         time_base_ms=time_base, header_tail=header_tail, spawns=spawns,
         ground_links=links, ground_ids=tuple(ground_rows), object_ids=tuple(object_rows),
-        static_cells=frozenset(static_cells), no_walk_cells=frozenset(no_walk_cells),
-        boxes=boxes, movable_boxes=movable_boxes, passable_cells=passable_cells,
+        static_cells=frozenset(static_cells),
+        object_static_cells=frozenset(object_static_cells),
+        no_walk_cells=frozenset(no_walk_cells),
+        boxes=boxes, movable_boxes=movable_boxes,
+        passable_cells=passable_cells, passable_tiles=passable_tiles,
+        burnable_cells=frozenset(burnable_cells), conveyor_cells=conveyor_cells,
+        polygons=tuple(polys), regions=tuple(regions),
         item_weights=item_weights, drop_scale=drop_scale, item_spots=tuple(spots),
         script=script, crc0=crc0,
     )
@@ -453,6 +636,7 @@ class MapRepository:
         self._mm: Optional[mmap.mmap] = None
         self._entries: Dict[str, Dict[str, object]] = {}
         self._templates: Optional[List[ObjectTemplate]] = None
+        self._map_groups: Optional[List[MapGroup]] = None
         self._cache: Dict[int, MapData] = {}
         self.map_table: List[Dict[str, object]] = [
             m for m in br.load_map_table(root, (archive,)) if m["archive"] == archive
@@ -517,6 +701,21 @@ class MapRepository:
                 for i, (nm, rid) in enumerate(objs)
             ]
         return self._templates
+
+    @property
+    def map_groups(self) -> List[MapGroup]:
+        if self._map_groups is None:
+            self._map_groups = decode_map_group(self.read_cdata("Attr/MapGroup"))
+        return self._map_groups
+
+    def map_id_by_name(self, name: str) -> Optional[int]:
+        low = name.lower()
+        if low.endswith(".i16"):
+            low = low[:-4]
+        for meta in self.map_table:
+            if str(meta["name"]).lower() == low:
+                return int(meta["map_id"])
+        return None
 
     def get(self, map_id: int) -> MapData:
         cached = self._cache.get(map_id)

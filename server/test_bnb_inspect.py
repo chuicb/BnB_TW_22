@@ -265,6 +265,12 @@ class TestInspector(unittest.TestCase):
         self.assertEqual(by_name["mapId"], "298 (Village00)")
         self.assertEqual(by_name["slot[1].nick"], "guestp")
         self.assertTrue(by_name["mapNameValid"].startswith("OK"))
+        self.assertEqual(by_name["spawn[0]"],
+                         "slot=0 spawnIdx(f561)=0 charId(f489)=0 team(f525)=0 val=0x0")
+        self.assertEqual(by_name["spawn[1]"],
+                         "slot=1 spawnIdx(f561)=1 charId(f489)=0 team(f525)=1 val=0x0")
+        self.assertEqual(by_name["spawn[4]"],
+                         "slot=4 spawnIdx(f561)=255 charId(f489)=255 team(f525)=255 val=0xffffffff")
 
         d135 = self.dec.decode(135, captured[135], 3, "s2c")
         self.assertTrue(d135["verified_layout"])
@@ -352,10 +358,23 @@ class TestInspector(unittest.TestCase):
             ("s2c", 125, bc.PacketWriter(125, 1).u8(3).body()[2:], {"peerSlot": 3}),
             ("c2s", 129, bc.PacketWriter(129, 2).u8(1).body()[2:], {"ack": 1}),
             ("c2s", 130, bc.PacketWriter(130, 2).u8(1).body()[2:], {"ack": 1}),
-            ("c2s", 126, bc.PacketWriter(126, 2).u8(255).body()[2:], {"targetSlot": 255}),
-            # C->S 113 action variants (high nibble): 0x3 (7B), 0x2 (13B), 0x4 (7+3n B), 0xB (5B)
+            ("c2s", 126, bc.PacketWriter(126, 2).u8(3).body()[2:], {"ghostSlot": 3}),
+            # C->S 113 action variants (high nibble): 0x3 (7B), 0x2 (13B), 0x4 (7+3n B), 0xB (5B),
+            # 0xC (10B), 0xE (7B), 0xF (8B / 14B / 14B+str)
             ("c2s", 113, bc.PacketWriter(113, 2).u8(0x32).u16(120).u16(80).u8(255).u8(1).body()[2:],
              {"slot": 2, "action": 3, "x": 120, "y": 80, "targetSlot": 255, "flag": 1}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0xC0).u16(80).u16(79).u8(1).u32(0x1234).body()[2:],
+             {"slot": 0, "action": 12, "targetSlot": 1, "msgId": 0x1234}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0xE1).u16(40).u16(79).u8(7).u8(1).body()[2:],
+             {"slot": 1, "action": 14, "skinIdx": 7, "flag": 1}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0xF1).u16(40).u16(79).u8(1).u8(106).u8(0).body()[2:],
+             {"slot": 1, "action": 15, "remaining": 1, "itemType": 106, "v9": 0}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0xF1).u16(40).u16(79).u8(0).u8(106).u8(1)
+             .u32(0xABCD).u8(255).body()[2:],
+             {"action": 15, "v9": 1, "msgId": 0xABCD, "localIdx": 255}),
+            ("c2s", 113, bc.PacketWriter(113, 2).u8(0xF1).u16(40).u16(79).u8(0).u8(106).u8(1)
+             .u32(0xABCD).u8(0).string("Coin").body()[2:],
+             {"action": 15, "v9": 1, "msgId": 0xABCD, "localIdx": 0, "text": "Coin"}),
             ("c2s", 113, bc.PacketWriter(113, 2).u8(0x21).u16(40).u16(40).u32(7).u32(9000).body()[2:],
              {"slot": 1, "action": 2, "tileVal": 7, "tick": 9000}),
             ("c2s", 113, bc.PacketWriter(113, 2).u8(0x40).u16(41).u16(42).u8(255).u8(2)
@@ -372,13 +391,13 @@ class TestInspector(unittest.TestCase):
             ("c2s", 108, bc.PacketWriter(108, 2).u8(0x31).u16(0x1234).u8(1).u8(2).u8(3).u8(4)
              .u16(0x5678).body()[2:], {"slot": 1, "a": 3, "b": 0x1234, "v3": 4, "c": 0x5678}),
             ("c2s", 109, bc.PacketWriter(109, 2).u16(77).u8(3).u8(9).u16(0).body()[2:],
-             {"bombKey": 77, "row": 3, "col": 9, "delayTicks": 0}),
+             {"bombKey": 77, "row": 3, "col": 9, "delayMs": 0}),
             ("c2s", 110, bc.PacketWriter(110, 2).u8(12).u8(2).u8(3).u8(2).u8(4).u8(1).body()[2:],
              {"objKey": 12, "fromRow": 2, "fromCol": 3, "toRow": 2, "toCol": 4, "slot": 1}),
             ("c2s", 111, bc.PacketWriter(111, 2).u8(4).u8(10).u8(20).body()[2:],
              {"slot": 4, "instId": 10, "typeId": 20}),
             ("c2s", 112, bc.PacketWriter(112, 2).u8(0).u8(9).u8(5).body()[2:],
-             {"slot": 0, "col": 9, "row": 5}),
+             {"slot": 0, "row": 9, "col": 5}),
             ("c2s", 120, bc.PacketWriter(120, 2).u8(0).u16(160).u16(239).u8(1).u16(120).body()[2:],
              {"zero": 0, "x": 160, "y": 239, "dirOrVal": 1, "dist": 120}),
             ("c2s", 134, bc.PacketWriter(134, 2).u8(0x25).u8(1).u8(2).u8(3).u8(4).u8(5).u16(66).body()[2:],
@@ -433,11 +452,13 @@ class TestInspector(unittest.TestCase):
              .u8(5).u8(9).u8(4).u8(6).u8(10).u8(4).body()[2:],
              {"groups": 1, "group[0].cell[0].instId": 5, "group[0].cell[0].col": 9,
               "group[0].cell[0].row": 4, "group[0].cell[1].instId": 6}),
-            ("s2c", 154, bc.PacketWriter(154, 1).u8(3).u8(4).u8(0x25).body()[2:],
-             {"a": 3, "b": 4, "slot": 2, "val": 5}),
+            ("s2c", 154, bc.PacketWriter(154, 1).u8(3).u8(4).u8(0x21).body()[2:],
+             {"row": 3, "col": 4, "slot": 2, "dir": 1}),
             ("s2c", 156, bc.PacketWriter(156, 1).u8(1).u8(0x82).u8(7).u8(8).body()[2:],
-             {"v3": 1, "teamFlags": 0x82, "x": 7, "y": 8}),
-            ("s2c", 156, bc.PacketWriter(156, 1).u8(1).u8(0x02).body()[2:], {"teamFlags": 2}),
+             {"ghostSlot": 1, "slotFlags": 0x82, "row": 7, "col": 8}),
+            ("s2c", 156, bc.PacketWriter(156, 1).u8(1).u8(0x02).body()[2:],
+             {"ghostSlot": 1, "slotFlags": 2}),
+            ("s2c", 157, bc.PacketWriter(157, 1).u8(3).body()[2:], {"ghostSlot": 3}),
             ("s2c", 165, bc.PacketWriter(165, 1).u8(3).u16(200).u16(160).body()[2:],
              {"slot": 3, "x": 200, "y": 160}),
             ("s2c", 167, bc.PacketWriter(167, 1).u32(500).u8(2).u8(0).u8(3).body()[2:],
@@ -483,6 +504,100 @@ class TestInspector(unittest.TestCase):
             self.assertEqual(len(pka), 1, pka)
             self.assertEqual(pka[0]["peer_type"], "KeepAlive", pka)
             self.assertEqual((pka[0]["relay_sender_uid"], pka[0]["relay_target_token"]), (uid1, 99))
+
+    def test_drill_paging_lucci_passwordless_join_and_ipv6_pcap(self):
+        def fields_of(direction, op, body):
+            d = self.dec.decode(op, body, 1 if direction == "s2c" else 2, direction)
+            self.assertNotIn("error", d, d)
+            self.assertEqual(d["consumed"], d["total"], d)
+            return d, {f["name"]: f for f in d["fields"]}
+
+        # Drill: C->S 123 sub_44B65D -> S->C 154 sub_4ECD11 (NEVER S->C 123).
+        d123, f123 = fields_of("c2s", 123, bc.PacketWriter(123, 2).u8(2).u8(6).u8((1 << 4) | 2).body()[2:])
+        self.assertTrue(d123["name"].startswith("Game_DrillBox"))
+        self.assertEqual((f123["row"]["num"], f123["col"]["num"], f123["slot"]["num"], f123["dir"]["num"]),
+                         (2, 6, 1, 2))
+        d154, f154 = fields_of("s2c", 154, bc.PacketWriter(154, 1).u8(2).u8(6).u8((1 << 4) | 2).body()[2:])
+        self.assertTrue(d154["name"].startswith("Game_DrillBoxAck"))
+        self.assertIn("anim 37", f154["dir"]["value"])
+
+        # Passwordless C->S 76 (sub_4C4D93: 0B / 1B mode==128) + C->S 67 quick join.
+        d76, f76 = fields_of("c2s", 76, bc.PacketWriter(76, 2).u16(0).u32(9).body()[2:])
+        self.assertIn("passwordless", d76["name"])
+        self.assertEqual((f76["roomNo"]["num"], f76["roomId"]["num"]), (0, 9))
+        d76m, f76m = fields_of("c2s", 76, bc.PacketWriter(76, 2).u16(1).u32(10).u8(7).body()[2:])
+        self.assertEqual(f76m["mode128Flag"]["num"], 7)
+        _, f67 = fields_of("c2s", 67, bc.PacketWriter(67, 2).u16(3).u32(77).body()[2:])
+        self.assertEqual((f67["roomNo"]["num"], f67["roomId"]["num"]), (3, 77))
+        # Password-dialog C->S 76 still decodes identically.
+        _, f76p = fields_of("c2s", 76, bc.PacketWriter(76, 2).u16(0).u32(9).string("pw").u8(1).u8(4).body()[2:])
+        self.assertEqual((f76p["password"]["value"], f76p["acc[0].charOr12"]["num"]), ("**", 4))
+
+        # S->C 20 Top-10 + S->C 80 join codes.
+        _, f20 = fields_of("s2c", 20, bc.PacketWriter(20, 1).u8(2).u32(500).u16(1001)
+                           .u32(300).u16(1002).body()[2:])
+        self.assertEqual((f20["rank[0].score"]["num"], f20["rank[1].id"]["num"]), (500, 1002))
+        _, f80 = fields_of("s2c", 80, bc.PacketWriter(80, 1).u8(2).body()[2:])
+        self.assertIn("CantJoinRoom", f80["code"]["value"])
+
+        # S->C 78 fixed 12x28B pageSlot guard (pageSlot >= 12 / count > 12 flagged, not OOM).
+        _, f78ok = fields_of("s2c", 78, bc.PacketWriter(78, 1).u32(1).u8(11).u32(1001).string("a").body()[2:])
+        self.assertEqual(f78ok["user[0].pageSlot"]["num"], 11)
+        _, f78bad = fields_of("s2c", 78, bc.PacketWriter(78, 1).u32(1).u8(12).u32(1001).string("a").body()[2:])
+        self.assertIn("OOB >=12", f78bad["user[0].pageSlot"]["value"])
+        w78n = bc.PacketWriter(78, 1).u32(13)
+        for i in range(13):
+            w78n.u8(i).u32(1000 + i).string(f"u{i}")
+        _, f78n = fields_of("s2c", 78, w78n.body()[2:])
+        self.assertIn("OOB >12", f78n["userCount"]["value"])
+
+        # S->C 141 Lucci/Treasure +2B: (1,0) normal; (0,0) zeroes the Lucci award.
+        _, f141 = fields_of("s2c", 141, bc.PacketWriter(141, 1).u8(0).u8(7).u8(99).u8(1).u8(0).body()[2:])
+        self.assertEqual((f141["multiplier"]["num"], f141["pcroomFlag"]["num"]), (1, 0))
+        _, f141z = fields_of("s2c", 141, bc.PacketWriter(141, 1).u8(0).u8(7).u8(99).u8(0).u8(0).body()[2:])
+        self.assertIn("Lucci x0", f141z["multiplier"]["value"])
+
+        # C->S 113 act=0 with cashUsed > 0 consumes trailing u32 msgId.
+        _, f113a0 = fields_of("c2s", 113, bc.PacketWriter(113, 2).u8(0x01).u16(40).u16(79)
+                              .u8(1).u8(118).u8(1).u32(0xBEEF).body()[2:])
+        self.assertEqual((f113a0["typeId"]["num"], f113a0["cashUsed"]["num"], f113a0["msgId"]["num"]),
+                         (118, 1, 0xBEEF))
+        _, f125 = fields_of("c2s", 125, bc.PacketWriter(125, 2).u8(1).u8(2).u8(0).u8(3).body()[2:])
+        self.assertEqual(f125["v3"]["num"], 3)
+
+        # IPv6 PCAP: Ethernet 0x86DD with Hop-by-Hop ext header + UDP, RAW IPv6 (101 & 229),
+        # BSD NULL AF_INET6, non-first IPv6 fragment skipped.
+        src6, dst6 = "2001:db8::1", "2001:db8::2"
+        sb, db_ = socket.inet_pton(socket.AF_INET6, src6), socket.inet_pton(socket.AF_INET6, dst6)
+        udp = struct.pack(">HHHH", 40000, 8521, 8 + 3, 0) + b"\x00\x01\x02"
+        hbh = bytes([17, 0]) + b"\x00" * 6  # next=UDP(17), HdrExtLen=0 -> 8B
+        ip6_udp = struct.pack(">IHBB16s16s", 6 << 28, len(hbh) + len(udp), 0, 64, sb, db_) + hbh + udp
+        eth6 = b"\x00" * 12 + b"\x86\xdd" + ip6_udp
+        tcp = struct.pack(">HHIIBBHHH", 50000, 8520, 42, 0, 5 << 4, 0x18, 65535, 0, 0) + b"PING"
+        ip6_tcp = struct.pack(">IHBB16s16s", 6 << 28, len(tcp), 6, 64, sb, db_) + tcp
+        # Non-first IPv6 fragment (offset=8 bytes -> field 1<<3 = 8): must be skipped.
+        frag_hdr = bytes([17, 0]) + struct.pack(">H", 1 << 3) + struct.pack(">I", 7) + b"\x99" * 8
+        ip6_frag = struct.pack(">IHBB16s16s", 6 << 28, len(frag_hdr), 44, 64, sb, db_) + frag_hdr
+
+        def pcap_with_link(linktype, frames):
+            out = bytearray(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, linktype))
+            for i, pkt in enumerate(frames):
+                out += struct.pack("<IIII", 1700000000 + i, 0, len(pkt), len(pkt)) + pkt
+            return bytes(out)
+
+        segs = list(bi.iter_capture_packets(pcap_with_link(1, [eth6, ip6_frag])))
+        self.assertEqual(len(segs), 1)
+        self.assertEqual((segs[0].src, segs[0].sport, segs[0].dst, segs[0].dport, segs[0].proto, segs[0].payload),
+                         (src6, 40000, dst6, 8521, 17, b"\x00\x01\x02"))
+        for lt in (12, 101, 229):
+            segs = list(bi.iter_capture_packets(pcap_with_link(lt, [ip6_tcp])))
+            self.assertEqual(len(segs), 1, f"linktype={lt}")
+            self.assertEqual((segs[0].sport, segs[0].dport, segs[0].seq, segs[0].payload), (50000, 8520, 42, b"PING"))
+        segs = list(bi.iter_capture_packets(pcap_with_link(0, [struct.pack("<I", 24) + ip6_tcp])))
+        self.assertEqual(len(segs), 1)
+        self.assertEqual(segs[0].payload, b"PING")
+        segs = list(bi.iter_capture_packets(pcap_with_link(1, [b"\x00" * 12 + b"\x86\xdd" + ip6_tcp[:25]])))
+        self.assertEqual(segs, [])
 
 
 if __name__ == "__main__":

@@ -225,17 +225,29 @@ def decode_raw_block(data: bytes, mode: int) -> bytes:
     return bytes(out)
 
 
+MAX_FRAME_BYTES = 1 << 20            # 1 MiB wire cap (largest TW resource csysstr.ssd is ~83 KiB)
+MAX_SMARTSTREAM_RAW_BYTES = 16 << 20  # 16 MiB decompressed SmartStream cap (zip-bomb guard)
+
+
+def to_cp950_bytes(s: bytes | str, max_len: int = 0xFFFF) -> bytes:
+    """Encode text for the TW client without raising on unmappable chars or splitting a DBCS pair."""
+    b = s if isinstance(s, (bytes, bytearray)) else s.encode("cp950", errors="replace")
+    b = bytes(b)
+    if len(b) <= max_len:
+        return b
+    # Truncate on a valid CP950 character boundary so a trailing lead byte cannot corrupt the client.
+    return b[:max_len].decode("cp950", errors="ignore").encode("cp950", errors="replace")
+
+
 def encode_string(s: bytes | str, mode: int) -> bytes:
-    if isinstance(s, str):
-        s = s.encode("cp950")
-    return encode_u16(len(s), mode) + encode_raw_block(s, mode)
+    b = to_cp950_bytes(s)
+    return encode_u16(len(b), mode) + encode_raw_block(b, mode)
 
 
 def encode_encstring(s: bytes | str, mode: int, seed: int) -> bytes:
     """sub_6956E0: mode-aware u16 length + rolling_xor_encrypt(bytes, seed)."""
-    if isinstance(s, str):
-        s = s.encode("cp950")
-    return encode_u16(len(s), mode) + rolling_xor_encrypt(s, seed)
+    b = to_cp950_bytes(s)
+    return encode_u16(len(b), mode) + rolling_xor_encrypt(b, seed)
 
 
 # ---------------------------------------------------------------------------
@@ -255,23 +267,35 @@ def smartstream_encode_inner(payload: bytes) -> bytes:
     return b"\x18" + struct.pack("<I", len(body)) + body
 
 
-def smartstream_decode_inner(buf: bytes) -> Tuple[bytes, int]:
+def smartstream_decode_inner(buf: bytes, max_raw_len: int = MAX_SMARTSTREAM_RAW_BYTES) -> Tuple[bytes, int]:
     if len(buf) < 5 or buf[0] != 0x18:
-        raise ValueError("Invalid COSmartStream header (expected 0x18)")
+        raise PacketCodecError("Invalid COSmartStream header (expected 0x18)")
     blen = struct.unpack_from("<I", buf, 1)[0]
-    if len(buf) < 5 + blen:
-        raise ValueError("Truncated COSmartStream")
+    if blen == 0:
+        raise PacketCodecError("Empty COSmartStream body (blen=0)")
+    if blen > MAX_FRAME_BYTES or len(buf) < 5 + blen:
+        raise PacketCodecError("Truncated or oversized COSmartStream")
     body = buf[5:5 + blen]
     flag = body[0]
     if flag == 0:
+        if blen - 1 > max_raw_len:
+            raise PacketCodecError("COSmartStream raw payload exceeds limit")
         return body[1:], 5 + blen
     if flag == 1:
+        if blen < 5:
+            raise PacketCodecError("Truncated compressed COSmartStream header")
         raw_len = struct.unpack_from("<I", body, 1)[0]
-        raw = zlib.decompress(body[5:])
-        if len(raw) != raw_len:
-            raise ValueError("COSmartStream rawLen mismatch")
+        if raw_len > max_raw_len:
+            raise PacketCodecError(f"COSmartStream rawLen {raw_len} exceeds limit {max_raw_len}")
+        d = zlib.decompressobj()
+        try:
+            raw = d.decompress(body[5:], raw_len + 1)
+        except zlib.error as exc:
+            raise PacketCodecError(f"COSmartStream zlib error: {exc}") from exc
+        if d.unconsumed_tail or not d.eof or len(raw) != raw_len:
+            raise PacketCodecError("COSmartStream rawLen mismatch or trailing compressed data")
         return raw, 5 + blen
-    raise ValueError(f"Unknown COSmartStream flag {flag}")
+    raise PacketCodecError(f"Unknown COSmartStream flag {flag}")
 
 
 def smartstream_encode_packet(payload: bytes, mode: int) -> bytes:
@@ -426,6 +450,8 @@ def build_frame(body: bytes, mode: int, state: SocketCipherState, is_connect: bo
             f"body length {blen} exceeds 16-bit length field in mode {mode}; use mode 3 (u32 length)"
         )
     total = lay.overhead + blen
+    if total > MAX_FRAME_BYTES:
+        raise PacketCodecError(f"frame length {total} exceeds MAX_FRAME_BYTES ({MAX_FRAME_BYTES})")
     buf = bytearray(total)
     buf[0] = chk
     if not is_connect:
@@ -471,7 +497,12 @@ def peek_frame_length(buf: bytes, mode: int, is_connect: bool = False) -> Option
         blen = struct.unpack_from(">H", buf, lay.len_off)[0] ^ XOR_U16
     else:
         blen = struct.unpack_from(">I", buf, lay.len_off)[0] ^ XOR_U32
-    return lay.overhead + blen
+    total = lay.overhead + blen
+    if total > MAX_FRAME_BYTES:
+        raise PacketCodecError(f"Frame length {total} exceeds MAX_FRAME_BYTES ({MAX_FRAME_BYTES})")
+    if blen < (1 if is_connect else 2):
+        raise PacketCodecError(f"Frame body {blen} shorter than opcode")
+    return total
 
 
 def parse_frame(frame: bytes, mode: int, state: SocketCipherState, is_connect: bool = False,

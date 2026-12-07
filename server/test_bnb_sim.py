@@ -226,9 +226,25 @@ class BnbSimTests(unittest.TestCase):
             bs.apply_pickup(st, cat.get(2), cat)
         self.assertEqual((st.bombs, st.roller), (10, 7))
 
-        # Ride Turtle0 (48) auto-loads ItemCan (110, x1) via sub_4490D0 on name1.
+        # Ride Turtle0 (48): sub_4490D0 -> sub_4489CD only enables cash-inventory autofill;
+        # it NEVER grants a free ItemCan when cash stock is empty.
         bs.apply_pickup(st, cat.get(48), cat)
-        self.assertEqual((st.mount_type, st.active_type, st.active_count), (48, 110, 1))
+        self.assertEqual((st.mount_type, st.mount_ship), (48, 3))
+        self.assertEqual((st.active_type, st.active_count, st.autofill_type), (-1, 0, -1))
+        # Mounted player (sub_587F30 vft+252!=0) picks nothing up stat-wise.
+        bombs_before = st.bombs
+        res_m = bs.apply_pickup(st, cat.get(0), cat)
+        self.assertFalse(res_m.applied)
+        self.assertEqual(st.bombs, bombs_before)
+        bs.dismount_ride(st, cat)
+        self.assertEqual((st.mount_type, st.mount_abilities), (-1, set()))
+
+        # With cash stock of ItemCan (110), mounting Turtle0 enables autofill_type=110 only.
+        st.cash_items[110] = 2
+        bs.apply_pickup(st, cat.get(48), cat)
+        self.assertEqual((st.autofill_type, st.active_type, st.active_count), (110, -1, 0))
+        bs.dismount_ride(st, cat)
+
         # Active item replaces the held stack (sub_44BA5F): Dart (84) has max count 3.
         bs.apply_pickup(st, cat.get(84), cat)
         self.assertEqual((st.active_type, st.active_count), (84, 3))
@@ -239,56 +255,147 @@ class BnbSimTests(unittest.TestCase):
         self.assertFalse(bs.consume_active(st))
         self.assertEqual((st.active_type, st.active_count), (-1, 0))
 
-        # Skeleton0 (7) auto-loads Potion (88, x3).
-        bs.apply_pickup(st, cat.get(7), cat)
-        self.assertEqual((st.active_type, st.active_count), (88, 3))
+        # Skeleton0 (7): 144-frame curse timer (sub_445DEE), NO free Potion grant.
+        bs.apply_pickup(st, cat.get(7), cat, now=100.0)
+        self.assertEqual((st.active_type, st.active_count), (-1, 0))
+        self.assertIn("skeleton0", st.flags)
+        self.assertAlmostEqual(st.status_until["skeleton0"], 100.0 + 144 * bs.STATUS_FRAME_SEC)
 
-        # Lucci (cat 99): Bronze +10, Gold +50, Pocket1 -1000 clamped at 0.
-        bs.apply_pickup(st, cat.get(58), cat)
-        bs.apply_pickup(st, cat.get(60), cat)
-        self.assertEqual(st.lucci, 60)
-        bs.apply_pickup(st, cat.get(65), cat)
+        # Lucci (cat 99): Bronze +10, Gold +50 * multiplier 2, Pocket1 -1000 clamped at 0.
+        bs.apply_pickup(st, cat.get(58), cat, lucci_multiplier=1)
+        bs.apply_pickup(st, cat.get(60), cat, lucci_multiplier=2)
+        self.assertEqual(st.lucci, 110)
+        bs.apply_pickup(st, cat.get(65), cat, lucci_multiplier=1)
         self.assertEqual(st.lucci, 0)
 
-        # QuestionMark (129): deterministic random active item grant when hands are empty.
+        # QuestionMark (129, eff=21): CGOEatQuestionMarkEffect + <=8 log; NEVER grants an item.
         st.active_type, st.active_count = -1, 0
-        res_q = bs.apply_pickup(st, cat.get(129), cat, Random(7))
-        self.assertTrue(res_q.applied)
-        self.assertGreaterEqual(st.active_type, 0)
-        self.assertGreater(st.active_count, 0)
-        self.assertIsNotNone(cat.get(st.active_type))
-        self.assertEqual(st.active_count, cat.get(st.active_type).fields[1])
+        for _ in range(10):
+            res_q = bs.apply_pickup(st, cat.get(129), cat)
+            self.assertTrue(res_q.applied)
+        self.assertEqual(st.qmark_count, 8)
+        self.assertEqual((st.active_type, st.active_count), (-1, 0))
+        # Basket00 (130, eff=22): BasketSysMsg only, no stat/item change.
+        res_b = bs.apply_pickup(st, cat.get(130), cat)
+        self.assertEqual((st.active_type, st.active_count), (-1, 0))
+        self.assertIn("basket_msg", res_b.changes)
 
-    def test_release_item_scatter_inverse(self) -> None:
+    def test_mount_ability_switches_and_status_timers(self) -> None:
+        cat = self.catalog
+        st = bs.PlayerLoadout.from_bomber(self.bombers.get(0))
+        # Airship (46, ship 1): ships[3:8] = (1, 2, 0, 0, 0) -> hover(1) + phase(2).
+        bs.apply_pickup(st, cat.get(46), cat)
+        self.assertEqual(st.mount_abilities, {"hover", "phase"})
+        # Mounted player ignores another mount; dismount clears Airship switches before Kart0.
+        bs.apply_pickup(st, cat.get(56), cat)
+        self.assertEqual(st.mount_abilities, {"hover", "phase"})
+        bs.dismount_ride(st, cat)
+        bs.apply_pickup(st, cat.get(56), cat)  # ship 11: ships[3]=4 -> dash
+        self.assertEqual(st.mount_abilities, {"dash"})
+        bs.dismount_ride(st, cat)
+        self.assertEqual(st.mount_abilities, set())
+
+        # Skate (eff=15): permanent roller = max_roller; Goggle (17) clears Hollow (7) and vice versa.
+        skate = next(it for it in cat.items if it.fields[2] == 1 and 15 in it.fields[3:7])
+        bs.apply_pickup(st, skate, cat, now=0.0)
+        self.assertEqual(st.roller, st.max_roller)
+        hollow = next(it for it in cat.items if it.fields[2] == 1 and 7 in it.fields[3:7])
+        goggle = next(it for it in cat.items if it.fields[2] == 1 and 17 in it.fields[3:7])
+        bs.apply_pickup(st, hollow, cat, now=0.0)
+        self.assertTrue(st.has_status("hollow", now=1.0))
+        bs.apply_pickup(st, goggle, cat, now=1.0)
+        self.assertFalse(st.has_status("hollow", now=1.0))
+        self.assertTrue(st.has_status("goggle", now=1.0))
+        # 244 frames = 14.64s from t=1.0 -> expires at 15.64s.
+        self.assertTrue(st.has_status("goggle", now=15.0))
+        self.assertFalse(st.has_status("goggle", now=15.64))
+        # Moonwalk (eff=10) is cured immediately by cure_negative (ItemPotion sub_44B38F).
+        moon = next(it for it in cat.items if it.fields[2] == 1 and 10 in it.fields[3:7])
+        bs.apply_pickup(st, moon, cat, now=20.0)
+        self.assertIn("moonwalk", st.flags)
+        self.assertEqual(bs.cure_negative(st), ("moonwalk",))
+        self.assertNotIn("moonwalk", st.flags)
+
+    def test_compute_blast_square_ring_and_passable(self) -> None:
+        # Solid square (+368 != 0): (2p+1)x(2p+1), NOT shadowed by interior walls, skips +98616.
+        sq = bs.BlastBomb(bomb_key=1, row=5, col=5, power=2, solid_square=True)
+        solid = {(5, 4), (5, 7)}  # interior wall at (5,4) must NOT shadow (5,3)
+        res = bs.compute_blast([sq], {}, solid)
+        expected = {(r, c) for r in range(3, 8) for c in range(3, 8)}
+        self.assertEqual(set(res.visited), expected)
+        self.assertEqual(res.hit_blocker_cells, solid)
+        self.assertEqual(res.visited[(5, 3)], 1)  # behind interior wall -> still hit!
+
+        # Outer square ring (shape==2, ring_power=2): ONLY max(|dr|,|dc|)==2; no center/interior.
+        ring = bs.BlastBomb(bomb_key=2, row=6, col=6, power=9, shape=2, ring_power=2)
+        res_r = bs.compute_blast([ring], {(6, 4): bs.BlastBomb(9, 6, 4, 1)}, set())
+        ring_cells = {(r, c) for r in range(4, 9) for c in range(4, 9)
+                      if max(abs(r - 6), abs(c - 6)) == 2}
+        self.assertTrue(ring_cells.issubset(res_r.visited))  # all 16 perimeter cells hit
+        self.assertNotIn((6, 6), res_r.visited)
+        self.assertNotIn((5, 5), res_r.visited)  # interior not touched by ring itself
+        self.assertEqual(res_r.ignited_keys, (2, 9))
+        # shape==2 with ring_power<=0 explodes nothing at all (sub_4E61E3 early return).
+        res_r0 = bs.compute_blast([bs.BlastBomb(3, 6, 6, 5, shape=2, ring_power=0)], {}, set())
+        self.assertEqual(res_r0.visited, {})
+
+        # Blast mask d[3]: BombProof02 has d[3]=0x00000001 -> ONLY Left side (byte 0) open to flame.
+        bp_ti = bm.TileInfo("BombProof02", 3, 1, 1, False, False,
+                            (3, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0))
+        passable = {(5, 6): bp_ti}
+        # From (5,5) firing Right(2): enters (5,6) via Left side (byte0=1) then cannot exit Right
+        # (byte2=0) -> (5,6) burns, (5,7) untouched.
+        res_p = bs.compute_blast([bs.BlastBomb(4, 5, 5, 3)], {}, set(), passable=passable)
+        self.assertEqual(res_p.visited[(5, 6)], 1)
+        self.assertNotIn((5, 7), res_p.visited)
+        # From (5,7) firing Left(0): needs Right side (byte2=0) to enter (5,6) -> blocked before it.
+        res_q = bs.compute_blast([bs.BlastBomb(5, 5, 7, 3)], {}, set(), passable=passable)
+        self.assertNotIn((5, 6), res_q.visited)
+
+        # Slide mask d[2]: Line01 has d[2]=0x00010001 (L/R only) while d[3]=0x01010101 (flame all).
+        line_ti = bm.TileInfo("Line01", 3, 1, 1, False, False,
+                              (3, 0, 65537, 16843009, 16777217, 1, 0, 0, 0, 0, 0, 0, 0))
+        lp = {(5, 6): line_ti}
+        self.assertEqual(
+            bs.slide_destination(5, 5, 2, lambda r, c: False, passable=lp), (5, 14))
+        self.assertEqual(
+            bs.slide_destination(5, 7, 0, lambda r, c: False, passable=lp), (5, 0))
+        self.assertEqual(
+            bs.slide_destination(4, 6, 3, lambda r, c: False, passable=lp), (4, 6))
+        # Flame passes Line01 from ALL directions (d[3]=0x01010101).
+        res_l = bs.compute_blast([bs.BlastBomb(6, 4, 6, 3)], {}, set(), passable=lp)
+        self.assertEqual(res_l.visited[(7, 6)], 1)
+
+    def test_release_item_scatter_preserves_stats(self) -> None:
+        """sub_586BC9 / sub_586C9A / sub_4EACF6 release pool ownership ONLY; stats NEVER deducted."""
         cat = self.catalog
         st = bs.PlayerLoadout.from_bomber(self.bombers.get(0))  # C00 init: 1 bomb, 1 power
-        # Scattering an item never pushed stats below BomberAttr init values.
-        bs.release_item(st, cat.get(0))
-        bs.release_item(st, cat.get(1))
-        self.assertEqual((st.bombs, st.power, st.roller), (1, 1, 1))
-
         for tid in (0, 0, 1, 1, 2, 4, 112):
             bs.apply_pickup(st, cat.get(tid), cat)
         bs.apply_pickup(st, cat.get(5), cat)   # MaxPower -> power=7
-        bs.apply_pickup(st, cat.get(120), cat) # Pin (Pushpin) x3 active
+        bs.apply_pickup(st, cat.get(120), cat) # Pin (Pushpin) x3 active (f2=11 ground trap)
         self.assertEqual((st.bombs, st.power, st.roller, st.shoe, st.punch), (3, 7, 5, True, True))
         self.assertEqual((st.active_type, st.active_count), (120, 3))
 
-        ch_pin = bs.release_item(st, cat.get(120))
-        self.assertEqual((st.active_type, st.active_count), (120, 2))
-        self.assertIn("active=", ch_pin[0])
-        bs.release_item(st, cat.get(112))      # RedDevil: shoe=0, roller -3
-        bs.release_item(st, cat.get(4))        # Punch off
-        bs.release_item(st, cat.get(2))        # Roller -1
-        bs.release_item(st, cat.get(0))        # Bomb -1
-        bs.release_item(st, cat.get(1))        # Fire -1
-        bs.release_item(st, cat.get(5))        # MaxPower released -> power -1
-        self.assertEqual((st.bombs, st.power, st.roller, st.shoe, st.punch), (2, 5, 1, False, False))
+        for tid in (120, 112, 4, 2, 0, 1, 5):
+            self.assertEqual(bs.release_item(st, cat.get(tid)), ())
+        self.assertEqual((st.bombs, st.power, st.roller, st.shoe, st.punch), (3, 7, 5, True, True))
+        self.assertEqual((st.active_type, st.active_count), (120, 3))
 
         bs.apply_pickup(st, cat.get(48), cat)  # Turtle0 ride
-        bs.release_item(st, cat.get(48))
-        self.assertEqual(st.mount_type, -1)
-        self.assertIn(120, bs.NEEDLE_TYPE_IDS)
+        self.assertEqual(bs.release_item(st, cat.get(48)), ())
+        self.assertEqual(st.mount_type, 48)
+
+        # ItemAttr.fields[2] dispatch (sub_586205): 120 Pin is f2=11 (ground trap), NOT a needle!
+        self.assertNotIn(120, bs.NEEDLE_TYPE_IDS)
+        self.assertEqual(cat.use_action_type_ids(bs.USE_ACTION_SELF_NEEDLE), frozenset({86}))
+        self.assertEqual(cat.use_action_type_ids(bs.USE_ACTION_COUPLE_NEEDLE), frozenset({94}))
+        self.assertEqual(cat.use_action_type_ids(bs.USE_ACTION_SKIN_NEEDLE), frozenset(range(95, 106)))
+        self.assertEqual(cat.use_action_type_ids(bs.USE_ACTION_RESCUE_COIN), frozenset({106}))
+        self.assertEqual(cat.use_action_type_ids(11), frozenset({107, 108, 120, 121, 122, 123, 124}))
+        # consume_active with 120 (trap) must NOT satisfy any needle set:
+        self.assertFalse(bs.consume_active(st, bs.NEEDLE_TYPE_IDS))
+        self.assertEqual((st.active_type, st.active_count), (120, 3))
 
 
 if __name__ == "__main__":

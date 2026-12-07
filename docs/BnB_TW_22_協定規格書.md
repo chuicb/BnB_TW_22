@@ -2,18 +2,18 @@
 
 > **分析標的**：`CA.exe`（5,591,040 bytes，PE ImageBase `0x400000`）與 Hex-Rays 反編譯檔 `CA.exe.c`（commit `7ce85f0`）
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
-> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、對局權威水球／推物件／飛鏢／道具拾取與能力值／噴裝／水球救援與死亡仲裁（107→138、109→137、110→140、111→141、112→139、113→144/158、120→145、126→144/158、142→181）、結算回房（153/78/103），以及 **298 個有效 opcode**（C→S 181 個、S→C 232 個、雙向共用 115 個）的逐欄位追蹤結果。
+> **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、頻道隔離（`(world, channel)` 獨立房號／目錄 50 房分頁／在線名單固定 12×28B 分頁／同頻道聊天與密語）／準備室槽位／開局檢查錯誤碼（112 code 1..7）與 FFA／隊制 `effective_team`／載圖與回合開始、對局權威水球／推物件／踢球／飛鏢／鑽地機破箱／道具拾取與能力值／噴裝／兩段式護盾與水球救援死亡仲裁（107→138、109→137、110→140、111→141〔Lucci 尾 2B `(mult,pcroom)=(1,0)`〕、112→139、113→144/158〔act=0/2/3/4/8/9/10/11/12/13/14/15〕、120→145、**123→154 Drill（非 123！）**、125 箱子診斷去重、126 單向幽靈接觸通知（無對局 S→C）、142→181）、多耐久箱逐波扣血與結算回房完整 8 槽重建（153 → 93/102/104/103/104/109）、逐局重抽 `itemSeed` 與玩家檔案勝敗獎勵、Session RX／TX 背壓與聊天消毒，以及 **298 個有效 opcode**（C→S 181 個、S→C 232 個、雙向共用 115 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 64 / S→C 95** 個條目、人工審計線路版面 **TCP C→S 21 / TCP S→C 43 / UDP 10** 項）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 80 / S→C 119** 個條目、人工審計線路版面 **TCP C→S 43 / TCP S→C 67 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
 > - `server/bnb_resources.py`：`CISmartStream` LE 資源讀寫器（`csysstr` / `stringtable` / `filterstr` / `multisvr` / `channel2` / `packagemap` / `esfn`）、`Fx.idx` v15 鏈式 XOR 解碼與地圖表（319 張 `mapId` → 名稱）與 Stage B 封包產生器
 > - `server/bnb_map.py`：`CData` 串流密碼／CRC-32（MSB-first `0x04C11DB7`）與 `.i16` 地圖完整解碼器（`ObjectTable`／`TileInfoList`／15×13 三層格網／出生點／地圖腳本／道具權重／Bonus 寶物點），`mmap` 唯讀 `Fx.idd`，319/319 張地圖 CRC 與 EOF 全數通過
-> - `server/bnb_sim.py`：純函式確定性對局規則（`Attr/ItemAttr` 131 項權重表解析、`sub_58667F` 名稱查表、`CItemBoxOwner` MSVC LCG 32,768 格預分配掉寶 `plan_map_drops`、`sub_4E6AB4` 單阻擋快照十字連鎖爆破 `compute_blast`、`slide_destination` 滑行停球格預測；`Attr/BomberAttr` 11 角色能力上下限 `BomberCatalog`、`PlayerLoadout` 能力鏡像、`apply_pickup`（`sub_587178`／坐騎自動補主動道具 `sub_4490D0`）、`release_item` 噴裝回退、`consume_active` 主動道具扣次；319/319 圖 `instId` 連續且 `<125`）
-> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推 MovableBox 含發送者（`.i16` 硬牆／`objKey`／曼哈頓距 1／玩家佔格仲裁）、`112→139` 依玩家位置推斷踢球方向（`0=L,1=U,2=R,3=D`）並預測停球格、`120→145` 排除發送者、`111→141` 地面道具先到先吃與 `BomberAttr` 上限能力鏡像（107 放水球同步校驗水球數上限並覆寫權威火力）、`142→181` 綠惡魔／坐騎持有物噴出、`126` 用針戳鄰近水球（扣針）、`113→144` 動作重打包（`act=2` 進水球、`act=3` 脫困存活、`act=4` 受害者死亡噴裝仲裁→全員 `144 act=4`＋`158` 真正死亡、`act=15` 復活幣 sender-only 尾段）與 `--bubble-timeout` 逾時補戳；`bnb_sim` 以 S→C 113 `itemSeed` 重現 `CItemBoxOwner` 預分配掉寶、單快照十字連鎖破箱／燒毀道具與 3.5s fallback 引信 `--fuse-fallback`；出生點由 `.i16` 設定）、最後存活隊伍／玩家自動延遲結算 `153`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、Stage 批次邊界延遲同步；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`）
-> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/78/79/82/85/86/113/125/135/137–142/144–146/149/151/153/154/156/158/165–167/170/171/173/174/180/181/190/191 與 C→S 6/64/75/76/78/80/87/95/107–113/120/126/129–131/134/136–138/141–143/145/147–149 精確解碼、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識）
-> - **測試套件**：`test_bnb_codec.py`（**16/16**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**9/9**）、`test_bnb_sim.py`（**12/12**）、`test_emu_server.py`（**17/17**），共 **69/69** 全部通過；`emu_server.py --self-test` 通過
+> - `server/bnb_sim.py`：純函式確定性對局規則（`Attr/ItemAttr` 131 項權重表解析、`sub_58667F` 名稱查表、`CItemBoxOwner` MSVC LCG 32,768 格預分配掉寶 `plan_map_drops`、`sub_4E6AB4` 單阻擋快照連鎖爆破 `compute_blast`（十字／射線／環形／`(2p+1)²` 方形、多耐久箱 `hit_blocker_cells`、植物燒毀旗標）、`GAME_DIRS=((0,-1),(-1,0),(0,1),(1,0))`（`0=L,1=U,2=R,3=D`，`dir^2` 反向）與 `slide_destination` 滑行停球格預測；`Attr/BomberAttr` 11 角色能力上下限 `BomberCatalog`、`PlayerLoadout` 能力鏡像、`apply_pickup`（`sub_587178`／坐騎自動補主動道具 `sub_4490D0`）、`release_item` 噴裝釋出池所有權（RE 確認 `sub_586BC9/586C9A` **不扣能力值**）、依 `ItemAttr.f[2]` 查表 `use_action_type_ids()` 與 `consume_active` 主動道具扣次；319/319 圖 `instId` 連續且 `<125`）
+> - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推 MovableBox 含發送者（`.i16` 硬牆／`objKey`／曼哈頓距 1／緊鄰推箱者／每箱 0.15s 冷卻／玩家佔格仲裁）、`112→139`（C→S `[slot,row,col]` **row 在前**；須持 Shoe 或 Superman 且緊鄰活球、踢向下一格非實體）依 `GAME_DIRS`（`0=L,1=U,2=R,3=D`）推斷踢球方向並預測停球格、`120→145` 需 Dart 額度且排除發送者、**`123→154` 鑽地機破箱**（`ItemDrill 118 / f2=27`，含發送者全員回 S→C **154**，多耐久箱 `-1 HP`，破箱保留 `itemSeed` 掉寶且不發 142/151/181）、`125` 箱子診斷去重、`111→141` 地面道具先到先吃與 `BomberAttr` 上限能力鏡像（Lucci／Treasure `f1==0 && f2∈{97,99}` 補 `(mult,pcroom)`＝一般房 **`(1,0)`**，`(0,0)` 會令金額乘 0；107 校驗 Chebyshev≤1、水球數上限、`0x20` 拳套丟自有球、`0x40` 遙控額度並覆寫權威火力；op89 `char_id` 限定 `0..10`，`12` 隨機由伺服器解析）、`142→181` 綠惡魔時間窗內持有物噴出（col-major Fisher-Yates 重排，**不扣能力**）、`126` 未受困者接觸 `Game/Ghost` 幽靈槽 `0..7` 單向通知（不扣針、無 S→C）、`113→144` 動作重打包（`act=0` 主動道具核銷／`pre_deducted` 額度／Potion 88／Shield 91 武裝 `shield_pending`；`act=2` 進水球；`act=3` 脫困存活〔`flag=1` 自救針 86 `target=255`；`flag=0` 同 `effective_team` ≤64px〕；`act=4` 受害者死亡噴裝仲裁〔敵隊 ≤96px 或逾時，不扣能力〕→全員 `144 act=4`＋`158`；`act=8` SetPos／`act=9` +3B `sub_4470E1`；`act=10` 護盾生效、`act=11` 護盾擋下消耗；`act=12` 情侶針 94；`act=13` 受困脫困；`act=14` 造型針 95..105；`act=15` 復活幣 106〔**非自救**，須存活未受困且 `f2002==14`〕）與 `--bubble-timeout` 逾時補戳；`.i16` `raw[2]==1` 為 FFA（`effective_team(s)=s`），隊制取隊色並於 op87 換圖夾取隊數（先對變更者發 104 再發 109）；S→C 113 9B 出生點 tuple 為 `(slot, slot%nspawn, char_id, effective_team, 0, 0)`；每局重抽 `itemSeed` 重現 `CItemBoxOwner` 預分配掉寶、單快照連鎖逐波扣箱血／燒寶與 3.5s fallback 引信 `--fuse-fallback`）、依 `effective_team` 判定最後存活並延遲結算 `153`、更新 `UserProfile`（勝 `wins+1, exp+100, lucci+50*max(1,mult), grade=max(grade,1+exp//1000)`；敗 `losses+1, exp+20`）且下一批完整重建 8 槽 `93→102(佔用)→104(佔用)→103(空槽)→104(房長)→109`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、`(world, channel)` 頻道隔離（獨立房號、容量、50 房目錄分頁、12 人在線分頁、同頻道聊天／密語）、op6 一次性票券核銷（缺票／重放／過期／`v23==0` 斷線）、TX 背壓（1 MiB 停讀／256 KiB 復讀／8 MiB 中止）、RX 上限與聊天消毒（≤160 字元，前導 `/` 先補空白再截斷）、Stage 批次邊界延遲同步；無 `badpass`／`dup`／world 96..99／`0xDEAD` 魔術後門；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`、`--fuse-fallback`、`--bubble-timeout`）
+> - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/20/78/79/80/82/85/86/112/113/125/135/137–142/144–146/149/151/153/154(`Game_DrillBoxAck`)/156/158/165–167/170/171/173/174/180/181/190/191 與 C→S 6/16/20/40/64/67/75/76(無密碼與密碼窗兩變體)/78/80/87/95/107–113/120/123(`Game_DrillBox`)/125/126/129–131/134/136–138/141–143/145/147–149 精確解碼、12×28B `pageSlot` 越界與 Lucci `(0,0)` 歸零警示、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識；PCAP／PCAPNG 支援 Ethernet（含 VLAN/QinQ）、RAW IP（依版本 nibble）、DLT 228/229、Linux SLL/SLL2、BSD NULL/LOOP，**IPv4 與 IPv6**（有界延伸標頭走訪，略過非首片分片））
+> - **測試套件**：`test_bnb_codec.py`（**17/17**）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**24/24**），共 **80/80** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
 
@@ -85,7 +85,7 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 > **三個最容易踩死的陷阱**：
 > 1. **整個 TCP 讀取批次都在「進入該批次時的 Stage」內分派完畢**。若伺服器把「觸發切 Stage 的封包」與「新 Stage 才能吃的封包」塞進同一次 `recv()` 可讀到的資料中（例如 `79 + 93 + 102 + 104`、`113 + 182`、`153 + 93`），後面的封包會被**舊 Stage 丟棄或以錯誤語意解析**。切 Stage 封包發出後，必須等客戶端下一次上行（如背景心跳 **C→S 14**）或一個 event-loop turn／短延遲後，再發送新 Stage 的狀態包（`emu_server.py` 以 `need_prepare_sync` 與延後 `182` 實作）。
 > 2. **`j[1998]`（`j + 7992`）不是 Stage ID**：`CStage::sub_4BB82A`（S→C 16）結尾的 `j[1998] = 14` 設定的是**大廳策略（Lobby Strategy）**（14 = 一般大廳 `CNormalLobbyStrategy`）。S→C 16 **不會切換 Stage**；必須緊接發送 **S→C 13（`u8 tabFlags`）** 才會切到 **stage 11 `CLobbyStage`**。
-> 3. **stage 10 不認識大廳房間目錄**：`CStage::sub_4BDBF5` 沒有 op 82 handler，stage 10 收到 78/82/85/86 會直接丟棄。因此回應 stage 10 的 **C→S 40** 時只能送 `50 + 20 + 21`；房間目錄 `82` 必須等 stage 11 的 **C→S 64** 才發送。
+> 3. **stage 10 不認識大廳房間目錄**：`CStage::sub_4BDBF5` 沒有 op 82 handler，stage 10 收到 78/82/85/86 會直接丟棄。因此回應 stage 10 的 **C→S 40** 時只送 `50 + 20`（stage 10 尚無聊天窗，歡迎公告 `21` 延至 stage 11 OnEnter 的 `C→S 64/80/301`）；房間目錄 `82` 必須等 stage 11 的 **C→S 64** 才發送。
 
 ### 1.2 連線拓撲 [已驗證 + 推定]
 
@@ -679,9 +679,9 @@ C→S 6 (sub_5D893D，stage 10 下 Stage A 成功後立即送出):
 ; 可能在 C→S 6 之前、同批或之後抵達（取決於重連時 OnEnter 與 FD_CONNECT 的先後）
 C→S 40: u8(0)
   → 僅回 S→C 50（地圖解鎖表：讀至 EOF，每筆 u32 mapId + 15×u8）
-        + S→C 20（u8 n × {u32 score, u16 uidOrRank}）
-        + S→C 21（歡迎公告）
-  → 【嚴禁在此回 S→C 78/82/85/86！】stage 10 無這些 handler，會直接丟棄。
+        + S→C 20（Top-10：u8 n × {u32 score, u16 uidOrRank}，sub_4B9D2B 僅存 i<10）
+  → 【嚴禁在此回 S→C 78/82/85/86！】stage 10 無這些 handler，會直接丟棄；
+    stage 10 亦無聊天窗，歡迎 S→C 21 延至時間點 C 的 C→S 64/80/301（_mark_lobby_ready）再發。
 
 ; ── 時間點 B：stage 10 收到 C→S 6，核銷票券後同批依序下發 ──
 S→C 16 (CStage::sub_4BB82A，Lobby_EnterInfo):
@@ -692,8 +692,9 @@ S→C 16 (CStage::sub_4BB82A，Lobby_EnterInfo):
   u32 packagemapVer                                ; sub_5943FB：不符 → 客戶端送 C→S 281
   str channelName                                  ; sub_4411A7 頻道標題
   ; 台版 Feat(23)=False：無 sub_5B988A 區塊
-  u32 slotCount (<=12)                             ; sub_5935DC
-  slotCount * { u8 slot, u32 uid, str nick }
+  u32 slotCount (<=12)                             ; sub_5935DC：固定 12×28B 陣列，僅同 (world, channel)
+  slotCount * { u8 pageSlot(0..11), u32 uid, str nick }
+  ; 【記憶體安全】sub_5935DC 以 28*pageSlot 直接寫入且無邊界檢查：count>12 或 pageSlot>=12 即越界！
   ; 僅設定大廳策略 j[1998]=14，【不切換 Stage】
 
 S→C 13 (CStage::sub_4BDBF5 op 13 → vtbl+192):
@@ -702,8 +703,9 @@ S→C 13 (CStage::sub_4BDBF5 op 13 → vtbl+192):
   ;   → sub_5A5A92(j, tabFlags)（0 會清空 j[2009..2011]）→ sub_5AAA5C(mgr, 11)
 
 ; ── 時間點 C：批次結束，主迴圈切換至 stage 11 CLobbyStage，OnEnter(sub_4C99DC) 自動送出 ──
-C→S 64: u16 startRoomNo(0)   → 伺服器對每間可見房間回 S→C 82，並標記 lobby_ready=True
-C→S 80: u16 startUserIdx(0)  → 伺服器回 S→C 78（sub_5935DC 在線名單）
+C→S 64: u16 startRoomNo(0)   → 同 (world, channel) 房號落於 [start, start+50) 者回 S→C 82；
+                                 並標記 lobby_ready=True（首次補發歡迎 S→C 21）
+C→S 80: u16 startUserIdx(0)  → 自 startUserIdx 起取同頻道最多 12 人回 S→C 78（pageSlot=0..11）
 C→S 301（依策略附加）        → 同樣可標記 lobby_ready=True
 
 S→C 193 / 200 / 210 (回應 C→S 276 / 278 / 281):
@@ -756,7 +758,7 @@ S→C 193 / 200 / 210 (回應 C→S 276 / 278 / 281):
                                      │
                                      ▼  CGOStartGlyph 開場動畫 → TCP 遊戲控制 + UDP op 0..4 即時同步
 
-[對局中斷線] TCP 斷開 / 離房 ──► 房內其餘成員收 S→C 157 (u8 slot；sub_4ECEF0 設斷線態 17 並清 UDP peer 表)
+[對局中斷線] TCP 斷開 / 離房 ──► 房內其餘成員收 S→C 157 (u8 ghostSlot；sub_4ECEF0 將 "Game/Ghost" 池槽設 anim=17 消散，若 !sub_4567CE 則依 ghost+104=ownerSlot 清 UDP peer 表)
          【切勿在 stage 13 發送準備室專用的 S→C 103/104（同號 op 在遊戲中語意不同）】
 [回合結束]   時間到 / 存活 <2 人（未開 --allow-solo）
          [第 1 批] S→C 153 (u8 resultKind!=3 → 切回 stage 12) + 大廳 S→C 85 (mask=0x81)
@@ -804,15 +806,21 @@ u32 itemSeed                     ; 寫入 j[1746] → CItemBoxOwner LCG 掉寶�
 u16 mapId
 str mapName
 u32 mapGroup
-u8 f2002, u8 f2041
+u8 f2002                          ; ::j[2002] 房間模式旗標（來自 op75；==14 才允許 act=15 復活幣）
+u8 f2041
 u8 spawnCount
-spawnCount × { u8 slot, u8 f561, u8 f489, u8 f525, u8 discard, u32 val }
+spawnCount × { u8 slot, u8 spawnIdx, u8 charId, u8 team, u8 discard, u32 val }
+                                 ; spawnIdx→f561(sub_4D1F8F)、charId→f489(sub_4D1F55)、team→f525(sub_4D1F72)
 u8 hasEsfn
 if hasEsfn != 0: smartstream(esfn.ssd 內層 25B)
 ```
 
 1. **地圖名稱前綴門檻（`strncmp`）**：客戶端以 `mapId` 查 `sub_4E7DCE(mapId)`（對應 `Fx.idx` 中 `Map/<Name>.i16`），執行 `strncmp(rxMapName, localName, strlen(rxMapName)) == 0`。**`rxMapName` 必須是本地地圖名的前綴且不可為空**（例如 `mapId=298 → "Village00"`、`18 → "Camp01"`、`318 → "Xmas19"`）；若填錯或填 `"Map/Village00"`，客戶端彈出 `InvalidMapReturnToLobby` 退回大廳。
-2. **出生點槽位門檻（`sub_4D2A35(k)==1`，k=0..7）**：客戶端對 8 個槽位逐一檢查 `j[489 + 3*k] != -1` 恰好對應槽位是否佔用。**最安全的送法是 `spawnCount = 8`**：佔用槽送 `(s, s, spawnIdx, spawnIdx, 0, u32(0))`（`emu_server.py` 載入 `.i16` 後取 `spawnIdx = s % len(spawns)`，並以同一出生點像素初始化伺服器端 `player_pos`），空槽送 `(s, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF)`。空槽的 `val` 必須為 `-1`（`0xFFFFFFFF`），否則會以 `NULL` 進入 `sub_4A43EF`。
+2. **9B 出生點 tuple 語意與槽位門檻（`sub_4D2A35(k)==1`，k=0..7）**：客戶端逐一檢查 `f489(charId) != -1` 恰好對應槽位是否佔用，並在 `sub_4F5263` 以 `(slot, charId, team, spawns[spawnIdx].row, spawns[spawnIdx].col, "Slot%02d")` 呼叫 `CBombOwner::sub_44CAC6`：
+   - `b1 = spawnIdx`：直接索引 `map+128 + 8*spawnIdx`（`v4[2*spawnIdx+19153/19154]`），**必須 `< nspawn`**（如 `Village00` 僅 4 個出生點，槽位 4..7 若填 `s` 會越界！）。
+   - `b2 = charId`：索引 `dword_929A78 + 408*charId`（`BomberAttr` 11 列 → `0..10`），決定外觀、初始能力與頭像。
+   - `b3 = team`：寫入 `CGOBomber+92`，在 `sub_4F3D22` 與受困者比較以決定**同隊救人（act=3 flag=0）或敵隊戳破（act=4）**。伺服器須送 **`effective_team(s)`**：`.i16` 頭 `raw[2] == 1` 為**個人戰 FFA**（如 Village00 298，`effective_team(s) = s`，全員互為敵隊）；`raw[2] >= 2` 為**隊制**（如 ExVillage02 72 為 2 隊、Camp01 18 為 4 隊），取槽位隊色並於房長 **op87 換圖**時依地圖隊數夾取——每個被改隊的成員**先收 S→C 104，再收 S→C 109**。
+   - **正確送法**：`spawnCount = 8`；佔用槽送 `(s, s % nspawn, member.char_id, effective_team(s), 0, 0)`，空槽送 `(s, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF)`。空槽的 `val` 必須為 `-1`，否則會以 `NULL` 進入 `sub_4A43EF`。
 
 #### (5) S→C 135 `Game_RoundStart`（`sub_4F2065`）——同封包內兩種 IP 位元組序
 
@@ -842,17 +850,19 @@ u8 udpMode
 
 | C→S | 發送端是否已本地預測 | 伺服器回應（S→C） | 廣播對象與仲裁重點 |
 |---:|---|---|---|
-| **107** 放水球（`0x4E8AEF`） | 普通放置：**已預測**（`bombKey=-1`）<br>踢／丟（`flags&0x20`）：**未執行** | **138**（`0x4EC331`）：22B 基礎（`b5` +3B，`sub∈{1,2}` +1B），補上 `u16 bombKey` | **全員（含發送者）**；以 `(slot,bombId)` 去重冪等、拒絕越界／`.i16` 靜態硬牆／**未破箱子（`room.is_solid`，含 MovableBox 推移後位置）**／同格活水球／受困死亡放球／**超過 `PlayerLoadout.bombs` 同場上限**，並以 **`PlayerLoadout.power` 覆寫客戶端 `low4` 火力**；發送者收到後以 `isLocal==0` 把預測水球綁定到 `bombKey`（`CGOBomb+112`） |
-| **109** 中鏢／卡牆（`0x443339`） | 本地已預測卡牆／中鏢 | `delay==0` → **137** `[1, u16 bombKey, u8 kind=1]` 立即引爆 | **全員**；僅接受靜止於 `(row,col)` 的活球，同一 `bombKey` 只引爆一次；觸發單快照連鎖波次並批次回 **137**（≤255 筆）。`delay>0` 由各端本地引信處理；未送 109 時伺服器有 `--fuse-fallback`（預設 3.5s，`0` 關閉）保底引爆 |
-| **110** 推地面物件（`0x4E8D41`） | **未執行**（連續 >5 幀同狀態防抖入隊） | **140**（`0x4EC806 → sub_4E7716`）：原樣 6B `[objKey,fromRow,fromCol,toRow,toCol,slot]` | **全員（含發送者）**；若漏發給發送者，其本地物件永遠不動；以 `.i16` MovableBox 清單（`sub_4E7716 → sub_4E3C56`）核對起點 `objKey`、曼哈頓距離 1、目標非硬牆／非 OOB／無箱無水球無玩家，不符即拒絕；FixedBox 不可推；成功後該箱的預分配 `(instId,typeId)` 隨箱移至目標格 |
-| **112** 踢球接觸（`0x4E8C5B`） | **未執行**（僅入隊 `[slot, col, row]`，**col 在前**） | **139**（`0x4EC6AE`）：`[u8 slot\|(dir<<4), u16 bombKey, u8 row, u8 col]` | **全員（含發送者）**；`dir` 列舉為 **`0=左, 1=上, 2=右, 3=下`**（`sub_4425CF`；`act>=4` 為拳套丟球 `act-4`），由最近 UDP op 2 或 113 回報的玩家像素位置推斷；`row,col` 為**踢球起點（接觸格）**——客戶端 `sub_4425CF(bomb,row,col,dir)` 會將水球重錨於此並逐幀滑行（`sub_4428F7`）直到受阻；伺服器另以 `slide_destination` 內部預測**停球格**（遇硬牆／活箱／其他活球停下）供後續爆破仲裁；玩家死亡／受困或前方緊鄰實體格時拒絕 |
-| **120** 發射飛鏢（`0x4E8CCC`） | **已建立 `CGODart`**（命中水球另發 109） | **145**（`0x4EA9CC`）：`u8 0` + 原樣 8B | **僅其他成員**；若回發給發送者會出現雙重飛鏢 |
-| **111** 拾取地面道具（`0x4E8BEA←0x4E91BC←0x4EF031`） | **未套用效果**（每 200ms 重送直到收到 141） | **141**（`0x4ECAAA→sub_5879E3`）：`[slot, instId, typeId]`（`f2∈{97,99}` 補 `0,0` 共 5B） | **全員（含發送者）**；先到先吃原子認領（須存活未受困、`typeId` 相符、距離 ≤1 格），重複／已燒毀／偽造 `instId` 直接忽略；更新 `PlayerLoadout`（炸彈／火力／溜冰鞋／主動道具／坐騎自動補藥／Lucci） |
-| **142** 噴出持有道具（`0x4E8A8A←0x4E89B1←0x4ED954/0x500BC9`） | 本地已將持有池 `owner=0x80000000`，未生成地面物件 | **181**（`0x4EEC85→sub_4E2234`）：原樣 `[slot, instId, row, col]` | **全員**；綠惡魔（eff 12）／生存變鬼／刺蝟坐騎受擊噴出 1 件 `f7==0` 持有物；驗證 `picked_owner[instId]==slot`、目標格可走且無道具／水球且非自身格，回退能力（`release_item`）；**嚴禁回 S→C 142** |
-| **126** 用針戳鄰近水球（`0x4F3D22` 非受困分支） | 未對目標脫困 | 同隊：**144 act=3** `flag=1`<br>敵隊：**144 act=4**＋**158** | **全員（含被困目標！）**；走路碰撞救／殺**不是** 126！發送者須存活未受困且距目標 ≤56px，扣 1 根針（86/95..105/120；255=揮空僅扣針）；目標端未本地脫困故必須發給全員 |
-| **113** 角色動作（`0x4F3C7B/0x4F3D22/0x4EE839` 等） | `act=1/2/3/4` 發送端已本地執行自身動畫（`act=4` 已扣持有池但未生地面物件、未設死亡旗標） | **144**（`0x4F267E`）；`act=4` 另接 **158**（`0x4F13F5`） | 見下方 §7.5 狀態機：`act=2` 進水球、`act=3` 脫困**存活**（C→S `[rescuerSlot,flag]` 2B→S→C `[flag]` 1B 給其他端）、`act=4` **受害者死亡上報**（`[killerSlot|255, n, n×{row,col,instId}]` → 驗證持有權與 `f7==0`、無效格伺服器重排 → **全員**收 `144 act=4`＋`158` → 最後存活判定）、`act=12/15` 本人專屬 `msgId` 尾段 |
+| **107** 放水球（`0x4E8AEF`） | 普通放置：**已預測**（`bombKey=-1`）<br>丟球（`flags&0x20`）：**未執行** | **138**（`0x4EC331`）：22B 基礎（`0x20` +3B，`sub∈{1,2}` +1B），補上 `u16 bombKey` | **全員（含發送者）**；`flags`：`low4=power`、**`0x80`=穿透 pierce**、**`0x40`=遙控／特殊球**（池上限 114；須遙控額度）、**`0x20`=拳套丟球**（須 Punch 且擁有該活球，尾接 `row2,col2,moveVal,extra10`）。以 `(slot,bombId)` 去重冪等、核對發送者距放置格 **Chebyshev ≤ 1**、拒絕越界／`.i16` 靜態硬牆／**未破箱子（`room.is_solid`，含 MovableBox 推移後位置）**／同格活水球／受困死亡或結算中放球／**超過 `PlayerLoadout.bombs` 同場上限**，並以 **`PlayerLoadout.power` 覆寫客戶端 `low4` 火力**；發送者收到後以 `isLocal==0` 把預測水球綁定到 `bombKey`（`CGOBomb+112`） |
+| **109** 中鏢／卡牆（`0x443339`） | 本地已預測卡牆／中鏢 | `delayMs==0` → **137** `[1, u16 bombKey, u8 kind=1]` 立即引爆 | **全員**；第 4 欄 `u16 delayMs` 為**毫秒**（卡牆送 `0`；發鏢時預測命中送 `2*(100-lag)` 或 `1200*distPx/1000 - 2*lag`）。僅球主、≤5s 內踢球／丟球者或 `ACTIVE_CREDIT_TTL` 內發鏢者有權上報；`delayMs==0` 時同一 `bombKey` 只引爆一次，觸發單快照連鎖波次並批次回 **137**（≤255 筆）；`delayMs>0` 以 `min(3000, delayMs)` ms 排程；未送 109 時伺服器有 `--fuse-fallback`（預設 3.5s，`0` 關閉）保底引爆 |
+| **110** 推地面物件（`0x4E8D41`） | **未執行**（連續 >5 幀同狀態防抖入隊） | **140**（`0x4EC806 → sub_4E7716`）：原樣 6B `[objKey,fromRow,fromCol,toRow,toCol,slot]` | **全員（含發送者）**；若漏發給發送者，其本地物件永遠不動；以 `.i16` MovableBox 清單（`sub_4E7716 → sub_4E3C56`）核對起點 `objKey`、曼哈頓距離 1、**推箱者緊鄰起點**、**每箱 ≥0.15s 冷卻**、目標非硬牆／非 OOB／無箱無水球無玩家，不符即拒絕；FixedBox 不可推；成功後該箱的預分配 `(instId,typeId)` 隨箱移至目標格 |
+| **112** 踢球接觸（`0x4E8C5B`） | **未執行**（僅入隊 `[slot, row, col]`，**row 在前**！`sub_4E8C5B` 先寫 `stage+49516=row` 再寫 `stage+49520=col`） | **139**（`0x4EC6AE`）：`[u8 slot\|(dir<<4), u16 bombKey, u8 row, u8 col]` | **全員（含發送者）**；`dir` 列舉為 **`0=左, 1=上, 2=右, 3=下`**（`sub_4425CF`；`act>=4` 為拳套丟球 `act-4`），由最近 UDP op 2 或 113 回報的玩家像素位置推斷（**`GAME_DIRS=((0,-1),(-1,0),(0,1),(1,0))`**，`dir^2` 為反向）；`row,col` 為**踢球起點（接觸格）**——客戶端 `sub_4425CF(bomb,row,col,dir)` 會將水球重錨於此並逐幀滑行（`sub_4428F7`）直到受阻；伺服器另以 `slide_destination` 內部預測**停球格**（遇硬牆／活箱／其他活球停下）供後續爆破仲裁；**未持踢鞋 Shoe／Superman、未緊鄰該活球、玩家死亡／受困或前方緊鄰實體格時拒絕** |
+| **120** 發射飛鏢（`0x4E8CCC`） | **已建立 `CGODart`**（命中水球另發 109） | **145**（`0x4EA9CC`）：`u8 0` + 原樣 8B | **僅其他成員**；若回發給發送者會出現雙重飛鏢；伺服器須核對發送者存活未受困、非結算中，且具 **Dart 使用額度**（`ItemAttr f2=21 → typeId 84`，由 `act=0`／`pre_deducted` 核銷授予） |
+| **123** 鑽地機破箱（`0x44B65D`） | **未破箱**（僅播音效 34；`sub_586205` 於成功回 1 後接送 `act=0`） | **154**（`0x4F672F:154→sub_4ECD11`）：原樣 **`[row, col, (slot<<4)\\|dir]`** 3B | **全員（含發送者）**；`ItemDrill 118`（`f2=27`）。`sub_44B65D` 對面向相鄰格的 **HP==1 FixedBox**（`vtbl+84==1`）或 **MovableBox** 立即發送。伺服器核對高 nibble==`sess.slot`、`dir<4`、相鄰活箱與 Drill 次數（`act=0` 已預扣者用 `pre_deducted` 額度**不重扣**），`damage_box(-1 HP)`：殘血由客戶端播 `sub_45DA62`（anim 14）；破箱**保留** `damage_box` 剛生成的 `itemSeed` 掉寶（不可再 `pop(item_cells)`！），各端由 154 本地生寶，**不發 142/151/181**。**`CGameStage` 無 S→C 123 case，回 123 會被直接丟棄！** |
+| **125** 箱子互動診斷（`0x4E8E54` 變體） | 4×`u8` 診斷 | 無專用對局回應 | 同房去重記錄；**不可與 S→C 125 `Game_EnableRelayToPeer`（`u8 peerSlot`）混淆** |
+| **111** 拾取地面道具（`0x4E8BEA←0x4E91BC←0x4EF031`） | **未套用效果**（每 200ms 重送直到收到 141） | **141**（`0x4ECAAA→sub_5879E3`）：`[slot, instId, typeId]`（`f1==0 && f2∈{97,99}` 補 **`(multiplier, pcroomFlag)`**，一般房 **`(1,0)`** 共 5B） | **全員（含發送者）**；先到先吃原子認領（須存活未受困、`typeId` 相符、距離 ≤1 格），重複／已燒毀／偽造 `instId` 直接忽略；更新 `PlayerLoadout`（炸彈／火力／溜冰鞋／主動道具／坐騎自動補藥／Lucci）。**Lucci 尾 2B 絕不可補 `(0,0)`**：`sub_5879E3` 傳給 `sub_447E6C` 會使金額乘 `multiplier`，`0` 會把金幣歸零；`f2=98`（Alphabet）**不讀**尾 2B |
+| **142** 噴出持有道具（`0x4E8A8A←0x4E89B1←0x4ED954/0x500BC9`） | 本地已將持有池 `owner=0x80000000`，未生成地面物件 | **181**（`0x4EEC85→sub_4E2234`）：`[slot, instId, row, col]`（無效格由伺服器重排） | **全員**；綠惡魔（eff 12，須在拾取開啟的 `greendevil_allow` 時間窗內）／生存變鬼／刺蝟坐騎受擊噴出 1 件 `f7==0` 持有物；驗證 `picked_owner[instId]==slot`、目標格可走且無道具／水球且非自身格（無效格以 **col-major + Fisher-Yates** 重排），**僅釋出池所有權、不扣能力值**（`sub_586C9A` 不減水球／火力／溜冰鞋／主動道具）；**嚴禁回 S→C 142** |
+| **126** 接觸幽靈槽（`0x4F3D22` 非受困分支 `@0x4F3F4F`） | 發送者已本地反應：**有坐騎** → 破坐騎＋另送 `113 act=2` 進水球；**無坐騎** → `sub_4EACF6`＋噴裝＋另送 `113 act=4 [255,...]` 立即死亡 | **無對局 S→C 126**（`CGameStage::sub_4F672F` 無此 case；僅記錄） | **單向 C→S `[u8 ghostSlot(0..7)]`**：未受困存活且非 33-tick 脫困無敵（`!sub_446BF6(+46164)`、`anim∉{1,2,26}`）玩家與 `this_6[16095]+8+2500*ghostSlot`（**`"Game/Ghost"` 8 槽幽靈池**：S→C 156 `sub_4ECDDB→sub_456811` 建立／157 `sub_4ECEF0` 設 `anim=17` 消散；活動條件 `anim≠0&&≠17`）重疊 **≥400px²** 時發送（全 binary 唯一發送點）。**不是**用針戳水球：無 `targetSlot`、無 `255` 揮空、不扣針、不救人／戳殺！ |
+| **113** 角色動作（`0x4F3C7B/0x4F3D22/0x4EE839` 等） | `act=1/2/3/4` 發送端已本地執行自身動畫（`act=4` 已扣持有池但未生地面物件、未設死亡旗標） | **144**（`0x4F267E`）；`act=4` 另接 **158**（`0x4F13F5`） | 見下方 §7.5 狀態機：`act=2` 進水球、`act=3` 脫困**存活**（C→S `[rescuerSlot,flag]` 2B→S→C `[flag]` 1B 給其他端）、`act=4` **受害者死亡上報**（`[killerSlot|255, n, n×{row,col,instId}]` → 驗證持有權與 `f7==0`、無效格伺服器重排 → **全員**收 `144 act=4`＋`158` → 最後存活判定）、`act=12` 情侶針 94（存活未受困救同隊受困者，全員收 `[target]`、僅本人補 `u32 msgId`）、`act=14` 造型針 95..105（受困者本地已脫困→其他端收 `[sndIdx,flag]`）、`act=15` 復活幣 106（**非自救**，須存活未受困且 `f2002==14`；其他端 5B、本人 `+v9[+msgId]`）。其餘已核實分支：`act=8`（`0x80\\|slot`）SetPos 0B 尾段、`act=9`（`0x90\\|slot`）**3B 尾段** → SetPos＋`sub_4470E1(v,b2>>4,b2&0xF,b0,b1)`、`act=10`（`0xA0\\|slot`）`sub_448372` 護盾生效（須先由 `act=0` 使用 **ItemShield 91** 武裝 `shield_pending`）、`act=11`（`0xB0\\|slot`）`sub_4483E9` **護盾擋下並消耗**（須護盾生效中，**不是移動鏡像**） |
 
-> **爆炸、破磚與掉寶的分工**：客戶端在 `sub_4E6AB4` / `sub_5868BD` 對整波連鎖水球使用**同一份阻擋快照**擴散（`visited=1` 火焰：連鎖其他水球並燒毀格上道具；`visited=2` 首個硬牆／箱子阻斷射線，波末才破箱），破箱後以 S→C 113 `itemSeed` 預分配的 `(instId,typeId)` **本地生成道具（`sub_458500`）**，不發送 C→S。**伺服器嚴禁對普通爆炸破箱再發 S→C 142（已破箱會觸發 `sub_4EAB99(slot,4)` desync）或 S→C 151（目標格已有道具會中止整包）或 181**。`emu_server.py` 以 `bnb_sim.compute_blast` 在伺服器端同步重現同一波次，更新 `room.boxes` / `room.items`，作為 107/110/112 阻擋與 111 拾取／142、113 act=4 噴裝仲裁依據。**所有線路上的 `instId`（0..249）皆等於 `CItemSpotOwner` 250 格池索引 `poolIdx`（`CGOItem+84`）**；`typeId` 為 `CItemAttr`（`dword_929D70`，244B stride）索引（`0`=ItemBomb 水球+1、`1`=ItemFire 水柱+1、`2`=ItemRoller 溜冰鞋+1、`3`=ItemShoe 踢鞋），**不是** `ownerSlot`。格點欄位順序例外：C→S 112 與 S→C 151（每格 `{instId, col, row}`）為 **col 在前**；C→S 142、S→C 144 act=4、S→C 180 `[instId,typeId,row,col]`、S→C 181 `[slot,instId,row,col]` 皆為 **row 在前**。
+> **爆炸、破磚與掉寶的分工**：客戶端在 `sub_4E6AB4` / `sub_5868BD` 對整波連鎖水球使用**同一份阻擋快照**擴散（`visited=1` 火焰：連鎖其他水球並燒毀格上道具與非阻擋植物；`visited=2` 首個硬牆／箱子阻斷射線，波末才結算箱子）。**多耐久箱（HP = `ObjectTable d[1] or 1`，如 Camp01 `StrongBox02` HP=2）每一波只扣 1 HP**：（`hit_blocker_cells` 每格一次）未破者由客戶端本地播殘血動畫（anim 14）；而**後續波次引爆會燒毀先前波次置出的掉寶**。破箱後以 S→C 113 `itemSeed` 預分配的 `(instId,typeId)` **本地生成道具（`sub_458500`）**，不發送 C→S。**伺服器嚴禁對普通爆炸破箱（或 123→154 鑽地破箱）再發 S→C 142（已破箱會觸發 `sub_4EAB99(slot,4)` desync）或 S→C 151（目標格已有道具會中止整包）或 181**。`emu_server.py` 以 `bnb_sim.compute_blast` 在伺服器端同步重現同一波次，更新 `room.boxes` / `room.items`，作為 107/110/112 阻擋與 111 拾取／142、113 act=4 噴裝仲裁依據。**所有線路上的 `instId`（0..249）皆等於 `CItemSpotOwner` 250 格池索引 `poolIdx`（`CGOItem+84`）**；`typeId` 為 `CItemAttr`（`dword_929D70`，244B stride）索引（`0`=ItemBomb 水球+1、`1`=ItemFire 水柱+1、`2`=ItemRoller 溜冰鞋+1、`3`=ItemShoe 踢鞋），**不是** `ownerSlot`。格點欄位順序：**僅 S→C 151**（每格 `{instId, col, row}`）為 **col 在 row 前**；C→S 112 `[slot,row,col]`（`sub_4E8C5B`）、S→C 139、C→S 142、S→C 144 act=4、S→C 180 `[instId,typeId,row,col]`、S→C 181 `[slot,instId,row,col]` 皆為 **row 在前**。
 
 #### (6) `Fx.idx` v15 歸檔索引解密（`server/bnb_resources.py`）
 
@@ -888,8 +898,9 @@ u8 udpMode
 ```text
 u32 version
 u8  playerHint
-u8  mapMode
-u16 w[?]                            ; 固定頭表：w[11] 為 time_base_ms - 108（如 59892 → 60000ms），
+u8  mapMode                         ; raw[2] = 隊伍數：1 = FFA 個人戰（effective_team=slot），>=2 = 隊制
+u16 w[?]                            ; 固定頭表：raw[5] = max_players（地圖人數上限，供 S→C 112 code=4 檢查）；
+                                    ;   w[11] 為 time_base_ms - 108（如 59892 → 60000ms），
                                     ;   w[15..18] 為 header_tail，其後接寬高 TValue 等
 TValue<i32> width(=15), height(=13) ; TValue<T> = i32 value + u8 dirty 封裝（sub_43827E 讀取）
 TValue list spawns                  ; u32 n；n × { TValue col, TValue row }（col=x/40, row=y/40）
@@ -902,7 +913,10 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 [mapMode / 特殊區段尾資料]          ; 如 sub_57B10A region 每筆尾段為 14B (u8,u8,i32,i32,i32)
 ```
 
-- **`ObjectTable`**：目錄含 **1,187 筆**模板（如 `BoxOrange`=`220`、`StrongBox02`=`1004`、Village00 噴泉／房屋=`240/242`），每筆含 `resource_id`（指向目錄後 action body 的位元組偏移）、`kind`、寬高 `d[2]`（可推旗標）等。
+- **`ObjectTable`**：目錄含 **1,187 筆**模板（如 `BoxOrange`=`220`、`StrongBox02`=`1004`、Village00 噴泉／房屋=`240/242`），每筆含 `resource_id`（指向目錄後 action body 的位元組偏移）、`kind` 與參數陣列 `d[]`：
+  - **靜態硬牆**：`kind ∈ {1, 2}` 的非箱硬體，或 `kind == 0 && d[6] != 0`；`kind == 1` 以**左下角 anchor `(row,col)`** 佔用 `rows = row-h+1..row`、`cols = col..col+w-1`。
+  - **箱子耐久與可推**：HP = **`d[1] or 1`**（如 Camp01 `(2,6)` `StrongBox02` **HP=2**，每波爆炸或每次 Drill 僅扣 1 HP）；可推旗標 = **`d[2] != 0`**。
+  - **`kind == 3` 植物／特殊元件**：`d[1]`=可否行走、`d[2]`=滑行時是否阻擋、`d[3]`=爆炸是否阻擋／燒毀。
 - **`TileInfoList`**：定義各 `tile_id` 的行走／穿越屬性，供 `MapData.passable_cells` 與 `no_walk_cells` 使用。
 - **靜態硬牆 `static_cells`**：`kind == 1`（Static）物件以其**左下角 anchor `(row, col)`** 佔用 `rows = row-h+1 .. row`、`cols = col .. col+w-1`。
 - **箱子分類**：
@@ -910,14 +924,16 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   - **MovableBox**：`kind == 2 && d[2] != 0`（例：Camp01 `StrongBox02(1004)`）。線路 `objKey` 為**以 row-major 掃描 MovableBox 的 0,1,2,… 序號**（非 tile_id！），`sub_4E7716 → sub_4E3C56` 在目標格掃描 MovableBox list。
 - **全圖健全性掃描**：319 張地圖中，出生點越界 **0** 筆、出生點落在硬牆 **0** 筆。
   - **Village00 (`298`)**：95 格靜態硬牆、70 個 FixedBox、0 個 MovableBox；出生點 `(col,row) = [(13,11),(1,11),(1,1),(13,1)]`（slot 0 像素 `(520,479)`）；中央噴泉 `(6..8, 6..8)` 為硬牆。
-  - **Camp01 (`18`)**：20 格靜態硬牆、87 個箱子（含 **18 個 MovableBox**）；`objKey=1` 位於 `(2,6)`（`StrongBox02`），可連推至 `(2,5)`、`(2,4)`。
+  - **Camp01 (`18`)**：`raw[2]=4`（4 隊隊制）；20 格靜態硬牆、87 個箱子（含 **18 個 MovableBox**）；`StrongBox02` 位於 `(2,6)`（**HP=2**），可往 `(2,5)`、`(2,4)` 推。
+  - **ExVillage02 (`72`)**：`raw[2]=2`、`raw[5]=8`（標準 2 隊 8 人圖），外側自由欄 `col ∈ {0,1,2,12,13,14}`，適合驗證同隊救援 `act=3 flag=0` 與敵隊戳殺 `act=4`。
 
 ##### (7.3) `emu_server.py` 權威整合與自動勝負結算（S→C 153）
 
 - **載圖與狀態重置**：開局（`send_round_start`）由 `MapRepository` 載入 `Room.map_data`，`reset_round_state(md, item_seed, catalog)` 以 `plan_map_drops` 將所有 **FixedBox + MovableBox** 種入 `room.boxes[(row,col)] = BoxState(..., inst_id, type_id)`（無道具為 `-1`），MovableBox 另種入 `ground_objects`，初始地面 `ItemSpot` 種入 `room.items`；回合結束取消全部引信並清空 `map_data`。
 - **實體阻擋判定 `is_solid(row, col)`**：網格越界（`0..12 × 0..14`）、落在 `map_data.static_cells`，或該格仍有未破箱子（`room.boxes`）。`is_hard_blocked` 則僅含越界與靜態硬牆。
   - **107**：起點及 `b5` 目標格不得 `is_solid` 或已有活水球；放球成功排入 fallback 引信（`--fuse-fallback` 預設 3.5s，結算／引爆時取消）。
-  - **109 / 引爆波次 `_explode_wave`**：以 `compute_blast` 單快照展開連鎖 → 取消所有被引爆水球的引信 → 燒毀火焰格地面道具 → 破壞 `hit_blocker_cells` 內的箱子並激活其預分配 `(inst_id,type_id)`（同波被火焰覆蓋的新掉寶不立即燒毀，與客戶端 `sub_5868BD` 時序一致）→ 批次廣播 S→C 137（≤255 筆）。
+  - **109 / 引爆波次 `_explode_wave`**：以 `compute_blast` 單快照展開連鎖（支援十字／射線／環形／方形火力形狀；op109 僅接受球主、≤5s 內踢球／丟球者或近期發鏢者，`delayMs==0` 立即引爆、`>0` 以 `min(3000, delayMs)` ms 取代保底引信）→ 取消所有被引爆水球的引信 → 燒毀火焰格地面道具與非阻擋植物 → 對 `hit_blocker_cells` 內每個箱子呼叫 `damage_box(-1 HP)`：**`rem_hp > 0` 保留箱子**（客戶端本地播 anim 14），**`destroyed` 才激活**其預分配 `(inst_id,type_id)`（同波被火焰覆蓋的新掉寶不立即燒毀，與客戶端 `sub_5868BD` 時序一致）→ 批次廣播 S→C 137（≤255 筆）。
+  - **123 鑽地機 `_handle_drill_box`**：同樣走 `damage_box(-1 HP)`；**僅在 `not destroyed` 時清除殘留地面道具**，破箱時**絕不可 `pop(item_cells)`**（會刪掉剛生成的掉寶）；對全員（含發送者）回 **S→C 154 `[row,col,(slot<<4)|dir]`**，不再呼叫額外掉寶廣播。
   - **110**：必須存在對應 `objKey` 的 MovableBox 於 `(fromRow,fromCol)`、單步相鄰、目標格非 `is_solid`／無水球／**無存活玩家佔格**（依 `cell_of_px` 判定），成功後同步搬移 `ground_objects` 與 `room.boxes`（含預分配道具）。
   - **112**：踢球者須存活且未受困，水球朝踢球方向（`0=L,1=U,2=R,3=D`）的前一格不得 `is_solid`；以 `slide_destination` 預測停球格（遇實體格或其他活球停止）更新伺服器內部水球座標，並對全員廣播 139（線路上攜帶的是踢球**起點** `(row,col)`）。
 
@@ -931,11 +947,13 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   - **空格 `ItemSpot`**（如 Bonus01）：直接呼叫 `sub_58605B`（miss 不 fallback），並消耗對應 LCG 步數。
 - **全圖驗證**：319/319 張地圖的 `instId` 皆為唯一且連續 `0..next_inst_id-1`（最大值 124）。例如 `seed=0x12345678` 時：Village00 共 23 個預分配道具（`(3,3)→inst 0 / type 1 Fire`、`(3,9)→inst 1 / type 0 Bomb`），Camp01 共 43 個（`(3,3)→inst 0 / type 1`）。
 - **角色初始能力 `Attr/BomberAttr`**：詳 §7.5（`f3/f4` 為初始／最大**水球數**、`f5/f6` 為初始／最大**火力**，由 `CBombOwner::sub_43866E`(+2) 與 `sub_43876E`(+5) 交叉驗證）。
-- **最後存活自動結算 `_check_round_outcome()`**：
-  - 開局時快照 `initial_teams` 與 `had_multiple_players`（`--allow-solo` 或單人局不自動結算）。
-  - `C→S 113 act=4`（受害者死亡）、`C→S 126` 針殺敵隊或 `--bubble-timeout` 逾時戳破標記死亡（廣播 `144 act=4`＋`158`）後：**隊制**（`initial_teams` 出現 >1 隊）於存活隊伍數 `≤ 1` 時結算；**個人戰**於存活人數 `≤ 1` 時結算。（`act=3` 是脫困**存活**，不結算！）
-  - 觸發時設 `round_ending = True`、取消回合計時器、**拒收後續 107/110/111/112/120/126/142**，先讓 **S→C 144 act=4＋158** 送達，再經 `round_end_delay`（預設 **4.0 秒**，讓死亡／勝利動畫播完）呼叫 `end_round("round_decided")` → **第 1 批 `153(0,0)`＋大廳 `85(0x81)`**，**第 2 批（延後至切 stage 12 後）`93 + N×102 + N×104`**。
+- **最後存活自動結算 `_check_round_outcome()` 與玩家檔案獎勵**：
+  - 開局時快照 `had_multiple_players`（`--allow-solo` 或單人局不自動結算）；`team_mode` 直接取自 `.i16` `raw[2] != 1`，`alive_teams = {effective_team(s) for s in alive_slots()}`。
+  - `C→S 113 act=4`（受害者死亡）或 `--bubble-timeout` 逾時戳破標記死亡（廣播 `144 act=4`＋`158`）後：**隊制**於存活 `effective_team` 數 `≤ 1` 時結算；**FFA 個人戰**於存活人數 `≤ 1` 時結算。（`act=3`／`act=10`／`act=12..15` 都不是死亡，不直接結算！）
+  - **檔案結算**：勝者 `wins += 1`、`exp += 100`、`lucci += 50 * max(1, lucci_multiplier)`、`grade = max(grade, 1 + exp // 1000)`；非勝者 `losses += 1`、`exp += 20`。這些值直接驅動 `CUser`（102/113）與 stage-10 **S→C 20 Top-10**（`(-exp, uid)` 前 10 名）。
+  - 觸發時設 `round_ending = True`、取消回合計時器、**拒收後續 107/110/111/112/120/123/126/142**，先讓 **S→C 144 act=4＋158** 送達，再經 `round_end_delay`（預設 **4.0 秒**，讓死亡／勝利動畫播完）呼叫 `end_round("round_decided")` → **第 1 批 `153(0,0)`＋大廳 `85(0x81)`**；**第 2 批（切 stage 12 後）完整重建 8 槽**：`93 → 102(全部佔用槽) → 104(全部佔用槽) → 103(全部空槽) → 104(房長) → 109(mapId, mapGroup)`。下次開局於 `start_game` **重新抽 `itemSeed`**，不重用上一局種子。
   - 對局中玩家 `C→S 78` 離房：廣播 `157(slot)` 後，若剩 `< 2` 人**立即** `end_round`，否則重跑 `_check_round_outcome()`（隊制整隊退光亦會自動結算）。
+  - **Session 背壓與輸入衛生**：TX 緩衝 `> 1 MiB` 暫停讀取、`≤ 256 KiB` 恢復、`> 8 MiB` 中止連線；RX 除 `bc.MAX_FRAME_BYTES` 單封包上限外，另以 `MAX_RX_BUFFER = 2 * bc.MAX_FRAME_BYTES` 限制在途緩衝；聊天 `sanitize_chat_text` 去控制碼、去前後空白，**前導 `/` 先補一個空白再截斷至 `max_chars`（≤160）**，避免截斷後再補字造成 161 字元。
 
 ##### (7.5) 道具效果、角色能力上限、`CItemSpotOwner` 250 池與水球／死亡狀態機（Milestone 2）
 
@@ -947,7 +965,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 |---|---|---|
 | `f0` | 全域掉落權重 | 總和 12,928；供 32,768B 掉落池裝填 |
 | `f1` | 主動道具持有數上限 | **`> 0` 即主動道具**：`sub_44BA5F` **直接取代**手上主動道具，數量設為 `f1`（如 `86 ItemNiddle`×1、`120 Pin`×3、`84 Dart`×3） |
-| `f2` | 類別 | `1`=即時效果（**依序評估 `f3..f6` 四個效果碼**）；`2`=坐騎（`sub_585800`×4＋`sub_4490D0` 依 `name1` 自動補主動道具）；`97`=Treasure、`98`=Alphabet 收集計數；`99`=Lucci 金幣增減（增量=`f3`，下限 0） |
+| `f2` | 類別（被動）／主動使用分派（`f1>0`） | 被動：`1`=即時效果（**依序評估 `f3..f6` 四個效果碼**）；`2`=坐騎（`sub_585800`×4＋`sub_4490D0` 依 `name1` 自動補主動道具）；`97`=Treasure、`98`=Alphabet 收集計數；`99`=Lucci 金幣增減（增量=`f3`，下限 0）。主動（`f1>0`）：`sub_586205` 依 `f2` 分派使用行為（見下表） |
 | `f3..f6` | 效果碼／參數 | `f2==1` 時為 4 個效果碼（0=無效果）；`f2∈{97,98,99}` 時 `f3` 為計數／金額 |
 | `f7` | 死亡／噴裝保留旗標 | **`f7 != 0` 不會被噴出**：`sub_586BC9`（死亡 60% 噴裝）與 `sub_586C9A`（單件噴裝）皆只挑 `f7==0`（如 RedDevil 112、Lucci/Treasure 皆 `f7=1`） |
 
@@ -962,6 +980,19 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   - `15`=Skate、`16`=PowerShield、`17`=Goggle、`19`=Camouflage、`21`=QuestionMark（空手時隨機給一種主動道具）、`99`=活動收集物
   - 例：`112 RedDevil = [4,3,3,3]`（踢鞋＋速度 +3，且 `f7=1` 不掉落）。
 - **坐騎／變身自動補主動道具（`sub_4490D0` 比對 `name1`，非 `iconName`）**：`Turtle0/Octopus0`→`110 Can`；`RailCar`→`111 Motor`；`AirshipBroken`→`109 Spanner`；`Kart/Kart0`→`127 Nitro`；`Skeleton0/1`→`88 Potion`（僅在空手 `active_type<0` 時填入）。
+- **主動道具 `f2` 使用分派（`sub_586205`；伺服器依 `ItemCatalog.use_action_type_ids(f2)` 校驗）**：
+  - `f2=11` → `sub_44B89A` **地面陷阱／香蕉**（`107 Bond`×3、`108 Trap`×2、**`120 Pin`×3**、`121..124 Banana1/2/3/8`）：**120 Pin 不是針！** 不可拿來脫困或救人。
+  - `f2=21` → **飛鏢**（**`84 Item/ItemDart`×3**）：使用後經 `act=0`／`pre_deducted` 取得 Dart 額度；**C→S 120** 須存活未受困且具有效額度 → **S→C 145 排除發送者**。
+  - `f2=25` → **解毒藥水**（**`88 Potion`×3**）：`act=0` 核銷後於伺服器端 `cure_negative` 清除負面狀態。
+  - `f2=26` → **彈簧**（**`117 Spring`**，`sub_44B432`）；`f2=33` → **穿透水球**（**`114 HollowBomb`**，對應放球 `0x80` pierce）。
+  - `f2=27` → `sub_44B65D` **鑽地機**（**`118 ItemDrill`**）：相鄰 HP==1 FixedBox 或 MovableBox → **C→S 123 `[row,col,(slot<<4)|dir]`**；伺服器核銷（`act=0` 預扣走 `pre_deducted` 不重扣）、`damage_box(-1 HP)`，**全員含發送者回 S→C 154**。
+  - `f2=28` → **遙控水球**（**`119 RemoteBomb`**，`sub_44B7A3`）：授予遙控額度供 `107 flags&0x40`／`act=0` 核對。
+  - `f2=29` → **護盾**（ItemAttr `f2=29` 含 **`91 ItemShield`** 與 **`125 Blind`**）：**兩段式**——`act=0` 先核銷並武裝 `shield_pending`（記 `f3` 毫秒數）；**`act=10`（`sub_448372`）**才把 `shield_pending` 轉為生效 `shield`；火焰命中後 **`act=11`（`sub_4483E9`，於 `sub_4EDB76` 立即 `sub_57B757` 送出）** 消耗一次護盾（須 `shield` 生效中，不可未開盾直接送 `act=11`）。
+  - **主動道具線路先後（RE 核對）**：`CGOBomber::sub_44E498` 先呼 `sub_586205`，再以 **`sub_57B757` 立即送 113 `act=0`**。**Drill** `sub_44B65D` 在 `sub_586205` 內**立即**送 **123** → 線路為 **`123 → act=0`**，故由 123 先扣道具並記 `pre_deducted[(slot, usedTypeId)]`，尾隨 `act=0` 不重扣；**Dart** `sub_44B172 → sub_4E8A2B` 與 **Remote** `sub_44B7A3 → sub_4E8851` 只登記槽位（`sub_4E8A5D` ≥200ms 才 flush）→ 線路為 **`act=0 → 120 / 107|0x40`**，故由 `act=0` 先授 `active_credits` 供後到封包核銷。
+  - `f2=23` → `sub_448348 → sub_4F3C7B` **自救針**（**`86 Item/ItemNiddle`×1**）：須受困（`sub_443C2E`），本地 `vtbl+204(self,1)` 後送 **C→S 113 act=3 `[255, flag=1]`**。
+  - `f2=45` → `sub_44E8A1` **情侶針**（**`94 Item/ItemCpNiddle`×1**）：須發送者**存活且未受困**（`+50416==0 && !sub_443C2E && vtbl+252==0`）、目標**同隊且受困**且情侶字串相符；表頭 `px,py` 寫**目標**座標，尾段僅 `[u8 targetSlot, u32 msgId]`（現金字串另走 **op 22**）→ **act=12**。
+  - `f2=46` → `sub_449AAA` **造型針**（**`95..105`** SJNeedle1..7／CokeNeedle／Needle_Bazzi/Marid/Uni 各 ×1）：須**受困**，本地 `vtbl+204(self,1)` 後送 **act=14 `[sndIdx, flag=1]`**。
+  - `f2=47` → `sub_44EB32` **復活幣特效**（**`106 Item/ItemRescueCoin`×1**）：須發送者**未受困**（`!sub_443C2E`）且 **`::j[2002]==14`**（S→C 113 `room.f2002`，非 `.i16 w[2]`）且有 `anim==1` 情侶隊友；**不是自救／復活自己！** 送 **act=15** 後各端只生成 `CGORescueCoinEffect(sender)`＋音效 141。
 
 **2. `Attr/BomberAttr`（11 列，RAM stride 408B）**
 
@@ -991,7 +1022,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 9 | `C09` | 1 | **3** / 9 | **3** / 8 | 9 |
 | 10 | `C10` | 2 | 2 / 9 | 1 / 7 | 9 |
 
-`emu_server.py` 以 `PlayerLoadout.from_bomber()` 在開局依各槽 `char_id` 建立權威能力，111→141 拾取呼叫 `apply_pickup`，142→181 與 113 act=4 噴裝呼叫 `release_item`（下限不低於 `init_bombs`/`init_power`/1）；107 放球以 `live_bomb_count(slot) < bombs` 把關並用 `power` 覆寫 S→C 138 `low4`。
+`emu_server.py` 以 `PlayerLoadout.from_bomber()` 在開局依各槽 `char_id`（op89 限定 `0..10`，`12` 隨機由伺服器解析）建立權威能力，111→141 拾取呼叫 `apply_pickup`；142→181 與 113 act=4 噴裝**僅釋出 `picked_owner` 池所有權，不扣任何能力值**（RE：`sub_586BC9`／`sub_586C9A` 只改池 `ownerUid`，`sub_4EACF6→vtbl+196(sub_44A0C8)` 只清坐騎/動畫與通知元件、不設 `+12604=1`，皆不扣水球/火力/溜冰鞋/主動道具；`bnb_sim.release_item` 保留為 no-op 鉤子）；107 放球以 `live_bomb_count(slot) < bombs` 把關並用 `power` 覆寫 S→C 138 `low4`。
 
 **3. `CItemSpotOwner`（`map+20016`）250 格道具池**
 
@@ -1008,34 +1039,53 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - 破箱預分配道具佔用 `0 .. next_inst_id-1`（`< 125`）；**線路上的 `instId` 就是這個池索引 `poolIdx`**，`sub_458500` 以 `sub_437FB8(item+84, poolIdx)`、`sub_437FB8(item+96, typeId)` 建立 `CGOItem`。
 - 可噴裝目標格（`sub_4E10A1`，供 `sub_4E1424`／`sub_4E154E` 使用）：**排除玩家自身所在格**、硬牆／箱子、已有道具或有水球的格子；死亡多件噴裝（`sub_4E1424`）以 `sub_4E1377` 依距離排序取前 `n` 格。
 
-**4. 水球受困 → 救援／自救 → 戳破死亡 → 復活 完整狀態機**
+**4. 水球受困 → 救援／自救 → 戳破死亡 完整狀態機（含主動針類與復活幣特效）**
 
 ```text
-[火焰命中無護盾] ──C→S 113 act=2 [u32 tileVal,u32 tick] (sub_44DA8F)──▶ TRAPPED (anim 56; +46568=0)
-                                                                            │  S→C 144 act=2 (0B 尾段 → vftable+200=sub_44A0C8)
-   ┌──────────────────────┬──────────────────────────┬──────────────────────┤
-   │ <200 tick 同隊碰到   │ 受困者自己按 Ctrl 用針   │ 鄰近存活隊友用針     │ ≥200 tick 逾時 / <200 tick 敵隊碰到 / NPC 撞擊
-   │ (受害者 sub_4F3D22)  │ (sub_4F3C7B)             │ (救人者 sub_4F3D22)  │ (受害者 sub_4F3D22 / sub_4EE839 / sub_51A86B)
-   ▼                      ▼                          ▼                      ▼
- C→S 113 act=3          C→S 113 act=3              C→S 126 [victimSlot]   本地 sub_586BC9(60%, f7==0) + sub_4EACF6
- [self,rescuerSlot,0]   [self,255,1]               (未本地脫困！)          C→S 113 act=4 [self,killer|255,n,{row,col,instId}...]
-   │ 已本地 vftable+204    │ 已本地 vftable+204(self,1) │ 伺服器扣 1 針         │
-   ▼                      ▼                          ▼                      ▼
- S→C 144 act=3 [flag=0] S→C 144 act=3 [flag=1]     S→C 144 act=3 [flag=1] 伺服器驗證持有權/重排無效格 → 對【全員】發：
- 給【其他端】            給【其他端】(扣 1 針)       給【全員】(含被困者!)    ① S→C 144 act=4（記 killer 擊殺、sub_4E2234 噴出地面物、音效28）
-   │                      │ (33 tick 無敵)          │                       ② S→C 158 [slot] → sub_4E0C44 → sub_44A253
-   └──────────▶ ALIVE（存活，不結算）◀──────────────┘                          │   （全程式唯一設 player+50416=1！anim 43、幽靈配額）
-                                                                             ▼
-                                                                           DEAD → _check_round_outcome() → 延遲 S→C 153
-                                                                             │
-                                                      C→S 113 act=15 RescueCoin [remaining,typeId,v9,(msgId,...)]
-                                                                             ▼
-                                                      S→C 144 act=15：其他端 5B；本人 5B+[v9,(u32 msgId)] → REVIVE
+[火焰命中無護盾；或有坐騎撞到幽靈（先送單向 C→S 126 [ghostSlot 0..7]，無 S→C；無坐騎撞幽靈直接走右側 act=4 死亡）]
+   ──C→S 113 act=2 [u32 tileVal,u32 tick] (sub_44DA8F)──▶ TRAPPED (anim 56; +46568=0)
+                                                          │ S→C 144 act=2 (0B 尾段 → 其他端 vtbl+200=sub_44DA8F)
+   ┌────────────────────┬─────────────────────────┬─────────────────────────┬───────────────────┐
+   │ <200 tick 同隊碰到 │ 受困者用 86 自救針      │ 受困者用 95..105 造型針 │ ≥200 tick 逾時 / 敵隊碰到(≤96px) / NPC
+   │ (同 effective_team │                         │                         │
+   │  且距離 ≤64px)     │                         │                         │
+   │ (受害者 sub_4F3D22)│ (f2=23, sub_4F3C7B)     │ (f2=46, sub_449AAA)     │ (受害者 sub_4F3D22/sub_4EE839)
+   ▼                    ▼                         ▼                         ▼
+ C→S 113 act=3         C→S 113 act=3              C→S 113 act=14            本地 sub_586BC9(60%, f7==0) + sub_4EACF6
+ [rescuerSlot, flag=0] [255, flag=1]              [sndIdx, flag=1]          （僅釋出池，【不扣能力】）
+ 已本地 vtbl+204(self,0) 已本地 vtbl+204(self,1)   已本地 vtbl+204(self,1)    C→S 113 act=4 [killer|255,n,{row,col,instId}...]
+   ▼                    ▼                         ▼                         ▼
+ S→C 144 act=3 [0]     S→C 144 act=3 [1]          S→C 144 act=14 [sndIdx,1]  伺服器驗證持有權/重排無效格（不扣能力）→【全員】：
+ 給【其他端】           給【其他端】(扣 86×1)      給【其他端】(扣 95..105×1)  ① S→C 144 act=4（記 killer、sub_4E2234 生地面物、音效28）
+   │                    │ (+46164=33 tick 無敵)   │                          ② S→C 158 [slot] → sub_4E0C44 → sub_44A253
+   │  （另：act=13 無尾段受困脫困 → 其他端 5B；存活未受困隊友可用 94 情侶針送 act=12 →【全員】含目標脫困，本人 +u32 msgId）
+   └──────────────▶ ALIVE（存活，不結算）◀─────────┘                          │（唯一設 player+50416=1！anim 43）
+                                                                              ▼
+                                                                            DEAD → _check_round_outcome() → 延遲 S→C 153
+
+【獨立特效，非死亡分支！】存活且【未受困】玩家在 f2002==14 房間持 106 復活幣（f2=47, sub_44EB32）：
+   C→S 113 act=15 [remaining≤1, 106, v9, (u32 msgId, u8 localIdx, [str 僅 localIdx!=255]) if v9>0]
+   → 伺服器扣 106×1（不修改 dead_slots / trapped_slots！）
+   → S→C 144 act=15：其他端 5B；本人 5B+[v9, (u32 msgId if v9>0)] → 全員生成 CGORescueCoinEffect + 音效 141
+
+【移動與護盾（皆給其他端 S→C 144）】
+   act=8 (0x80|slot)  0B 尾段 → SetPos + vft+156/176
+   act=9 (0x90|slot) +3B [b0,b1,b2] → SetPos + sub_4470E1(v, b2>>4, b2&0xF, b0, b1)
+   act=10 (0xA0|slot) 0B 尾段 → sub_448372：act=0(ItemShield 91) 武裝 shield_pending → shield 生效
+   act=11 (0xB0|slot) 0B 尾段 → sub_4483E9：擋下一次火焰並【消耗 shield】（非移動鏡像！）
 ```
+
+> **FFA 與隊制判定（準備室服裝色 ≠ 局內隊號）**：所有「同隊／敵隊」與勝負比較一律用 `effective_team(slot)`——`.i16` `raw[2]==1`（如 Village00 298）為 FFA，`effective_team(slot)=slot`，任何其他玩家皆為敵方；要測「同隊碰撞救人 vs 敵隊戳殺」必須使用 `raw[2]>=2` 的隊制圖（如 ExVillage02 72）。注意準備室 `slot_bits` byte2／op88／S→C 105 在 FFA 圖是**服裝色 `0..7`**（`sub_4D315F` 一般模式回傳 `slot`、`sub_4D4434` 只更新外觀色），**不可在 FFA 鎖成 0**，也不可把服裝色誤當局內隊號寫進 S→C 113 出生 tuple b3；只有 `raw[2]>=2` 隊制圖才在 op87／op88 限制色號 `< team_count`（op87 夾取變更者**先 104 後 109**）。
 
 - **推翻的早期假說（實作時切勿回退）**：
   - `sub_446157` 是 `IsRemote`（`player+45936 < 0`），`sub_446195` 才是本地操作玩家（`0 <= +45936 < 2`）；不是「是否騎乘坐騎」。
   - `act=3` **不是死亡**，而是脫困存活；`act=4` 不是批次拾取道具，而是死亡噴裝（地面道具拾取一律走 **C→S 111 → S→C 141**）。
+  - **C→S 126 不是「用針戳水球」**：它是 `sub_4F3D22` 非受困分支撞上 8×2500B **`Game/Ghost` 幽靈池**（S→C 156 `sub_4ECDDB→sub_456811` 建立／157 `sub_4ECEF0` 設 `anim=17` 消散；舊誤名 `Game_TeamFlagSync` / `Game_PlayerDisconnect`）重疊 ≥400px² 的單向通知，沒有對局 S→C 126，也不扣針；有坐騎只破坐騎並進水球（act=2），無坐騎直接死亡（act=4 killer=255）。
+  - **act=15 不是自救復活**：`sub_44EB32` 明確要求 `!sub_443C2E(this)`（發送者未受困）且 `::j[2002]==14`，S→C 144 case 15 只播 `CGORescueCoinEffect`，不會清除死亡／受困旗標。
+  - **噴裝不扣能力**：`sub_586BC9`／`sub_586C9A` 只把 `CItemSpotOwner` 持有權改為 `0x80000000`，從不扣水球／火力／溜冰鞋／踢鞋／拳套／主動道具數量。
+  - **C→S 123 Drill 的回應是 S→C 154，不是 123**：`CGameStage::sub_4F672F` case 154 → `sub_4ECD11`；S→C 123 只有基底 `CStage` 條目，對局收到會丟棄。破箱時 `damage_box` 已生成預分配掉寶，**不可再 `pop(item_cells)` 或補發 142/151/181**。
+  - **S→C 141 Lucci 尾 2B 是 `(multiplier, pcroomFlag)`**：一般房必須為 **`(1, 0)`**；舊稿 `(0, 0)` 會把 `sub_447E6C` 金幣乘成 0。
+  - **`act=11` 是護盾消耗（`sub_4483E9`），不是移動**：移動為 `act=8`（0B）／`act=9`（3B）；護盾展開為 `act=10`（`sub_448372`），且須先由 `act=0` 使用 ItemShield 91。
   - 若受困玩家 AFK／斷線未送 `act=4`，`emu_server.py` 以 `--bubble-timeout`（預設 **7.5 秒**，`0` 停用）在伺服器端補跑 `_pop_trapped_player`（同樣對全員發 `144 act=4`＋`158` 並結算）。
 
 ---
@@ -1067,7 +1117,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 13 | `0x0D` | TCP | [TCP] Lobby_StageEnter：進入 Lobby/Session 階段通知（空負載，sub_4BF661/0x4C1944） | 2 | （空負載，僅 opcode） |
 | 14 | `0x0E` | TCP | [TCP] Ping_KeepAlive：背景心跳（u32 timeGetTime, u32 counter=[*dword_974D8C+24]，sub_5AA9CC；亦標誌前一批切 Stage 封包已處理完畢） | 1 | `u32 timeGetTime`, `u32 counter ([*dword_974D8C+24])` |
 | 16 | `0x10` | TCP | [TCP] Chat_Public：公開聊天/一般喇叭（str msg，經 filterstr 過濾；防洗頻累計 6 次禁言 30 秒 CantChat30Sec，sub_4AD598） | 2 | `str` |
-| 20 | `0x14` | TCP | [TCP] Chat_Whisper：密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg） | 1 | `str` → `str` |
+| 20 | `0x14` | TCP | [TCP] Chat_Whisper：密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg；僅同 (world, channel) 在線玩家可送達，跨頻道/離線回 S→C 24 [u8 0, str nick] NotInSameChannel） | 1 | `str` → `str` |
 | 21 | `0x15` | TCP | [TCP] Room_Invite：邀請入房（u16 roomNo, u32 roomId, str 目標暱稱, [u8 flag]，CChattingStage::sub_4B4F83 / CPrepareStage::sub_4DB16C） | 4 | `u16`(ret(sub_4B1695)) → `u32`([g+368]) → `str` → `u8`(**1**) |
 | 22 | `0x16` | TCP | [TCP] TCP_C2S_22 | 12 | **⟳ 迴圈開始** → ↳ `u8`(ret(sub_43827E)) → ↳ `str` → **⟲ 迴圈結束** |
 | 27 | `0x1B` | TCP | [TCP] TCP_C2S_27 | 1 | `u32`(arg1) → `u16`(arg2) |
@@ -1081,11 +1131,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 36 | `0x24` | TCP | [TCP] TCP_C2S_36 | 1 | `str` → `str` → `u8`(?) |
 | 37 | `0x25` | TCP | [TCP] TCP_C2S_37 | 1 | `u8`(**0xB**) → `u32`(**0**) |
 | 38 | `0x26` | TCP | [TCP] TCP_C2S_38 | 1 | `u8`(?) → `u8`(?) → **⟳ 迴圈開始** → ↳ `str` → ↳ `u32`(ret(sub_5D92A8)) → **⟲ 迴圈結束** → `u8`(?) → `u32`([*u32(dw… |
-| 40 | `0x28` | TCP | [TCP] MapUnlock_Request：stage 10 CSelectServerStage OnEnter（sub_56DBA5 → sub_4A29A1）即送出（u8(0)，早於 S→C 16/13！先清空地圖解鎖表 sub_4A2776 → 伺服器回 S→C 50 + 20 + 21；切勿回 S→C 82，stage 10 會直接丟棄房間目錄封包） | 1 | `u8 zero` |
+| 40 | `0x28` | TCP | [TCP] MapUnlock_Request：stage 10 CSelectServerStage OnEnter（sub_56DBA5 → sub_4A29A1）即送出（u8(0)，早於 S→C 16/13！先清空地圖解鎖表 sub_4A2776 → 伺服器僅回 S→C 50 + S→C 20 Top10；stage 10 無聊天窗 handler，歡迎 S→C 21 延至 stage 11 OnEnter C→S 64/80/301；切勿回 S→C 78/82/85/86，stage 10 會直接丟棄） | 1 | `u8 zero` |
 | 44 | `0x2C` | TCP | [TCP] TCP_C2S_44 | 1 | `u8`(?) → `u32`(?) → `u32`(?) |
 | 46 | `0x2E` | TCP | [TCP] TCP_C2S_46 | 1 | `str` → `str` → `str` |
 | 47 | `0x2F` | TCP | [TCP] TCP_C2S_47 | 1 | `str` → `str` |
-| 64 | `0x40` | TCP | [TCP] Lobby_RoomPageReq：CLobbyStage OnEnter（sub_4C99DC → sub_4A48F2）請求房間目錄分頁（u16 startRoomNo，0=從頭 → S→C 82 × N） | 1 | `u16 startRoomNo` |
+| 64 | `0x40` | TCP | [TCP] Lobby_RoomPageReq：CLobbyStage OnEnter（sub_4C99DC → sub_4A48F2）請求同房間 channel 目錄分頁（u16 startRoomNo，0=從頭 → S→C 82 × N，每頁 50 房 [start, start+50)，各 (world, channel) 擁有獨立 room_no 空間） | 1 | `u16 startRoomNo` |
 | 65 | `0x41` | TCP | [TCP] TCP_C2S_65 | 1 | `u8`(?) → `str` → `str` → `u8`(?) → `str` → `u8`(?) → `str` → `u16`(**0**) → `str` → `u8`(ret(sub_543D38)) |
 | 66 | `0x42` | TCP | [TCP] TCP_C2S_66 | 7 | `str` → `u8`(**0**) |
 | 67 | `0x43` | TCP | [TCP] Lobby_QuickJoin：大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4） | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) |
@@ -1101,15 +1151,15 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 77 | `0x4D` | TCP | [TCP] TCP_C2S_77 | 1 | `u8`(arg1) → **⟳ 迴圈開始** → ↳ `u8`(?) → **⟲ 迴圈結束** → `u8`(?) |
 | 78 | `0x4E` | TCP | [TCP] Room_LeaveOrResultConfirm：準備室離房或結算畫面確認（空負載，sub_5AA580；客戶端本地切 stage 11 並觸發 CLobbyStage OnEnter 重送 64+80+301 → 伺服器回 S→C 78 在線名單，對同房成員廣播 103 離開+104 或房空時 86） | 1 | （空負載，僅 opcode） |
 | 79 | `0x4F` | TCP | [TCP] Room_UpdateSetting：房長修改房間設定（str, u8, u8 count…，sub_4C070B） | 1 | `str` → `u8`(arg2) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → **⟲ 迴圈結束** → `u8`(arg3) → `u32`(ret(sub_4DF1D3)) |
-| 80 | `0x50` | TCP | [TCP] Lobby_UserPageReq：CLobbyStage OnEnter（sub_4C99DC → sub_4A496F）請求頻道在線玩家分頁（u16 startUserIdx → S→C 78 sub_5935DC 名單） | 1 | `u16 startUserIdx` |
+| 80 | `0x50` | TCP | [TCP] Lobby_UserPageReq：CLobbyStage OnEnter（sub_4C99DC → sub_4A496F）請求同頻道在線玩家分頁（u16 startUserIdx → S→C 78 sub_5935DC 名單；每頁硬上限 12 筆、pageSlot 0..11，否則覆寫 12×28B 固定陣列） | 1 | `u16 startUserIdx` |
 | 81 | `0x51` | TCP | [TCP] Room_CreateNormal：一般大廳快速/舊版建立房間（u8 nPlayers × u8 charOr12 + u32 createFlags，CNormalLobbyStrategy::sub_4CCCE2 → S→C 79） | 1 | `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(**0xC**) → **⟲ 迴圈結束** → `u32`(ret(sub_4DF1D3)) |
 | 82 | `0x52` | TCP | [TCP] TCP_C2S_82 | 2 | `u16`(ret(sub_4B1695)) → `u32`([*u32(dword_929A74)+7880]) |
 | 83 | `0x53` | TCP | [TCP] TCP_C2S_83 | 2 | （空負載，僅 opcode） |
 | 84 | `0x54` | TCP | [TCP] TCP_C2S_84 | 2 | `str` → `str` → `u8`(arg3) → `u8`(arg4) |
 | 86 | `0x56` | TCP | [TCP] Room_ReadyOrStartReq：非房長在準備室按主按鈕 0xDAC（sub_4DBB9B → sub_4D5B2F：u8 flag, u32 mapGroupCookie；CChattingStage::sub_4B2350 為單 u8 變體） | 2 | `u8 flag`, `u32 mapGroupCookie ([*dword_96EB20 + 136])` |
 | 87 | `0x57` | TCP | [TCP] Room_SelectMap：準備室房長選圖（u16 mapId, u32 mapGroup，sub_4D1E59 → S→C 109 + Lobby 85 mask 0x02） | 2 | `u16 mapId`, `u32 mapGroup` |
-| 88 | `0x58` | TCP | [TCP] Room_SetTeamColor：準備室換隊/顏色（u8 (slot<<4)\|(color&0xF)，CPrepareStage::sub_4D2A67，等待態=6 → S→C 105） | 2 | `u8 (slot<<4)\|(color&0xF)` |
-| 89 | `0x59` | TCP | [TCP] Room_SetSlotOrChar：準備室換槽位/角色（u8 slot, u8 value，CPrepareStage::sub_4D2AFD，等待態=5 → S→C 106） | 3 | `u8 slot`, `u8 charOrValue` |
+| 88 | `0x58` | TCP | [TCP] Room_SetTeamColor：準備室換隊/服裝色（u8 (slot<<4)\|(color&0xF)，CPrepareStage::sub_4D2A67 / sub_4B8475，等待態=6 → S→C 105；隊制圖 raw[2]>=2 限 color<team_count，FFA 圖 raw[2]==1 為服裝色 0..7〔sub_4D315F/sub_4D4434〕，局內敵我另由 S→C 113 spawn b3 effective_team 決定） | 2 | `u8 (slot<<4)\|(color&0xF)` |
+| 89 | `0x59` | TCP | [TCP] Room_SetSlotOrChar：準備室換槽位/角色（u8 slot, u8 charId，CPrepareStage::sub_4D2AFD，等待態=5 → S→C 106；伺服器校驗 0<=charId<len(BomberAttr)=11（即 0..10），12=隨機角色由伺服器解析為單一有效 id 廣播，其餘越界值拒絕，不可直接 &0x3F 以免 sub_4F5263 讀 408*charId 越界） | 3 | `u8 slot`, `u8 charId (0..10 valid BomberAttr rows; 12=random; others rejected)` |
 | 90 | `0x5A` | TCP | [TCP] Room_ReadyToggle：準備室準備/取消準備（u8 (slot<<4)\|(ready&0xF)，CPrepareStage::sub_4D2BB8，等待態=2 → S→C 107） | 2 | `u8 (slot<<4)\|(ready&1)` |
 | 91 | `0x5B` | TCP | [TCP] Room_BanVoteStart：發起強制退場投票（u32 目標UID, u8 原因，sub_4B4A3E / sub_4DAE65；SureToBan） | 2 | `u32`(?) → `u8`(ret(sub_5A6483)) |
 | 92 | `0x5C` | TCP | [TCP] Room_BanVoteCast：強制退場投票表決（u32 目標UID, u8 是否同意，sub_4B3310；BanAgree） | 2 | `u32`(local) → `u8`(**0**) |
@@ -1126,25 +1176,25 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 104 | `0x68` | TCP | [TCP] TCP_C2S_104 | 1 | `u16`([this_arg+520]) → `u32`([this_arg+524]) → `u8`(arg1) |
 | 105 | `0x69` | TCP | [TCP] TCP_C2S_105 | 1 | `str` → `u16`(local) → `u8`(local) → `str` |
 | 106 | `0x6A` | TCP | [TCP] TCP_C2S_106 | 1 | （空負載，僅 opcode） |
-| 107 | `0x6B` | TCP | [TCP] Game_BombPlace：對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6,b5=踢丟)；若 b5 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器依 Attr/BomberAttr + 已拾取道具校驗同場水球上限並以權威火力覆寫 low4，指派 bombKey 後對全員廣播 S→C 138） | 11 | `u8 slot`, `u32 bombId`, `u8 row (0..12)`, `u8 col (0..14)` |
+| 107 | `0x6B` | TCP | [TCP] Game_BombPlace：對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power, 0x80=pierce 穿透, 0x40=遙控/特殊球, 0x20=拳套丟球)；若 0x20 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器核對發送者鄰近格(Chebyshev≤1)、非硬牆/箱/同格活球、0x20 須持拳套且擁有該活球，依 Attr/BomberAttr + 已拾取道具校驗同場水球上限並以權威火力覆寫 low4，指派 bombKey 後對全員廣播 S→C 138） | 11 | `u8 slot`, `u32 bombId`, `u8 row (0..12)`, `u8 col (0..14)` |
 | 108 | `0x6C` | TCP | [TCP] Game_SlotEvent10：對局槽位事件佇列（sub_4E8DC1 ← sub_4E9399：u8 slot\|a<<4, u16 b, 4×u8, u16 c → 9B） | 1 | `u8 slotAct (low4=slot, hi4=a)`, `u16 b`, `u8 v0`, `u8 v1` |
-| 109 | `0x6D` | TCP | [TCP] Game_BombHitOrStuck：水球中飛鏢提前引爆或撞牆卡住上報（CGOBomb::sub_443339 / 發鏢預測 0x44Axxx：u16 bombKey, u8 row, u8 col, u16 delayTicks(0=立即引爆) → 6B；立即發送 sub_57B757；delay==0 時伺服器對全員回 S→C 137 kind=1） | 7 | `u16 bombKey (bomb+112)`, `u8 row`, `u8 col`, `u16 delayTicks (0=detonate now)` |
-| 110 | `0x6E` | TCP | [TCP] Game_PushGroundObject：推地面可動物件請求（sub_4E8D41 ← sub_4E88BC 同一狀態連續 >5 幀防抖：6×u8=[objKey,fromRow,fromCol,toRow,toCol,slot]；發送端未本地執行，伺服器須對含發送者的全員廣播 S→C 140 原樣 6B） | 1 | `u8 objKey (cell obj +20)`, `u8 fromRow`, `u8 fromCol`, `u8 toRow` |
+| 109 | `0x6D` | TCP | [TCP] Game_BombHitOrStuck：水球中飛鏢提前引爆或撞牆卡住上報（CGOBomb::sub_443339 / 發鏢預測：u16 bombKey, u8 row, u8 col, u16 delayMs(毫秒，0=立即引爆；飛鏢預測送 2*(100-lag) 或 1200*distPx/1000 - 2*lag) → 6B；立即發送 sub_57B757；delay==0 時伺服器對全員回 S→C 137 kind=1） | 7 | `u16 bombKey (bomb+112)`, `u8 row`, `u8 col`, `u16 delayMs (0=detonate now)` |
+| 110 | `0x6E` | TCP | [TCP] Game_PushGroundObject：推地面可動物件請求（sub_4E8D41 ← sub_4E88BC 同一狀態連續 >5 幀防抖：6×u8=[objKey,fromRow,fromCol,toRow,toCol,slot]；發送端未本地執行；伺服器核對玩家緊鄰起點、每箱 ≥0.15s 冷卻、objKey 與目標可走/無玩家佔格後，對含發送者的全員廣播 S→C 140 原樣 6B） | 1 | `u8 objKey (cell obj +20)`, `u8 fromRow`, `u8 fromCol`, `u8 toRow` |
 | 111 | `0x6F` | TCP | [TCP] Game_ItemPickupRequest：一般地面道具拾取請求（sub_4EF031 → sub_4E91BC 每槽 10 筆去重佇列 → sub_4E8BEA 每 200ms flush：u8 slot, u8 instId(=CGOItem+84=CItemSpotOwner 250 池索引 poolIdx 0..249), u8 typeId(=CGOItem+96, ItemAttr 索引) → 3B；客戶端未在本地套用效果，會重送直到收到 S→C 141） | 0 | `u8 slot`, `u8 instId (== CGOItem+84 == CItemSpotOwner poolIdx 0..249)`, `u8 typeId (== CGOItem+96, ItemAtt… |
-| 112 | `0x70` | TCP | [TCP] Game_BombKickTouch：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 col(px/40), u8 row(py/40) → 3B，每槽最多 10 筆去重佇列；注意 col 在前！） | 0 | `u8 slot`, `u8 col (px/40)`, `u8 row (py/40)` |
-| 113 | `0x71` | TCP | [TCP] Game_PlayerAction：對局角色狀態動作（非放水球！放水球是 C→S 107；亦非拾取道具！拾取是 C→S 111。表頭 u8 slot\|act<<4, u16 px, u16 py：act=0 表情/狀態 3B；act=1 坐騎被炸毀(sub_44AF53) +u32 tileVal,u32 tick；act=2 進水球受困(sub_44DA8F, anim 56) +u32 tileVal,u32 tick；act=3 脫離水球存活：自救針 sub_4F3C7B 送 [255, flag=1]、同隊碰撞救援 sub_4F3D22 由被困者送 [rescuerSlot, flag=0]；act=4 死亡噴裝上報：被困者被敵方碰撞或 >=200 tick 逾時(sub_4F3D22) 或 NPC/模式擊殺(sub_4EE839/sub_51A86B) 送 [killerSlot\|255, u8 n, n×{u8 row, u8 col, u8 instId}](sub_586BC9 60% 噴出 f7==0 持有物, sub_4E1424 序列化)；act=5 批次傳送；act=6 勝利姿勢、act=11 護盾擋下/移動鏡像無尾段；act=9 格點 3B；act=12 情侶針 [targetSlot,u32 msgId,...]；act=13 脫困無尾段；act=14 造型針 [sndIdx,flag]；act=15 復活幣自救 [remaining≤1,itemType,v9,(u32 msgId,u8,str) if v9>0]） | 23 | `u8 slotAct (low4=slot, hi4=act)`, `u16 px`, `u16 py`, `if act==0: u8 b, u8 a, u8 flag [+ u32 msgId if flag… |
+| 112 | `0x70` | TCP | [TCP] Game_BombKickTouch：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 row(this+49516), u8 col(this+49520) → 3B，每槽最多 10 筆去重佇列；sub_4E8C5B 先寫 -8=row 再寫 -4=col，row 在前，與 S→C 139 同序！伺服器須核對發送者存活未受困、具 Shoe 或 Superman、水球緊鄰且踢向下一格非實體阻擋，依 GAME_DIRS 0=L,1=U,2=R,3=D 預測停球格後對全員廣播 S→C 139 起點格） | 0 | `u8 slot`, `u8 row (stage+49516)`, `u8 col (stage+49520)` |
+| 113 | `0x71` | TCP | [TCP] Game_PlayerAction：對局角色狀態動作（非放水球！放水球是 C→S 107；亦非拾取道具！拾取是 C→S 111。表頭 u8 slot\|act<<4, u16 px, u16 py：act=0 表情/狀態 3B；act=1 坐騎被炸毀(sub_44AF53) +u32 tileVal,u32 tick；act=2 進水球受困(sub_44DA8F, anim 56) +u32 tileVal,u32 tick；act=3 脫離水球存活：自救針 sub_4F3C7B 送 [255, flag=1]、同隊碰撞救援 sub_4F3D22 由被困者送 [rescuerSlot, flag=0]；act=4 死亡噴裝上報：被困者被敵方碰撞或 >=200 tick 逾時(sub_4F3D22) 或 NPC/模式擊殺(sub_4EE839/sub_51A86B) 送 [killerSlot\|255, u8 n, n×{u8 row, u8 col, u8 instId}](sub_586BC9 60% 噴出 f7==0 持有物, sub_4E1424 序列化)；act=5 批次傳送；act=6 勝利姿勢；act=8 移動 SetPos（0x80\|slot，無尾段）；act=9 移動 SetPos+sub_4470E1（0x90\|slot，尾段 3×u8 [a,b,(hi<<4)\|lo]，共 8B）；act=10 護盾展開（0xA0\|slot，無尾段，須先拾取 ItemShield 91 取得 shield_pending）；act=11 護盾擋下並消耗（0xB0\|slot，無尾段，須 shield active；非移動鏡像）；act=12 情侶針(sub_44E8A1, ItemAttr f2=45→94，發送者須存活未受困、目標同隊且受困；表頭 px,py 是【目標】座標！尾段僅 [u8 targetSlot,u32 msgId]，現金字串另走 op22)；act=13 受困者脫困無尾段（其他端 S→C 144 act=13 呼叫 vft+204(v,0)）；act=14 造型針(sub_449AAA, f2=46→95..105，須受困且本地已 vtbl+204(self,1)) [sndIdx,flag]；act=15 復活幣特效(sub_44EB32, f2=47→106，【非自救！】須發送者存活【未受困】且 ::j[2002]==14 房間模式且有 anim==1 情侶隊友；[remaining≤1,itemType=106,v9,(u32 msgId,u8 localIdx,[str text 僅 localIdx!=255]) if v9>0])） | 23 | `u8 slotAct (low4=slot, hi4=act)`, `u16 px`, `u16 py`, `if act==0: u8 b, u8 a, u8 flag [+ u32 msgId if flag… |
 | 114 | `0x72` | TCP | [TCP] TCP_C2S_114 | 1 | `u16`([this_arg+372]) → `u16`([this_arg+376]) → `u16`(?) → **⟳ 迴圈開始** → ↳ `u8`([local]) → ↳ `u8`([local+4])… |
 | 115 | `0x73` | TCP | [TCP] TCP_C2S_115 | 4 | `u16`(?) → `u16`(arg1) |
 | 116 | `0x74` | TCP | [TCP] TCP_C2S_116 | 1 | `u8`([this_arg]) → `u16`(arg1) |
 | 117 | `0x75` | TCP | [TCP] TCP_C2S_117 | 21 | `u16`(?) → `u16`(**0xA**) → `u16`(?) → `u16`(?) |
 | 118 | `0x76` | TCP | [TCP] TCP_C2S_118 | 4 | `u8`(arg1) → `u8`(**1**) → `u8`(arg2) → `u8`(arg5) → `u8`(arg4) → `u8`(arg3) |
 | 119 | `0x77` | TCP | [TCP] TCP_C2S_119 | 4 | `u16`(**1**) → `u32`([this_arg]) → `u16`(arg4) → `u16`(arg5) |
-| 120 | `0x78` | TCP | [TCP] Game_DartThrow：對局發射飛鏢（sub_4E8CCC ← sub_4E8A2B：u8 0, u16 x, u16 y, u8 dirOrVal, u16 dist → 8B；發射端已本地建立 CGODart，伺服器轉 S→C 145 時應排除發送者以免雙重飛鏢） | 1 | `u8 zero`, `u16 x`, `u16 y`, `u8 dirOrVal` |
+| 120 | `0x78` | TCP | [TCP] Game_DartThrow：對局發射飛鏢（sub_4E8CCC ← sub_4E8A2B：u8 0, u16 x, u16 y, u8 dirOrVal, u16 dist → 8B；發射端已本地建立 CGODart；伺服器核對存活未受困、結算中拒收及有效 Dart 使用額度後，轉 S→C 145 時排除發送者以免雙重飛鏢） | 1 | `u8 zero`, `u16 x`, `u16 y`, `u8 dirOrVal` |
 | 121 | `0x79` | TCP | [TCP] TCP_C2S_121 | 1 | `u8`(arg4) → `u8`(?) → `u8`(?) |
 | 122 | `0x7A` | TCP | [TCP] TCP_C2S_122 | 1 | `u8`(ret(sub_43827E)) → `str` |
-| 123 | `0x7B` | TCP | [TCP] TCP_C2S_123 | 1 | `u8`(local) → `u8`(local) → `u8`(?) |
-| 125 | `0x7D` | TCP | [TCP] TCP_C2S_125 | 1 | `u8`(arg1) → `u8`(arg2) → `u8`(?) → `u8`(arg3) |
-| 126 | `0x7E` | TCP | [TCP] Game_NeedleUseOnBubble：對未受困者使用針戳鄰近水球（sub_4F3D22 非受困分支：u8 targetSlot，255(-1)=揮空；走路碰撞救/殺不是 126，而是被困者送 113 act=3/4！伺服器扣 1 根針：同隊對全員含被困者廣播 S→C 144 act=3 flag=1，敵隊廣播 144 act=4(killer=用針者)+158；自救針走 sub_4F3C7B → 113 act=3 flag=1） | 1 | `u8 targetSlot (255=whiff)` |
+| 123 | `0x7B` | TCP | [TCP] Game_DrillBox：對局鑽地機破箱請求（sub_44B65D：本地玩家 !sub_446157、+46304==0、vtbl+128!=0，依面向 dir=vtbl+168 經 sub_4E324F 取相鄰格；目標為 HP==1 FixedBox(vtbl+84==1) 或 MovableBox(sub_4E3C56) 時播音效 34 並立即 sub_57B757 送出 [u8 row, u8 col, u8 (slot<<4)\|dir] → 3B；客戶端【不在本地破箱】，等待伺服器對【全員含發送者】回 S→C 154 sub_4ECD11 同 3B 才播 dir+35 鑽地動畫、減箱 HP／殘血播 sub_45DA62(anim 14)／破箱由 itemSeed 本地生寶；CGameStage 無 S→C 123 handler，嚴禁回 S→C 123；伺服器核對 slot nibble、dir<4、相鄰活箱、ItemDrill 118（含 act=0 pre_deduct 額度不重扣）後以 damage_box -1 HP 仲裁，破箱保留新生掉寶且不再發 142/151/181） | 1 | `u8 row`, `u8 col`, `u8 slotDir ((slot<<4)\|(dir&0xF))` |
+| 125 | `0x7D` | TCP | [TCP] Game_BoxBreakDiag：對局箱子互動診斷上報（sub_4E8E54 佇列變體：4×u8；伺服器同房去重記錄，不與 S→C 125 Game_EnableRelayToPeer 混淆） | 1 | `u8 a2`, `u8 a3`, `u8 slot`, `u8 a4` |
+| 126 | `0x7E` | TCP | [TCP] Game_GhostContact：未受困玩家接觸幽靈槽通知（sub_4F3D22 非受困分支 @0x4F3F4F，全 binary 唯一發送點：u8 ghostSlot(0..7)，索引 this_6[16095]+8+2500*ghostSlot 的 8 槽 "Game/Ghost" 池（S→C 156 sub_4ECDDB→sub_456811("Game/Ghost") 建立 / 157 sub_4ECEF0 設 anim=17 消散；佔用且 anim!=0&&!=17、非 33-tick 脫困無敵 sub_446BF6(+46164)、anim∉{1,2,26}、重疊面積 >=400px²）；【單向 C→S】CGameStage::sub_4F672F 無 S→C 126，無 255 揮空、無 targetSlot、不扣針；本地端有坐騎(vtbl+252!=0)則 vtbl+200(sub_44DA8F) 並送 113 act=2 進水球，無坐騎則直接 sub_4EACF6+sub_586BC9 噴裝並送 113 act=4 [killer=255,...] 立即死亡；救人/戳殺由被困者送 113 act=3/4） | 1 | `u8 ghostSlot (0..7)` |
 | 127 | `0x7F` | TCP | [TCP] TCP_C2S_127 | 1 | `u8`(arg1) |
 | 128 | `0x80` | TCP | [TCP] TCP_C2S_128 | 3 | `u8`(ret(sub_43827E)) → `u8`(?) → `u8`(?) |
 | 129 | `0x81` | TCP | [TCP] Game_BonusAck：回覆 S→C 166 mode==1 獎勵/加分結算初始化完成（sub_4F588D：u8=1） | 1 | `u8 ack (==1)` |
@@ -1160,7 +1210,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 139 | `0x8B` | TCP | [TCP] TCP_C2S_139 | 1 | `u8`(local) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** → `u8`(?) → `u8`([local+8]) → `u8`(… |
 | 140 | `0x8C` | TCP | [TCP] TCP_C2S_140 | 1 | `u8`(?) |
 | 141 | `0x8D` | TCP | [TCP] Game_ObjGridSync：遊戲腳本物件格點同步（3×u8，sub_58585E） | 1 | `u8 a1`, `u8 a2`, `u8 a3` |
-| 142 | `0x8E` | TCP | [TCP] Game_CarriedItemScatter：噴出一件持有道具至隨機空格（非拾取！綠惡魔 sub_587178 eff=12 / 生存變鬼 sub_50692C → sub_4ED954、刺蝟坐騎受擊 CGOHedgehog::sub_500BC9：本地 sub_586C9A 將一件 f7==0 持有池項目 owner 設 0x80000000，sub_4E154E 隨機挑非自身空格，經 sub_4E89B1 → sub_4E8A8A 送 [u8 slot, u8 instId(poolIdx), u8 row, u8 col]（row 在前！）→ 伺服器驗證後對全員廣播 S→C 181） | 1 | `u8 slot`, `u8 instId (owned poolIdx released by sub_586C9A)`, `u8 row`, `u8 col` |
+| 142 | `0x8E` | TCP | [TCP] Game_CarriedItemScatter：噴出一件持有道具至隨機空格（非拾取！綠惡魔 sub_587178 eff=12 / 生存變鬼 sub_50692C → sub_4ED954、刺蝟坐騎受擊 CGOHedgehog::sub_500BC9：本地 sub_586C9A 將一件 f7==0 持有池項目 owner 設 0x80000000，sub_4E154E 隨機挑非自身空格，經 sub_4E89B1 → sub_4E8A8A 送 [u8 slot, u8 instId(poolIdx), u8 row, u8 col]（row 在前！）→ 伺服器須於 greendevil_allow 時間窗內核對池持有權、以 col-major + Fisher-Yates 重排無效目標格後對全員廣播 S→C 181） | 1 | `u8 slot`, `u8 instId (owned poolIdx released by sub_586C9A)`, `u8 row`, `u8 col` |
 | 143 | `0x8F` | TCP | [TCP] Game_MacroChat：對局快捷訊息/表情（sub_587967 ← sub_587EDD：str text(sub_449BE1 查表), u8 kind, u8 emoticon） | 1 | `str text`, `u8 kind`, `u8 emoticon` |
 | 144 | `0x90` | TCP | [TCP] TCP_C2S_144 | 2 | `u8`(?) |
 | 145 | `0x91` | TCP | [TCP] Game_LoadReadyAck：回覆 S→C 182 遊戲載入/開局確認（u8=1，sub_4EA141） | 1 | `u8 ack (==1, reply to S2C 182)` |
@@ -1464,7 +1514,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 20 (`0x14`)
 
 - **協定／名稱**：`TCP` · **Chat_Whisper**（Mode 2，共 1 個發送點）
-- **說明**：密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg）
+- **說明**：密語（str 目標暱稱, str msg，sub_4AD598；本地回顯 sender -> target : msg；僅同 (world, channel) 在線玩家可送達，跨頻道/離線回 S→C 24 [u8 0, str nick] NotInSameChannel）
 - **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str` → `str`
   - 呼叫者：`CChatStage::void __thiscall sub_4AD598@0x4AD598`
@@ -1578,13 +1628,13 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 40 (`0x28`)
 
 - **協定／名稱**：`TCP` · **MapUnlock_Request**（Mode 2，共 1 個發送點）
-- **說明**：stage 10 CSelectServerStage OnEnter（sub_56DBA5 → sub_4A29A1）即送出（u8(0)，早於 S→C 16/13！先清空地圖解鎖表 sub_4A2776 → 伺服器回 S→C 50 + 20 + 21；切勿回 S→C 82，stage 10 會直接丟棄房間目錄封包）
+- **說明**：stage 10 CSelectServerStage OnEnter（sub_56DBA5 → sub_4A29A1）即送出（u8(0)，早於 S→C 16/13！先清空地圖解鎖表 sub_4A2776 → 伺服器僅回 S→C 50 + S→C 20 Top10；stage 10 無聊天窗 handler，歡迎 S→C 21 延至 stage 11 OnEnter C→S 64/80/301；切勿回 S→C 78/82/85/86，stage 10 會直接丟棄）
 - **RTTI 類別歸屬**：`CSelectServerStage`
 - **人工審計線路版面（TW，`0x56DBA5/0x4A29A1`）**：
   ```text
   u8 zero
   ```
-  - 備註：Sent by CSelectServerStage OnEnter in stage 10 (before S2C 16/13). Reply with S2C 50 + 20 + 21 ONLY; NEVER send S2C 82/78/85/86 here (stage 10 drops them).
+  - 備註：Sent by CSelectServerStage OnEnter in stage 10 (before S2C 16/13). Reply with S2C 50 + S2C 20 (Top-10 profile EXP) ONLY; stage 10 has no chat-window UI, so defer the welcome S2C 21 to _mark_lobby_ready on stage-11 C2S 64/80/301. NEVER send S2C 82/78/85/86 here (stage 10 drops them).
 - **變體 1** ：`u8`(**0**)
   - 呼叫者：`CSelectServerStage::void __thiscall sub_4A29A1@0x4A29A1`
 
@@ -1612,13 +1662,13 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 64 (`0x40`)
 
 - **協定／名稱**：`TCP` · **Lobby_RoomPageReq**（Mode 2，共 1 個發送點）
-- **說明**：CLobbyStage OnEnter（sub_4C99DC → sub_4A48F2）請求房間目錄分頁（u16 startRoomNo，0=從頭 → S→C 82 × N）
+- **說明**：CLobbyStage OnEnter（sub_4C99DC → sub_4A48F2）請求同房間 channel 目錄分頁（u16 startRoomNo，0=從頭 → S→C 82 × N，每頁 50 房 [start, start+50)，各 (world, channel) 擁有獨立 room_no 空間）
 - **RTTI 類別歸屬**：`CLobbyStage`
 - **人工審計線路版面（TW，`0x4C99DC/0x4A48F2`）**：
   ```text
   u16 startRoomNo
   ```
-  - 備註：CLobbyStage OnEnter sends 64(0) + 80(0) + [296/301]; marks lobby_ready once S2C 13 switched to stage 11.
+  - 備註：CLobbyStage OnEnter sends 64(0) + 80(0) + [296/301]; marks lobby_ready once S2C 13 switched to stage 11. Room directory is scoped per (world, channel) with independent room_no allocators, paged 50 rooms per request [startRoomNo, startRoomNo+50).
 - **變體 1** ：`u16`(?)
   - 呼叫者：`CLobbyStage::int __thiscall sub_4A48F2@0x4A48F2`
 - **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）
@@ -1784,13 +1834,13 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 80 (`0x50`)
 
 - **協定／名稱**：`TCP` · **Lobby_UserPageReq**（Mode 2，共 1 個發送點）
-- **說明**：CLobbyStage OnEnter（sub_4C99DC → sub_4A496F）請求頻道在線玩家分頁（u16 startUserIdx → S→C 78 sub_5935DC 名單）
+- **說明**：CLobbyStage OnEnter（sub_4C99DC → sub_4A496F）請求同頻道在線玩家分頁（u16 startUserIdx → S→C 78 sub_5935DC 名單；每頁硬上限 12 筆、pageSlot 0..11，否則覆寫 12×28B 固定陣列）
 - **RTTI 類別歸屬**：`CLobbyStage`
 - **人工審計線路版面（TW，`0x4C99DC/0x4A496F`）**：
   ```text
   u16 startUserIdx
   ```
-  - 備註：Reply S2C 78 (sub_5935DC channel user list) starting at startUserIdx.
+  - 備註：Reply S2C 78 (sub_5935DC same-(world,channel) user list) with at most 12 entries starting at startUserIdx; pageSlot MUST be 0..11 because sub_5935DC writes 28*pageSlot into a fixed 12x28B vector without bounds checks.
 - **變體 1** ：`u16`(?)
   - 呼叫者：`CLobbyStage::int __thiscall sub_4A496F@0x4A496F`
 - **系統字串線索**：`WrongPassword`（密碼錯誤，
@@ -1867,7 +1917,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 88 (`0x58`)
 
 - **協定／名稱**：`TCP` · **Room_SetTeamColor**（Mode 2，共 2 個發送點）
-- **說明**：準備室換隊/顏色（u8 (slot<<4)|(color&0xF)，CPrepareStage::sub_4D2A67，等待態=6 → S→C 105）
+- **說明**：準備室換隊/服裝色（u8 (slot<<4)|(color&0xF)，CPrepareStage::sub_4D2A67 / sub_4B8475，等待態=6 → S→C 105；隊制圖 raw[2]>=2 限 color<team_count，FFA 圖 raw[2]==1 為服裝色 0..7〔sub_4D315F/sub_4D4434〕，局內敵我另由 S→C 113 spawn b3 effective_team 決定）
 - **人工審計線路版面（TW，`0x4D2A67`）**：
   ```text
   u8 (slot<<4)|(color&0xF)
@@ -1879,13 +1929,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 89 (`0x59`)
 
 - **協定／名稱**：`TCP` · **Room_SetSlotOrChar**（Mode 2，共 3 個發送點）
-- **說明**：準備室換槽位/角色（u8 slot, u8 value，CPrepareStage::sub_4D2AFD，等待態=5 → S→C 106）
+- **說明**：準備室換槽位/角色（u8 slot, u8 charId，CPrepareStage::sub_4D2AFD，等待態=5 → S→C 106；伺服器校驗 0<=charId<len(BomberAttr)=11（即 0..10），12=隨機角色由伺服器解析為單一有效 id 廣播，其餘越界值拒絕，不可直接 &0x3F 以免 sub_4F5263 讀 408*charId 越界）
 - **RTTI 類別歸屬**：`CChattingStage`, `CPrepareStageGuild`, `CPrepareStagePractice`
 - **人工審計線路版面（TW，`0x4D2AFD`）**：
   ```text
   u8 slot
-  u8 charOrValue
+  u8 charId (0..10 valid BomberAttr rows; 12=random; others rejected)
   ```
+  - 備註：Server must validate against Attr/BomberAttr row count (11 rows -> 0..10), resolve 12 (random) to ONE concrete row via server RNG before S2C 106/113, and reject out-of-range ids (never mask with &0x3F: sub_4F5263 indexes dword_929A78 + 408*charId directly).
 - **變體 1** ：`u8`(arg1) → `u8`(arg2)
   - 呼叫者：`CChattingStage::void __thiscall sub_4B8065@0x4B8065`, `CPrepareStagePractice::void __thiscall sub_4D0813@0x4D0813`
 - **變體 2** ：`u8`(?) → `u8`(arg2)
@@ -2045,7 +2096,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 107 (`0x6B`)
 
 - **協定／名稱**：`TCP` · **Game_BombPlace**（Mode 2，共 11 個發送點）
-- **說明**：對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6,b5=踢丟)；若 b5 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器依 Attr/BomberAttr + 已拾取道具校驗同場水球上限並以權威火力覆寫 low4，指派 bombKey 後對全員廣播 S→C 138）
+- **說明**：對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power, 0x80=pierce 穿透, 0x40=遙控/特殊球, 0x20=拳套丟球)；若 0x20 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器核對發送者鄰近格(Chebyshev≤1)、非硬牆/箱/同格活球、0x20 須持拳套且擁有該活球，依 Attr/BomberAttr + 已拾取道具校驗同場水球上限並以權威火力覆寫 low4，指派 bombKey 後對全員廣播 S→C 138）
 - **人工審計線路版面（TW，`0x4E8AEF`）**：
   ```text
   u8 slot
@@ -2053,10 +2104,10 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 row (0..12)
   u8 col (0..14)
   u8 bombType
-  u8 flags (low4=power, b7=attr7, b6=useBombSprite, b5=kickOrThrow)
+  u8 flags (low4=power, 0x80=pierce, 0x40=remote/special, 0x20=punch throw)
   if flags&0x20: u8 row2, u8 col2, u8 moveVal, u16 extra10
   ```
-  - 備註：9B base / 14B with b5. Flushed by sub_4E9399 every 200ms (or forced). Normal place is locally predicted with bombKey=-1; kick/throw (b5) is NOT executed locally. Server enforces live_bomb_count(slot) < PlayerLoadout.bombs (BomberAttr init_bombs + picked ItemBomb, capped at max_bombs<=10), overrides low4 power with authoritative PlayerLoadout.power (sub_43866E reads CBombOwner+2 bombs vs sub_438581 live count; sub_43876E reads CBombOwner+5 power), assigns bombKey and broadcasts S2C 138 to ALL members (including sender).
+  - 備註：9B base / 14B with 0x20. Flushed by sub_4E9399 every 200ms (or forced). Normal place is locally predicted with bombKey=-1; throw (0x20) is NOT executed locally. Server validates sender Chebyshev distance <=1 to placement cell, no hard wall/box/live bomb, alive & untrapped & !round_ending; 0x20 requires Punch + owned live bomb at source; 0x40 remote bomb requires remote credit (typeId 119 RemoteBomb, f2=28; HollowBomb is 114 with f2=33). Enforces live_bomb_count(slot) < PlayerLoadout.bombs (BomberAttr init_bombs + picked ItemBomb, capped at max_bombs<=10), overrides low4 power with authoritative PlayerLoadout.power (sub_43866E reads CBombOwner+2 bombs vs sub_438581 live count; sub_43876E reads CBombOwner+5 power), assigns bombKey and broadcasts S2C 138 to ALL members (including sender).
 - **變體 1** ：**⟳ 迴圈開始** → ↳ `u8`(arg1) → ↳ `u32`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u16`(?) → ↳ `u8`(?) → **⟲ 迴圈結束**
   - 呼叫者：`int __userpurge sub_4E8AEF@<eax>@0x4E8AEF`
 - **變體 2** ：**⟳ 迴圈開始** → ↳ `u8`(arg1) → ↳ `u32`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u8`(?) → ↳ `u16`(?) → **⟲ 迴圈結束**
@@ -2087,16 +2138,16 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 109 (`0x6D`)
 
 - **協定／名稱**：`TCP` · **Game_BombHitOrStuck**（Mode 2，共 7 個發送點）
-- **說明**：水球中飛鏢提前引爆或撞牆卡住上報（CGOBomb::sub_443339 / 發鏢預測 0x44Axxx：u16 bombKey, u8 row, u8 col, u16 delayTicks(0=立即引爆) → 6B；立即發送 sub_57B757；delay==0 時伺服器對全員回 S→C 137 kind=1）
+- **說明**：水球中飛鏢提前引爆或撞牆卡住上報（CGOBomb::sub_443339 / 發鏢預測：u16 bombKey, u8 row, u8 col, u16 delayMs(毫秒，0=立即引爆；飛鏢預測送 2*(100-lag) 或 1200*distPx/1000 - 2*lag) → 6B；立即發送 sub_57B757；delay==0 時伺服器對全員回 S→C 137 kind=1）
 - **RTTI 類別歸屬**：`CGOBomb`, `CGOBomber`, `CMapActionBomberBomb`
 - **人工審計線路版面（TW，`0x443339`）**：
   ```text
   u16 bombKey (bomb+112)
   u8 row
   u8 col
-  u16 delayTicks (0=detonate now)
+  u16 delayMs (0=detonate now)
   ```
-  - 備註：6B sent immediately (sub_57B757) when a moving/thrown bomb gets stuck or a dart hits a bomb (delay = 1200*dist/1000 - 2*lag). Server accepts only live resting bombs at matching (row,col); delay==0 -> snapshot chain blast -> batched S2C 137 kind=1. Reference server also runs a 3.5s fallback fuse (--fuse-fallback, 0=disable) cancelled on detonation/round end.
+  - 備註：6B sent immediately (sub_57B757) when a moving/thrown bomb gets stuck (delayMs=0 via sub_443339) or at dart-throw prediction time (delayMs = 2*(100-lag) or 1200*distPx/1000 - 2*lag, in MILLISECONDS). Server accepts only live bombs from the owner, a recent kicker/thrower (<=5s) or a recent dart thrower (ACTIVE_CREDIT_TTL); delayMs==0 -> snapshot chain blast -> batched S2C 137 kind=1; delayMs>0 -> schedules min(3000, delayMs) ms replacing the fallback fuse. Reference server also runs a 3.5s fallback fuse (--fuse-fallback, 0=disable) cancelled on detonation/round end.
 - **變體 1** ：**⟳ 迴圈開始** → ↳ `u16`(ret(sub_438168)) → ↳ `u8`(ret(sub_43827E)) → ↳ `u8`(ret(sub_43827E)) → ↳ `u16`(**0**) → **⟲ 迴圈結束**
   - 呼叫者：`CGOBomber::int __thiscall sub_44846F@0x44846F`
 - **變體 2** ：`u16`(ret(sub_438168)) → `u8`(ret(sub_43827E)) → `u8`(ret(sub_43827E)) → `u16`(**0**)
@@ -2112,7 +2163,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 110 (`0x6E`)
 
 - **協定／名稱**：`TCP` · **Game_PushGroundObject**（Mode 2，共 1 個發送點）
-- **說明**：推地面可動物件請求（sub_4E8D41 ← sub_4E88BC 同一狀態連續 >5 幀防抖：6×u8=[objKey,fromRow,fromCol,toRow,toCol,slot]；發送端未本地執行，伺服器須對含發送者的全員廣播 S→C 140 原樣 6B）
+- **說明**：推地面可動物件請求（sub_4E8D41 ← sub_4E88BC 同一狀態連續 >5 幀防抖：6×u8=[objKey,fromRow,fromCol,toRow,toCol,slot]；發送端未本地執行；伺服器核對玩家緊鄰起點、每箱 ≥0.15s 冷卻、objKey 與目標可走/無玩家佔格後，對含發送者的全員廣播 S→C 140 原樣 6B）
 - **人工審計線路版面（TW，`0x4E8D41/0x4E88BC/0x4EE0B1`）**：
   ```text
   u8 objKey (cell obj +20)
@@ -2153,14 +2204,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 112 (`0x70`)
 
 - **協定／名稱**：`TCP` · **Game_BombKickTouch**（Mode 2，共 0 個發送點）
-- **說明**：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 col(px/40), u8 row(py/40) → 3B，每槽最多 10 筆去重佇列；注意 col 在前！）
+- **說明**：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 row(this+49516), u8 col(this+49520) → 3B，每槽最多 10 筆去重佇列；sub_4E8C5B 先寫 -8=row 再寫 -4=col，row 在前，與 S→C 139 同序！伺服器須核對發送者存活未受困、具 Shoe 或 Superman、水球緊鄰且踢向下一格非實體阻擋，依 GAME_DIRS 0=L,1=U,2=R,3=D 預測停球格後對全員廣播 S→C 139 起點格）
 - **人工審計線路版面（TW，`0x4E8C5B/0x4E9236/0x4EF031`）**：
   ```text
   u8 slot
-  u8 col (px/40)
-  u8 row (py/40)
+  u8 row (stage+49516)
+  u8 col (stage+49520)
   ```
-  - 備註：3B per-slot 10-entry dedup queue when colliding/kicking a bomb. NOTE col comes BEFORE row (sub_449C1D). Server infers kick dir from live bomb at (row,col): 0=Left,1=Up,2=Right,3=Down; predicts rest cell internally (solid cells & other live bombs block) and broadcasts S2C 139 (with the START cell) to ALL.
+  - 備註：3B per-slot 10-entry dedup queue when colliding/kicking a bomb. sub_4E8C5B writes -8=row (stage+49516) FIRST, then -4=col (stage+49520): ROW BEFORE COL (same order as S2C 139). Server requires alive untrapped kicker with Shoe or Superman, a live bomb at (row,col) adjacent to the kicker, and non-solid next cell. Infers kick dir via GAME_DIRS: 0=Left,1=Up,2=Right,3=Down (dir^2 = opposite); predicts rest cell internally (solid cells & other live bombs block) and broadcasts S2C 139 (with the START cell) to ALL.
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
@@ -2168,7 +2219,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 113 (`0x71`)
 
 - **協定／名稱**：`TCP` · **Game_PlayerAction**（Mode 2，共 23 個發送點）
-- **說明**：對局角色狀態動作（非放水球！放水球是 C→S 107；亦非拾取道具！拾取是 C→S 111。表頭 u8 slot|act<<4, u16 px, u16 py：act=0 表情/狀態 3B；act=1 坐騎被炸毀(sub_44AF53) +u32 tileVal,u32 tick；act=2 進水球受困(sub_44DA8F, anim 56) +u32 tileVal,u32 tick；act=3 脫離水球存活：自救針 sub_4F3C7B 送 [255, flag=1]、同隊碰撞救援 sub_4F3D22 由被困者送 [rescuerSlot, flag=0]；act=4 死亡噴裝上報：被困者被敵方碰撞或 >=200 tick 逾時(sub_4F3D22) 或 NPC/模式擊殺(sub_4EE839/sub_51A86B) 送 [killerSlot|255, u8 n, n×{u8 row, u8 col, u8 instId}](sub_586BC9 60% 噴出 f7==0 持有物, sub_4E1424 序列化)；act=5 批次傳送；act=6 勝利姿勢、act=11 護盾擋下/移動鏡像無尾段；act=9 格點 3B；act=12 情侶針 [targetSlot,u32 msgId,...]；act=13 脫困無尾段；act=14 造型針 [sndIdx,flag]；act=15 復活幣自救 [remaining≤1,itemType,v9,(u32 msgId,u8,str) if v9>0]）
+- **說明**：對局角色狀態動作（非放水球！放水球是 C→S 107；亦非拾取道具！拾取是 C→S 111。表頭 u8 slot|act<<4, u16 px, u16 py：act=0 表情/狀態 3B；act=1 坐騎被炸毀(sub_44AF53) +u32 tileVal,u32 tick；act=2 進水球受困(sub_44DA8F, anim 56) +u32 tileVal,u32 tick；act=3 脫離水球存活：自救針 sub_4F3C7B 送 [255, flag=1]、同隊碰撞救援 sub_4F3D22 由被困者送 [rescuerSlot, flag=0]；act=4 死亡噴裝上報：被困者被敵方碰撞或 >=200 tick 逾時(sub_4F3D22) 或 NPC/模式擊殺(sub_4EE839/sub_51A86B) 送 [killerSlot|255, u8 n, n×{u8 row, u8 col, u8 instId}](sub_586BC9 60% 噴出 f7==0 持有物, sub_4E1424 序列化)；act=5 批次傳送；act=6 勝利姿勢；act=8 移動 SetPos（0x80|slot，無尾段）；act=9 移動 SetPos+sub_4470E1（0x90|slot，尾段 3×u8 [a,b,(hi<<4)|lo]，共 8B）；act=10 護盾展開（0xA0|slot，無尾段，須先拾取 ItemShield 91 取得 shield_pending）；act=11 護盾擋下並消耗（0xB0|slot，無尾段，須 shield active；非移動鏡像）；act=12 情侶針(sub_44E8A1, ItemAttr f2=45→94，發送者須存活未受困、目標同隊且受困；表頭 px,py 是【目標】座標！尾段僅 [u8 targetSlot,u32 msgId]，現金字串另走 op22)；act=13 受困者脫困無尾段（其他端 S→C 144 act=13 呼叫 vft+204(v,0)）；act=14 造型針(sub_449AAA, f2=46→95..105，須受困且本地已 vtbl+204(self,1)) [sndIdx,flag]；act=15 復活幣特效(sub_44EB32, f2=47→106，【非自救！】須發送者存活【未受困】且 ::j[2002]==14 房間模式且有 anim==1 情侶隊友；[remaining≤1,itemType=106,v9,(u32 msgId,u8 localIdx,[str text 僅 localIdx!=255]) if v9>0])）
 - **RTTI 類別歸屬**：`CGOBomber`, `CGONpcBasicMon`, `CGOStageClearBomber`, `CGOSurvivalBomber`, `CGameStage`
 - **人工審計線路版面（TW，`0x4F3C7B/0x4EDB76/0x4EDF1F/0x4F3D22/0x4EE839/0x44E498`）**：
   ```text
@@ -2181,12 +2232,12 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   if act==4: u8 killerSlot (255=timeout/NPC/none), u8 count, count * {u8 row, u8 col, u8 instId(poolIdx)} (sub_586BC9 60% scatter of owned f7==0 items + sub_4E1424)
   if act==5: u8 count, count * {u8 slot, u16 x, u16 y}
   if act==9: u8 row, u8 col, u8 packed
-  if act==12: u8 targetSlot, u32 msgId [, u8 localIdx, str text]
-  if act==14: u8 sndIdx, u8 flag
-  if act==15: u8 remaining (<=1), u8 itemType (106 RescueCoin), u8 v9 [, if v9>0: u32 msgId, u8 localIdx, str text]
+  if act==12: u8 targetSlot, u32 msgId (base px,py are TARGET pos per sub_44E8A1; cash text goes via separate op22)
+  if act==14: u8 sndIdx (sound sndIdx+133), u8 flag
+  if act==15: u8 remaining (<=1), u8 itemType (106 RescueCoin), u8 v9 [, if v9>0: u32 msgId, u8 localIdx, (str text ONLY if localIdx!=255)]
   if act in {6,7,8,10,11,13}: (no tail)
   ```
-  - 備註：Player state action — balloon place is C2S 107, ground pickup is C2S 111! act=3 is ESCAPE ALIVE (relay 1B flag to OTHERS). act=4 is VICTIM DEATH report (enemy contact pop / >=200-tick bubble timeout in sub_4F3D22, or NPC/mode sub_4EE839/sub_51A86B): victim already ran sub_586BC9 + sub_4EACF6 locally but did NOT spawn ground items or set dead flag; server validates ownership (f7==0) & relocates invalid cells, then broadcasts S2C 144 act=4 + S2C 158 to ALL and checks round outcome.
+  - 備註：Player state action — balloon place is C2S 107, ground pickup is C2S 111! ItemAttr.fields[2] use-action dispatch (sub_586205): f2=23->ItemNiddle 86 (act=3 flag=1 target=255, requires trapped); f2=45->ItemCpNiddle 94 (act=12, requires alive UNTRAPPED sender + trapped same-team couple target); f2=46->skin needles 95..105 (act=14, requires trapped); f2=47->ItemRescueCoin 106 (act=15, requires alive UNTRAPPED sender && ::j[2002]==14; NOT self-revive!). typeId 120 Pin has f2=11 (sub_44B89A ground trap), NOT a needle! act=3 relays 1B flag to OTHERS (self needle flag=1 requires typeId 86 & target=255; teammate touch flag=0 requires same effective_team within <=64px; FFA maps raw[2]==1 use effective_team(slot)=slot). act=8 (0x80|slot) is SetPos (0B tail); act=9 (0x90|slot) carries 3B -> SetPos + sub_4470E1; act=10 (0xA0|slot) applies ItemShield 91 (f2=29) ONLY after act=0 armed shield_pending; act=11 (0xB0|slot, sub_4483E9) consumes an ACTIVE shield hit (NOT a movement mirror). act=4 is VICTIM DEATH report: victim already ran sub_586BC9 + sub_4EACF6 locally (which NEVER deduct bombs/power/stats!) but did NOT spawn ground items or set dead flag; server validates ownership (f7==0) & relocates invalid cells WITHOUT stat deduction, then broadcasts S2C 144 act=4 + S2C 158 to ALL and checks round outcome.
 - **變體 1** ：**⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u16`([ret(sub_4E0949)]) → ↳ `u16`([ret(sub_4E0949)]) → ↳ `u8`(local) → ↳ `u32`(ret(sub_43827E)) → **⟲ 迴圈結束**
   - 呼叫者：`void __thiscall sub_44E8A1@0x44E8A1`
 - **變體 2** ：`u8`(?) → `u16`(?) → `u16`(?)
@@ -2296,7 +2347,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 120 (`0x78`)
 
 - **協定／名稱**：`TCP` · **Game_DartThrow**（Mode 2，共 1 個發送點）
-- **說明**：對局發射飛鏢（sub_4E8CCC ← sub_4E8A2B：u8 0, u16 x, u16 y, u8 dirOrVal, u16 dist → 8B；發射端已本地建立 CGODart，伺服器轉 S→C 145 時應排除發送者以免雙重飛鏢）
+- **說明**：對局發射飛鏢（sub_4E8CCC ← sub_4E8A2B：u8 0, u16 x, u16 y, u8 dirOrVal, u16 dist → 8B；發射端已本地建立 CGODart；伺服器核對存活未受困、結算中拒收及有效 Dart 使用額度後，轉 S→C 145 時排除發送者以免雙重飛鏢）
 - **人工審計線路版面（TW，`0x4E8CCC/0x4E8A2B`）**：
   ```text
   u8 zero
@@ -2305,7 +2356,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 dirOrVal
   u16 dist
   ```
-  - 備註：8B dart throw. Sender already spawned CGODart locally: relay as S2C 145 (u8 0 + these 8B) to OTHER members only.
+  - 備註：8B dart throw (ItemAttr f2=21 -> typeId 84 Dart). Sender already spawned CGODart locally: server requires alive untrapped sender, !round_ending and a valid Dart credit (granted by act=0 / pre-deduct), then relays as S2C 145 (u8 0 + these 8B) to OTHER members only.
 - **變體 1** ：`u8`(**0**) → `u16`(?) → `u16`(?) → `u8`(?) → `u16`(?)
   - 呼叫者：`DWORD __thiscall sub_4E8CCC@0x4E8CCC`
 - **系統字串線索**：`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗）；`eventNiceLucciUp`（因打敗了使用購物商場道具的玩家，所以贈送Lucc）；`eventNiceExpUp`（因打敗了使用購物商場道具的玩家，所以贈送%d經驗）；`eventNiceWinUp`（因打敗了使用購物商場道具的玩家，所以獲勝時會在戰）
@@ -2325,27 +2376,44 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 123 (`0x7B`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_123**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_DrillBox**（Mode 2，共 1 個發送點）
+- **說明**：對局鑽地機破箱請求（sub_44B65D：本地玩家 !sub_446157、+46304==0、vtbl+128!=0，依面向 dir=vtbl+168 經 sub_4E324F 取相鄰格；目標為 HP==1 FixedBox(vtbl+84==1) 或 MovableBox(sub_4E3C56) 時播音效 34 並立即 sub_57B757 送出 [u8 row, u8 col, u8 (slot<<4)|dir] → 3B；客戶端【不在本地破箱】，等待伺服器對【全員含發送者】回 S→C 154 sub_4ECD11 同 3B 才播 dir+35 鑽地動畫、減箱 HP／殘血播 sub_45DA62(anim 14)／破箱由 itemSeed 本地生寶；CGameStage 無 S→C 123 handler，嚴禁回 S→C 123；伺服器核對 slot nibble、dir<4、相鄰活箱、ItemDrill 118（含 act=0 pre_deduct 額度不重扣）後以 damage_box -1 HP 仲裁，破箱保留新生掉寶且不再發 142/151/181）
+- **人工審計線路版面（TW，`0x44B65D`）**：
+  ```text
+  u8 row
+  u8 col
+  u8 slotDir ((slot<<4)|(dir&0xF))
+  ```
+  - 備註：3B Drill box-break request (ItemAttr f2=27 -> typeId 118 ItemDrill, sub_586205 -> sub_44B65D). Sent immediately (sub_57B757) when adjacent cell along facing dir=vtbl+168 holds an HP==1 FixedBox (vtbl+84==1) or MovableBox; client plays sfx 34 but does NOT break the box locally. Server validates slot nibble==sess.slot, dir<4, adjacency, live box and Drill charge (honoring act=0 pre_deduct credit without double-consuming), applies damage_box(-1 HP) — KEEPING any freshly spawned pre-assigned drop on break — and broadcasts S2C 154 (NOT 123!) [row,col,(slot<<4)|dir] to ALL including sender. Never emit 142/151/181 for the resulting drop.
 - **變體 1** ：`u8`(local) → `u8`(local) → `u8`(?)
   - 呼叫者：`int __thiscall sub_44B65D@0x44B65D`
 
 #### C→S 125 (`0x7D`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_125**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_BoxBreakDiag**（Mode 2，共 1 個發送點）
+- **說明**：對局箱子互動診斷上報（sub_4E8E54 佇列變體：4×u8；伺服器同房去重記錄，不與 S→C 125 Game_EnableRelayToPeer 混淆）
 - **RTTI 類別歸屬**：`CGOBomb`
+- **人工審計線路版面（TW，`0x4E8E54`）**：
+  ```text
+  u8 a2
+  u8 a3
+  u8 slot
+  u8 a4
+  ```
+  - 備註：4B box-interaction diagnostic variant queued by sub_4E8E54; deduped & logged per room. Unrelated to S2C 125 Game_EnableRelayToPeer.
 - **變體 1** ：`u8`(arg1) → `u8`(arg2) → `u8`(?) → `u8`(arg3)
   - 呼叫者：`CGOBomb::void __thiscall sub_4EE3C0@0x4EE3C0`
 
 #### C→S 126 (`0x7E`)
 
-- **協定／名稱**：`TCP` · **Game_NeedleUseOnBubble**（Mode 2，共 1 個發送點）
-- **說明**：對未受困者使用針戳鄰近水球（sub_4F3D22 非受困分支：u8 targetSlot，255(-1)=揮空；走路碰撞救/殺不是 126，而是被困者送 113 act=3/4！伺服器扣 1 根針：同隊對全員含被困者廣播 S→C 144 act=3 flag=1，敵隊廣播 144 act=4(killer=用針者)+158；自救針走 sub_4F3C7B → 113 act=3 flag=1）
+- **協定／名稱**：`TCP` · **Game_GhostContact**（Mode 2，共 1 個發送點）
+- **說明**：未受困玩家接觸幽靈槽通知（sub_4F3D22 非受困分支 @0x4F3F4F，全 binary 唯一發送點：u8 ghostSlot(0..7)，索引 this_6[16095]+8+2500*ghostSlot 的 8 槽 "Game/Ghost" 池（S→C 156 sub_4ECDDB→sub_456811("Game/Ghost") 建立 / 157 sub_4ECEF0 設 anim=17 消散；佔用且 anim!=0&&!=17、非 33-tick 脫困無敵 sub_446BF6(+46164)、anim∉{1,2,26}、重疊面積 >=400px²）；【單向 C→S】CGameStage::sub_4F672F 無 S→C 126，無 255 揮空、無 targetSlot、不扣針；本地端有坐騎(vtbl+252!=0)則 vtbl+200(sub_44DA8F) 並送 113 act=2 進水球，無坐騎則直接 sub_4EACF6+sub_586BC9 噴裝並送 113 act=4 [killer=255,...] 立即死亡；救人/戳殺由被困者送 113 act=3/4）
 - **RTTI 類別歸屬**：`CGameStage`
 - **人工審計線路版面（TW，`0x4F3D22`）**：
   ```text
-  u8 targetSlot (255=whiff)
+  u8 ghostSlot (0..7)
   ```
-  - 備註：Needle/Pin active-item use by a NON-trapped alive player overlapping a trapped player (hitbox intersection <400 px^2). Consumes 1 needle (typeId 86/95..105/120, not 94 CpNiddle). Teammate -> S2C 144 act=3 [target|0x30, px, py, flag=1] to ALL (target did NOT escape locally); enemy -> server scatter + S2C 144 act=4 (killer=slot) + S2C 158 to ALL. S2C 126 is CExchangeStage trade UI, never sent in-game.
+  - 備註：ONE-WAY ghost contact notification @0x4F3F4F (only sender in CA.exe): alive untrapped local player (vtbl+144=sub_449D34: !sub_446BF6(+46164 33-tick invuln) && anim not in {1,2,26}) overlaps one of the 8 x 2500B "Game/Ghost" objects at this_6[16095]+8 (spawned by S2C 156 sub_4ECDDB -> sub_456811("Game/Ghost"), ended by S2C 157 sub_4ECEF0 anim=17; active anim!=0 && !=17) by >=400 px^2. CGameStage::sub_4F672F has NO S2C 126 handler; there is NO targetSlot/whiff/needle. Mounted client (vtbl+252!=0) runs vtbl+200(sub_44DA8F) + sends C2S 113 act=2; unmounted client goes straight to LABEL_54 (sub_4EACF6 + sub_586BC9 scatter) and sends C2S 113 act=4 [killer=255,...]. Server validates ghostSlot<8 & sender alive/untrapped and logs only.
 - **變體 1** ：`u8`(local)
   - 呼叫者：`CGameStage::void __thiscall sub_4F3D22@0x4F3D22`
 - **系統字串線索**：`SelectItemToExchange`（ ???? ??? ???? ????? ???）；`ExchangeStageTip2`（）；`ExchangeStageTip3`（）；`ExchangeStageTip4`（）
@@ -2514,7 +2582,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 142 (`0x8E`)
 
 - **協定／名稱**：`TCP` · **Game_CarriedItemScatter**（Mode 2，共 1 個發送點）
-- **說明**：噴出一件持有道具至隨機空格（非拾取！綠惡魔 sub_587178 eff=12 / 生存變鬼 sub_50692C → sub_4ED954、刺蝟坐騎受擊 CGOHedgehog::sub_500BC9：本地 sub_586C9A 將一件 f7==0 持有池項目 owner 設 0x80000000，sub_4E154E 隨機挑非自身空格，經 sub_4E89B1 → sub_4E8A8A 送 [u8 slot, u8 instId(poolIdx), u8 row, u8 col]（row 在前！）→ 伺服器驗證後對全員廣播 S→C 181）
+- **說明**：噴出一件持有道具至隨機空格（非拾取！綠惡魔 sub_587178 eff=12 / 生存變鬼 sub_50692C → sub_4ED954、刺蝟坐騎受擊 CGOHedgehog::sub_500BC9：本地 sub_586C9A 將一件 f7==0 持有池項目 owner 設 0x80000000，sub_4E154E 隨機挑非自身空格，經 sub_4E89B1 → sub_4E8A8A 送 [u8 slot, u8 instId(poolIdx), u8 row, u8 col]（row 在前！）→ 伺服器須於 greendevil_allow 時間窗內核對池持有權、以 col-major + Fisher-Yates 重排無效目標格後對全員廣播 S→C 181）
 - **人工審計線路版面（TW，`0x4E8A8A/0x4E89B1/0x4ED954/0x500BC9`）**：
   ```text
   u8 slot
@@ -2522,7 +2590,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 row
   u8 col
   ```
-  - 備註：4B carried-item scatter (GreenDevil eff=12 / Survival ghost sub_50692C / CGOHedgehog::sub_500BC9). Row BEFORE col (sub_4E154E writes out[0]=col,out[1]=row; caller passes v12[1],v12[0]). Server checks picked_owner[instId]==slot, ItemAttr f7==0, target walkable/item-free/bomb-free & != sender cell, releases stats (release_item) and broadcasts S2C 181 [slot,instId,row,col] to ALL. NEVER echo as S2C 142.
+  - 備註：4B carried-item scatter (GreenDevil eff=12 / Survival ghost sub_50692C / CGOHedgehog::sub_500BC9). Row BEFORE col (sub_4E154E writes out[0]=col,out[1]=row; caller passes v12[1],v12[0]). Server checks picked_owner[instId]==slot, ItemAttr f7==0, target walkable/item-free/bomb-free & != sender cell, releases pool ownership ONLY (sub_586C9A NEVER deducts stats) and broadcasts S2C 181 [slot,instId,row,col] to ALL. NEVER echo as S2C 142.
 - **變體 1** ：`u8`(arg3) → `u8`(?) → `u8`(?) → `u8`(?)
   - 呼叫者：`int __thiscall sub_4E8A8A@0x4E8A8A`
 
@@ -3139,11 +3207,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 13 | `0x0D` | [TCP] Lobby_StageSwitch11：CStage::sub_4BDBF5 op 13 → vtbl+192：CSelectServerStage::sub_56A9DA 在 *(this+5163)==2 時呼叫 CStage::sub_4B96B1（台版 Feat(22)=T 讀 u8 tabFlags → sub_5A5A92(j, v) → 切換 stage=11 CLobbyStage）；v=0 會清空 j[2009..2011] | C | `u8 tabFlags (TW Feat(22)=T)` |
 | 14 | `0x0E` | [TCP] Stage_Virt200：Stage 虛擬槽 +200 | C | （空負載，僅 u16 opcode） |
 | 15 | `0x0F` | [TCP] Stage_Common_15：通用狀態封包 15 | CLobby, CSelectServer, C | （空負載，僅 u16 opcode） |
-| 16 | `0x10` | [TCP] Lobby_EnterInfo：頻道驗證(C→S 6)後大廳資訊（CStage::sub_4BB82A；只填資料並設 j[1998]=14 大廳策略，【不切 Stage】！須接 S→C 13 才切 stage 11）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 slot, u32 uid, str nick}（sub_5935DC） | CGame, C | `u8 w1`, `u8 w2`, `u32 a` |
+| 16 | `0x10` | [TCP] Lobby_EnterInfo：頻道驗證(C→S 6)後大廳資訊（CStage::sub_4BB82A；只填資料並設 j[1998]=14 大廳策略，【不切 Stage】！須接 S→C 13 才切 stage 11）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}（sub_5935DC：固定 12×28B 陣列，28*pageSlot 無邊界檢查，超過 12 筆或 pageSlot≥12 會越界寫入；僅列同 (world, channel) 在線名單） | CGame, C | `u8 w1`, `u8 w2`, `u32 a` |
 | 17 | `0x11` | [TCP] Stage_Enter16：切換至 stage 16（無負載，sub_4B96E5） | C | （空負載，僅 u16 opcode） |
 | 18 | `0x12` | [TCP] TCP_S2C_18 | C | `u32` → `u32` |
 | 19 | `0x13` | [TCP] Stage_Virt220：Stage 虛擬槽 +220 | C | （空負載，僅 u16 opcode） |
-| 20 | `0x14` | [TCP] Ranking_TopN：排行榜（u8 n × {u32 score, u16 uid/rank}，sub_4B9D2B；隨 C→S 40 下發；注意與 C→S 20 密語不同） | C | `u8 n`, `n * {u32 score, u16 uidOrRank}` |
+| 20 | `0x14` | [TCP] Ranking_TopN：Top-10 排行榜（sub_4B9D2B：u8 n × {u32 score, u16 id}；僅 i<10 寫入 sub_49F113；隨 stage 10 C→S 40 以真實 profile EXP 排序下發；注意與 C→S 20 密語不同） | C | `u8 n (<=10 stored)`, `n * {u32 score, u16 uidOrRank}` |
 | 21 | `0x15` | [TCP] Chat_Broadcast：聊天/系統廣播（sub_4B070C：str from；若 from 以 "//" 開頭再讀 str msg；u8 colorFlag≠0 為金黃公告） | CChat, CExchange, CGame, CSession, C | `str lineOrPrefix`, `if lineOrPrefix startswith "//" and remaining>0: str message`, `u8 goldColor… |
 | 22 | `0x16` | [TCP] Stage_Virt212：Stage 虛擬槽 +212 | CChat, CGame, C | `u16` → `u16` → `u32` |
 | 23 | `0x17` | [TCP] TCP_S2C_23 | CChat, CGame | `u16` → `u16` → `u32` |
@@ -3180,11 +3248,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 75 | `0x4B` | [TCP] Channel_HashRequest：要求客戶端回報本地 channel2 版本（CStage::sub_4B94A6：sub_5D9F0B 讀取玩家/會話資訊後自動送 C→S 9(u32 localHash)） | C | `u32` → `u32` → `str` |
 | 76 | `0x4C` | [TCP] Channel_ListReply：C→S 9 的回應（CStage::sub_4B945F：u32 hashEcho 必須等於 sub_5D3C81() 收包當下值（+48140 僅在 sub_5D3BFC 重算，S→C 10 寫檔不改它，故應原樣 echo C→S 9 的值），相符才呼叫 sub_5D42CF 讀 u8 hasUpdate [+ smartstream] 並 sub_5D82C4） | C | `u32 hashEcho (== client local channel2 Adler32 at RX time)`, `if match: u8 hasUpdate, [if hasUpd… |
 | 77 | `0x4D` | [TCP] TCP_S2C_77 | CChat, C | `u8` → `str` |
-| 78 | `0x4E` | [TCP] Lobby_UserList：頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 slot, u32 uid, str nick}；回應 C→S 80 分頁及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式） | C | `u32 count (<=12)`, `count * {u8 slot, u32 uid, str nick}` |
+| 78 | `0x4E` | [TCP] Lobby_UserList：頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}；回應 C→S 80 自 startUserIdx 起最多 12 人及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式；固定 12×28B 陣列，count>12 或 pageSlot≥12 會越界寫入；僅同 (world, channel)） | C | `u32 count (<=12)`, `count * {u8 pageSlot (0..11), u32 uid, str nick}` |
 | 79 | `0x4F` | [TCP] Room_CreateResult：建立房間結果（CLobbyStage::sub_4C3F09：u8 code；0=成功→CNormalLobbyStrategy::sub_4CCE53 讀 u16 roomNo（非 chief_slot！索引 180B 房間表）, u32 roomId, u8 mode, u8 f2002, u8 f2014 並切 stage=12；93+102+104 須延後至下一批發送；1..8 錯誤無額外負載：SameRoomExist/NoEmptySlot/CantCreateRoom/NoAuthority/InvalidGradeCreate/InvalidLucciCreate/DontHaveTMItemCreate） | CLobby | `u8 code`, `if code==0: u16 roomNo (180B room-table index, NOT chief slot), u32 roomId, u8 mode, … |
-| 80 | `0x50` | [TCP] Room_JoinResult：加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載；1=WrongPassword, 2=CantJoinRoom(已滿/已開局), 其他=InvalidGrade / InvalidLucci 等） | CLobby | `u8 code (0 = enter stage 12; 1 = WrongPassword; 2 = CantJoinRoom)` |
+| 80 | `0x50` | [TCP] Room_JoinResult：加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載，93+102+104 須延後至下一批；1=WrongPassword, 2=CantJoinRoom(已滿/已開局/跨頻道房間或頻道額滿), 其他=InvalidGrade / InvalidLucci 等；op67 快速進房失敗亦回 S→C 80，不可誤用 roomId 回退匹配同房號的他頻道房間） | CLobby | `u8 code (0 = enter stage 12; 1 = WrongPassword; 2 = CantJoinRoom [full/started/cross-channel or … |
 | 81 | `0x51` | [TCP] Room_EnterCheckResult：進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade） | CLobby | `u8` |
-| 82 | `0x52` | [TCP] Lobby_RoomUpsert：大廳房間目錄新增/完整更新（CLobbyStage::sub_4C1E57 → sub_4C1B1B：u16 roomNo, u32 roomId, str title, u8 hasPassword, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 curPlayers, u32 mapGroup, u8 fTail；僅 stage 11 處理，stage 10 會丟棄！） | CLobby | `u16 roomNo`, `u32 roomId`, `str title` |
+| 82 | `0x52` | [TCP] Lobby_RoomUpsert：大廳房間目錄新增/完整更新（CLobbyStage::sub_4C1E57 → sub_4C1B1B：u16 roomNo, u32 roomId, str title, u8 hasPassword, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 curPlayers, u32 mapGroup, u8 fTail；僅 stage 11 處理，stage 10 會丟棄！C→S 64 分頁每頁 50 房 [start, start+50)，僅同 (world, channel)） | CLobby | `u16 roomNo`, `u32 roomId`, `str title` |
 | 83 | `0x53` | [TCP] Room_DetailInfoResult：房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → N×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32，其中 N = sub_59DC63() ? 3 : 8，即頻道模式 44..70 為 3 槽，其餘（如 43/71）為 8 槽） | CLobby | `u8 ok`, `if ok==1: N * {u8 present, [if present!=0: u8 slot, str nick, u16 level, u8 team, u8 ch… |
 | 84 | `0x54` | [TCP] TCP_S2C_84 | CLobby | `u16` → `u32` → `str` → `u8` → `u8` → `u8` → `u8` → `u8` |
 | 85 | `0x55` | [TCP] Lobby_RoomMaskedUpdate：大廳房間遮罩更新（CLobbyStage::sub_4C3ED0 → sub_4C32E4：u16 roomNo, u32 roomId, u8 mask；嚴格依 01(started:u8)→02(mapId:u16,mapGroup:u32)→04(mode:u8)→08(f2002:u8)→20(hasPwd:u8)→10(title:str)→40(f39:u8)→80(title:str,hasPwd:u8,curPlayers:u8,zero:u8) 順序讀取） | CLobby | `u16 roomNo`, `u32 roomId`, `u8 mask` |
@@ -3198,14 +3266,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 103 | `0x67` | [TCP] Session_MemberDelta：成員進出/更新（CPrepareStage::sub_4D4154 ← CSessionStage::sub_4B789B 讀 i8 slot(<0 離開), u32 uid, u8 banFlag，再讀 u16, u8 slot\|0x80；CChatStage 覆寫為好友狀態更新 Buddy_Update） | CChatting, CExchange, CSession, CShopNew | `i8 slot (<0 = leave)`, `u32 uid`, `u8 banFlag` |
 | 104 | `0x68` | [TCP] Room_MemberFlags：準備室槽位旗標（CPrepareStage::sub_4D9D08：i8 slot, raw[3] bitfield(ready/team/char/color), u8 chief） | CChatting, CExchange, CGame, CPrepare, CPreparePractice | `i8 slot`, `raw[3] slotBits`, `u8 chief` |
 | 105 | `0x69` | [TCP] Room_TeamColorResult：回覆 C→S 88（CPrepareStage::sub_4D4434：u8 (slot<<4)\|color, u8 chief, u8 (slot2<<4)\|color2，高 4 位元 15=無第二槽） | CChatting, CExchange, CPrepare, CPreparePractice | `u8 (slot<<4)\|color`, `u8 chief`, `u8 (slot2<<4)\|color2 (hi=15 none)` |
-| 106 | `0x6A` | [TCP] Room_SlotCharResult：回覆 C→S 89（CPrepareStage::sub_4D35DA：u8 slot, u8 charOrTeam, u8 extra） | CChatting, CExchange, CPrepare, CPreparePractice | `u8 slot`, `u8 charOrTeam`, `u8 extra` |
+| 106 | `0x6A` | [TCP] Room_SlotCharResult：回覆 C→S 89（CPrepareStage::sub_4D35DA：u8 slot, u8 charOrTeam, u8 extra） | CChatting, CExchange, CPrepare, CPreparePractice | `u8 slot`, `u8 charId (resolved valid row 0..10)`, `u8 extra (0)` |
 | 107 | `0x6B` | [TCP] Room_ReadyResult：回覆 C→S 90（CPrepareStage::sub_4D2888：u8 (slot<<4)\|ready，清除等待態 2） | CChatting, CPrepare, CPreparePractice | `u8 (slot<<4)\|ready` |
 | 108 | `0x6C` | [TCP] TCP_S2C_108 | CChatting, CPrepare, CPreparePractice | `u8` → `u16` |
 | 109 | `0x6D` | [TCP] Room_MapInfo：準備室目前地圖/地圖群組（CPrepareStage::sub_4D27E4：u16 mapId, u32 mapGroup；更新 j+96 / i_4 並依等待態恢復房長按鈕） | CChatting, CPrepare | `u16 mapId`, `u32 mapGroup` |
 | 110 | `0x6E` | [TCP] Room_BanVotePrompt：彈出強制退場投票（u32, str，sub_4D54B1；BanAgree） | CChatting, CPrepare | `u32` → `str` |
 | 111 | `0x6F` | [TCP] Room_BanVoteResult：強制退場投票結果（u8 code，sub_4DCA51；SendBanMsg / ProcessBanMsg / BanUser / CannotBan / BanReflect） | CChatting, CPrepare | `u8` |
-| 112 | `0x70` | [TCP] Room_GameStartFail：房長開局請求(C→S 93)結果（CPrepareStage::sub_4D9F26：若等待態==3 先清為 0；u8 code：0=通過並保持按鈕停用；1..7,9,13..15,18=失敗→sub_4D47D5 彈出對應原因並重新啟用按鈕） | CPrepare | `u8 code (0=accept/disable start btn; 1..7,9,13..15,18=fail dialog sub_4D47D5)` |
-| 113 | `0x71` | [TCP] Game_LoadMap：準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 itemSeed(j[1746]，CItemBoxOwner LCG 種子 sub_58605B/585B7F 預分配破箱道具), u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 "Map/"，如 mapId=298 → "Village00"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002, u8 f2041, u8 n, n×{u8 slot, u8 f561(sub_4D1F8F), u8 f489(sub_4D1F55), u8 f525(sub_4D1F72), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 f489!=-1、空槽 f489==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage） | CPrepare | `if sub_59DC29() [channelMode 43..71]: 8 * {u8 empty; if empty!=0: raw[3] slotBits; else: u32 uid… |
+| 112 | `0x70` | [TCP] Room_GameStartFail：開局請求(C→S 93；非房長按開始亦回 code=2)結果（CPrepareStage::sub_4D9F26：若等待態==3 先清為 0；u8 code：0=通過並保持按鈕停用；失敗→sub_4D47D5 彈出對應原因並重新啟用按鈕：1=CantDecideMap(無有效地圖), 2=AllMustReady(非房長或有人未 Ready), 3=SmallPlayerNo(人數不足), 4=SmallMapPlayer(地圖人數上限不足), 5=SmallTeamNo(全員同隊/單隊), 6=TeamDoesntMatch(隊伍分配不符地圖隊數), 7=PremiumOnly；地圖 header raw[2]==1 為 FFA，effective_team(slot)=slot，隊制圖則取隊色 &0x1F） | CPrepare | `u8 code (0=accept/disable start btn; fail -> dialog sub_4D47D5: 1=CantDecideMap, 2=AllMustReady … |
+| 113 | `0x71` | [TCP] Game_LoadMap：準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 itemSeed(j[1746]，CItemBoxOwner LCG 種子 sub_58605B/585B7F 預分配破箱道具), u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 "Map/"，如 mapId=298 → "Village00"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002(::j[2002] 房間模式旗標，來自建房 op75，==14 才允許 act=15 復活幣；非 .i16 w[2]), u8 f2041, u8 n, n×{u8 slot, u8 spawnIdx(f561=sub_4D1F8F→sub_4F5263 索引 map+128+8*spawnIdx 出生點，4 出生點圖槽位 4..7 必須 slot%nspawn < nspawn), u8 charId(f489=sub_4D1F55，索引 BomberAttr 408*charId), u8 team(f525=sub_4D1F72→CGOBomber+92，決定 sub_4F3D22 同隊救人 vs 敵隊戳破), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 charId!=-1、空槽 charId==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage） | CPrepare | `if sub_59DC29() [channelMode 43..71]: 8 * {u8 empty; if empty!=0: raw[3] slotBits; else: u32 uid… |
 | 114 | `0x72` | [TCP] Room_NoticeString：準備室提示字串（sub_4D56AA：str，超過 22 bytes 截斷至 21，寫入 j+99） | CChatting, CExchange, CPrepare | `str notice (truncated to 21 bytes if >22)` |
 | 115 | `0x73` | [TCP] Room_SlotExtraState：準備室槽位額外狀態（sub_4D2190：u8 slot, u8, u8, u8, u16, u8） | CChatting, CExchange, CGame, CPrepare | `u8 slot`, `u8 f1`, `u8 f2` |
 | 116 | `0x74` | [TCP] Room_ChiefAbuseWarning：濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay） | CChatting, CExchange, CPrepare, CShopNew | `u8` |
@@ -3231,10 +3299,10 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 138 | `0x8A` | [TCP] Game_BombPlaceAck：權威水球放置/綁定回應（sub_4EC331：u8 kind(0..7=玩家槽位,8=CBombOwner,9=NotBomber,>10 回報 C→S 148 code=1), u32 bombId, u32 t0, u32 t1(vtbl+64 目前為 no-op), u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power,b7,b6=使用Bomb/Bomb貼圖,b5=後接3×u8), [if b5: u8 row2,u8 col2,u8 moveVal], u16 bombKey(v13[1]), u16 extra10(v13[10]), u8 sub(v13[11]), [if sub==1\|2: u8 subVal] → 22B + 3B(b5) + 1B(sub)；自己收到 isLocal==0 時把預測水球綁上 bombKey） | CGame | `u8 kind (0..7=player slot, 8=CBombOwner, 9=NotBomber; >10 -> C2S 148 code=1)`, `u32 bombId (v13[… |
 | 139 | `0x8B` | [TCP] Game_BombKickThrow：踢球/丟球權威同步（sub_4EC6AE：u8 slot\|(act<<4), u16 bombKey, u8 row, u8 col → 5B；act 0..3 為踢球方向 sub_4425CF 並播放踢球動作，act>=4 為丟球/拳套 sub_442542(...,act-4)） | CGame | `u8 slotAct (low4=kicker slot, hi4=act: 0..3 kick dir sub_4425CF, >=4 throw/punch sub_442542(act-… |
 | 140 | `0x8C` | [TCP] Game_PushGroundObjectAck：推地面物件權威移動（sub_4EC806：6×u8 → sub_4E7716 移動地面物件並清理舊格點；必須含發送者，因 C→S 110 發送端未本地執行；失敗回報 C→S 148(slot, code=2)） | CGame | `u8 objKey`, `u8 fromRow`, `u8 fromCol` |
-| 141 | `0x8D` | [TCP] Game_ItemPickedUp：道具拾取權威確認（回應 C→S 111，對全員廣播；sub_4ECAAA → sub_5879E3 / sub_587F30 / sub_587178：u8 slot, u8 instId(poolIdx), u8 typeId(ItemAttr 244B 索引)；當 ctx+64532!=0 且 CItemAttr f2(類別)∈{97 Treasure,99 Lucci} 時 sub_5879E3 再讀 2B（伺服器補 0,0），長度不符回報 desync code=3；拾取者清除 111 佇列並套用能力，其他端移除同 instId 地面 CGOItem 並鏡像該玩家數值） | CGame | `u8 slot`, `u8 instId (poolIdx 0..249)`, `u8 typeId (CItemAttr index, stride 244B)` |
+| 141 | `0x8D` | [TCP] Game_ItemPickedUp：道具拾取權威確認（回應 C→S 111，對全員廣播；sub_4ECAAA → sub_5879E3 / sub_587F30 / sub_587178：u8 slot, u8 instId(poolIdx), u8 typeId(ItemAttr 244B 索引)；當 f1==0 且 CItemAttr f2(類別)∈{97 Treasure,99 Lucci} 時 sub_5879E3 再讀 2B (multiplier, pcroomFlag)（一般 Lucci 必須補 (1,0)，補 (0,0) 會使 sub_447E6C 金額乘 0！f2=98 Alphabet 不讀尾 2B）；長度不符回報 desync code=3；拾取者清除 111 佇列並套用能力，其他端移除同 instId 地面 CGOItem 並鏡像該玩家數值） | CGame | `u8 slot`, `u8 instId (poolIdx 0..249)`, `u8 typeId (CItemAttr index, stride 244B)` |
 | 142 | `0x8E` | [TCP] Game_TileBreak：破壞指定格點方塊（sub_4EB01C：u8 slot, u8 row, u8 col → 3B；清除 map+76676+4*(row+15*col) 方塊，為空回報 desync code=4；普通爆炸破磚由客戶端本地確定性模擬） | CGame | `u8 slot`, `u8 row`, `u8 col` |
 | 143 | `0x8F` | [TCP] TCP_S2C_143 | CGame | `u16` → `u16` → `u32` |
-| 144 | `0x90` | [TCP] Game_PlayerActionBroadcast：對局角色動作廣播（sub_4F267E：u8 slot\|act<<4, u16 px, u16 py + act 分支。act=1/2/6/7/8/10/11/13 無尾段（act=1 sub_44AF53 第二參數為 edi 非 reader！）；act=0 讀 3B；act=3 讀 u8 flag → vftable+204(p,flag)=sub_44A18B 脫困存活（flag!=0 給 33 tick 無敵）；act=4 讀 [killerSlot, u8 n, n×{u8 row,u8 col,u8 instId}]：記 killer 擊殺 sub_4F18E1(killer,5)、對每筆呼叫 sub_4E2234 從死者位置噴出地面道具、播音效 28、sub_4EB218 通知元件（仍須再接 S→C 158 才會設死亡旗標）；act=12 全員讀 u8 targetSlot，僅 slot 本人(sub_446195) 再讀 u32 msgId；act=15 全員播 CGORescueCoinEffect 讀 0B，僅本人再讀 u8 hasVal [+u32 msgId if hasVal!=0]） | CGame | `u8 slotAct (low4=slot, hi4=act)`, `u16 px`, `u16 py` |
+| 144 | `0x90` | [TCP] Game_PlayerActionBroadcast：對局角色動作廣播（sub_4F267E：u8 slot\|act<<4, u16 px, u16 py + act 分支。act=1/2/6/7/8/10/11/13 無尾段（act=1 sub_44AF53 不讀 reader；act=8 SetPos+vft+156/176、act=10 sub_448372 護盾展開、act=11 sub_4483E9 護盾擋下消耗、act=13 vft+204(v,0) 脫困皆 0B 尾段）；act=9 讀 3×u8 [b0,b1,b2] → SetPos + sub_4470E1(v, b2>>4, b2&0xF, b0, b1)；act=0 讀 3B；act=3 讀 u8 flag → vftable+204(p,flag)=sub_44A18B 脫困存活（flag!=0 給 33 tick 無敵）；act=4 讀 [killerSlot, u8 n, n×{u8 row,u8 col,u8 instId}]：記 killer 擊殺 sub_4F18E1(killer,5)、對每筆呼叫 sub_4E2234 從死者位置噴出地面道具、播音效 28、sub_4EB218 通知元件（仍須再接 S→C 158 才會設死亡旗標）；act=12 全員讀 u8 targetSlot → 對【target】呼叫 vtbl+204(target,1) 並在 sender 上生成 CGOCoupleNiddleEffect，僅 slot 本人(sub_446195) 再讀 u32 msgId；act=15 全員播 CGORescueCoinEffect 讀 0B，僅本人再讀 u8 hasVal [+u32 msgId if hasVal!=0]） | CGame | `u8 slotAct (low4=slot, hi4=act)`, `u16 px`, `u16 py` |
 | 145 | `0x91` | [TCP] Game_DartSpawn：飛鏢生成/狀態（sub_4EA9CC：u8 flag；flag==1 為 1B 控制(如開局前 reset)；flag==0 後接 u16 x,u16 y,u8 a,u16 b 共 8B 建立 CGODart，對應 C→S 120，排除發送者） | CGame | `u8 flag`, `if flag==0: u16 x, u16 y, u8 dirOrVal, u16 dist` |
 | 146 | `0x92` | [TCP] Game_MapObjectState：對局地圖物件狀態（sub_4EEB75：u8 slot\|flags(b6,b7), u8 row, u8 col → sub_45E46C） | CGame | `u8 slotFlags (low4=slot, b6, b7)`, `u8 tileX`, `u8 tileY` |
 | 147 | `0x93` | [TCP] TCP_S2C_147 | CGame | `u16` → `u16` → `u32` |
@@ -3243,11 +3311,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 150 | `0x96` | [TCP] TCP_S2C_150 | CGame | `u16` → `u16` → `u32` |
 | 151 | `0x97` | [TCP] Game_ItemBatchDrop：道具批次掉落表（sub_4F24A6：u16 a, u16 b, u8 groups；每組 u8 cellCnt, u16 attrKey；若 cellCnt>0 每格 {u8 instId, u8 col, u8 row}（col 在前！）） | CGame | `u16 a`, `u16 b`, `u8 groups` |
 | 152 | `0x98` | [TCP] TCP_S2C_152 | CGame | `u16` → `u16` → `u32` |
-| 153 | `0x99` | [TCP] Game_RoundSettle：回合結算並回準備室（CGameStage::sub_4F2D1A：u8 resultKind(==3 切 stage 19 結算畫面；!=3 直接切 stage 12), u8 f93, 最多 3×{u8 empty [if empty!=0: raw[3] slotBits]}；不可與切 stage 12 後的 93/102/104 同批，須延後發送） | CGame | `u8 resultKind (3 -> stage 19 result screen; else -> stage 12)`, `u8 f93`, `up to 3 * {u8 empty, … |
-| 154 | `0x9A` | [TCP] Game_TileValue3：對局格點數值更新（sub_4ECD11：u8 a, u8 b, u8 slot<<4\|val → 3B） | CGame | `u8 a`, `u8 b`, `u8 slotVal (hi4=slot, low4=val)` |
+| 153 | `0x99` | [TCP] Game_RoundSettle：回合結算並回準備室（CGameStage::sub_4F2D1A：u8 resultKind(==3 切 stage 19 結算畫面；!=3 直接切 stage 12), u8 f93, 最多 3×{u8 empty [if empty!=0: raw[3] slotBits]}；不可與切 stage 12 後的準備室同步同批；下一批須完整重建 8 槽：93 → 102(全部佔用槽) → 104(全部佔用槽) → 103(全部空槽) → 104(房長) → 109(map,group)；並於回合結算更新 profile（勝 wins+1/exp+100/lucci+50*max(1,mult)/grade=max(grade,1+exp//1000)，敗 losses+1/exp+20）且下一局重抽 itemSeed） | CGame | `u8 resultKind (3 -> stage 19 result screen; else -> stage 12)`, `u8 f93`, `up to 3 * {u8 empty, … |
+| 154 | `0x9A` | [TCP] Game_DrillBoxAck：鑽地機破箱權威回應（CGameStage::sub_4F672F case 154 → sub_4ECD11：u8 row, u8 col, u8 (slot<<4)\|dir → 3B；回應 C→S 123 sub_44B65D 並對【全員含發送者】廣播：sub_4462EB 檢查格點→FixedBox vtbl+84≥1 播 sub_45DA62 殘血/破箱動畫並由 itemSeed 本地生寶、MovableBox 重錨 (40*col,40*row+39)+sub_45DB25、對 player(slot) 播 vtbl+88(dir+35) 鑽地動畫；CGameStage 無 S→C 123 handler，切勿回 123；亦不再發 142/151/181） | CGame | `u8 row`, `u8 col`, `u8 slotDir (hi4=slot, low4=dir 0..3)` |
 | 155 | `0x9B` | [TCP] TCP_S2C_155 | CGame | `u16` → `u16` → `u32` |
-| 156 | `0x9C` | [TCP] Game_TeamFlagSync：對局隊伍/旗標同步（sub_4ECDDB：u8 v3, u8 team\|flags [若 bit7: +u8 x,u8 y] → 2B/4B） | CGame | `u8 v3`, `u8 teamFlags (b7=hasPos)`, `if b7: u8 x, u8 y` |
-| 157 | `0x9D` | [TCP] Game_PlayerDisconnect：遊戲中玩家斷線（CGameStage::sub_4ECEF0：u8 slot → vtbl+88(state 17)，音效事件 35，清除 UDP peer 映射 this+3*v7+16058=-1） | CGame | `u8 slot` |
+| 156 | `0x9C` | [TCP] Game_GhostSlotSync：對局幽靈池槽位建立/同步（舊誤名 Game_TeamFlagSync；sub_4ECDDB：u8 ghostSlot(0..7), i8 slotFlags(low4=ownerSlot, bit7=1 表示需生成)，bit7=1 時再讀 u8 row, u8 col（row 在前！px=40*col, py=40*row+39）→ 2B/4B；寫 this+64232+12*ownerSlot=ghostSlot，bit7=1 時呼叫 sub_456811 載入 "Game/Ghost" 於 this_6[16095]+8+2500*ghostSlot，否則僅更新 +104=ownerSlot 與 +92=v12） | CGame | `u8 ghostSlot (0..7)`, `i8 slotFlags (low4=ownerSlot, bit7=1 -> spawn)`, `if slotFlags < 0 (bit7=… |
+| 157 | `0x9D` | [TCP] Game_GhostSlotEnd：對局幽靈槽消散/玩家離局（舊誤名 Game_PlayerDisconnect；sub_4ECEF0：u8 ghostSlot → 取 this_6[16095]+8+2500*ghostSlot，若 active(+8)!=0：vtbl+88(ghost, 17) 設消散動畫、播音效事件 35；若 !sub_4567CE(ghost)（非無主本地幽靈）則依 ghost+104(ownerSlot) 清 UDP peer 映射 this+3*ownerSlot+16058=-1；伺服器於對局中玩家離房/斷線時對其 slot 下發） | CGame | `u8 ghostSlot (0..7)` |
 | 158 | `0x9E` | [TCP] Game_PlayerDeath：角色真正死亡/變幽靈（CGameStage::sub_4F13F5 → sub_4E0C44 → CGOBomber::sub_44A253：u8 slot；全程式唯一將 player+50416 設為 1 死亡旗標之路徑！設 anim 43、計算幽靈復活需求 sub_5857C6/(rand()%2+2)、sub_444A39(p,1) 停用碰撞，並在生存模式 dword_929D68!=0 時觸發 RebirthToGhost UI 事件；一般戳破水球流程為先收 S→C 144 act=4 噴裝/記擊殺，再收 158 真正死亡） | CGame | `u8 slot` |
 | 164 | `0xA4` | [TCP] TCP_S2C_164 | CGame | `u8` → `u8` → `u8` |
 | 165 | `0xA5` | [TCP] Game_PlayerWarp：對局角色座標強制同步（sub_4EAC12：u8 slot, u16 x, u16 y → 5B） | CGame, CPrepare | `u8 slot`, `u16 x`, `u16 y` |
@@ -3596,7 +3664,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 16 (`0x10`)
 
 - **協定／名稱**：`TCP` · **Lobby_EnterInfo**
-- **說明**：頻道驗證(C→S 6)後大廳資訊（CStage::sub_4BB82A；只填資料並設 j[1998]=14 大廳策略，【不切 Stage】！須接 S→C 13 才切 stage 11）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 slot, u32 uid, str nick}（sub_5935DC）
+- **說明**：頻道驗證(C→S 6)後大廳資訊（CStage::sub_4BB82A；只填資料並設 j[1998]=14 大廳策略，【不切 Stage】！須接 S→C 13 才切 stage 11）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}（sub_5935DC：固定 12×28B 陣列，28*pageSlot 無邊界檢查，超過 12 筆或 pageSlot≥12 會越界寫入；僅列同 (world, channel) 在線名單）
 - **直接處理 Stage**：`CGameStage`, `CStage`
 - **處理函式所屬類別**：`CStage`
 - **人工審計線路版面（TW，`0x4BB82A`）**：
@@ -3610,9 +3678,9 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u32 packagemapVer
   str channelName
   u32 slotCount (<=12)
-  slotCount * {u8 slot, u32 uid, str nick} (sub_5935DC)
+  slotCount * {u8 pageSlot (0..11), u32 uid, str nick} (sub_5935DC)
   ```
-  - 備註：TW Feat(23)=F: no 0x5B988A block. Sets lobby strategy j[1998]=14 (NOT stage 14 — CLobbyStage is stage 11, CShopStageNew is 14). Must be followed by S2C 13(u8) to enter stage 11 CLobbyStage.
+  - 備註：TW Feat(23)=F: no 0x5B988A block. Sets lobby strategy j[1998]=14 (NOT stage 14 — CLobbyStage is stage 11, CShopStageNew is 14). Must be followed by S2C 13(u8) to enter stage 11 CLobbyStage. sub_5935DC allocates a FIXED 12x28B vector (sub_59331B(v2,12,...)) and writes 28*pageSlot with NO bounds check: count<=12 and pageSlot in 0..11 are memory-safety requirements; list same-(world,channel) occupants only.
 - **變體 1**（7 個讀取點；來源：C）：
   `u8` → `u8` → `u32` → `u32` → `u32` → `u32` → `u32`
 
@@ -3644,14 +3712,15 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 20 (`0x14`)
 
 - **協定／名稱**：`TCP` · **Ranking_TopN**
-- **說明**：排行榜（u8 n × {u32 score, u16 uid/rank}，sub_4B9D2B；隨 C→S 40 下發；注意與 C→S 20 密語不同）
+- **說明**：Top-10 排行榜（sub_4B9D2B：u8 n × {u32 score, u16 id}；僅 i<10 寫入 sub_49F113；隨 stage 10 C→S 40 以真實 profile EXP 排序下發；注意與 C→S 20 密語不同）
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **人工審計線路版面（TW，`0x4B9D2B`）**：
   ```text
-  u8 n
+  u8 n (<=10 stored)
   n * {u32 score, u16 uidOrRank}
   ```
+  - 備註：sub_4B9D2B loops i<n reading {u32,u16} but only stores i<10 via sub_49F113. Sent on stage-10 C2S 40 from real profiles sorted by (-exp, uid)[:10].
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u32` → `u16`
 
@@ -4075,15 +4144,15 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 78 (`0x4E`)
 
 - **協定／名稱**：`TCP` · **Lobby_UserList**
-- **說明**：頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 slot, u32 uid, str nick}；回應 C→S 80 分頁及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式）
+- **說明**：頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}；回應 C→S 80 自 startUserIdx 起最多 12 人及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式；固定 12×28B 陣列，count>12 或 pageSlot≥12 會越界寫入；僅同 (world, channel)）
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **人工審計線路版面（TW，`0x5935DC`）**：
   ```text
   u32 count (<=12)
-  count * {u8 slot, u32 uid, str nick}
+  count * {u8 pageSlot (0..11), u32 uid, str nick}
   ```
-  - 備註：Channel user list page (reply to C2S 80 / C2S 78); identical to the tail of S2C 16.
+  - 備註：Channel user list page (reply to C2S 80 / C2S 78); identical to the tail of S2C 16. Fixed 12x28B vector with unchecked 28*pageSlot write: never exceed 12 entries or pageSlot 0..11. Same (world, channel) only.
 - **變體 1**（4 個讀取點；來源：C）：
   `u32` → `u8` → `u32` → `str`
 
@@ -4106,14 +4175,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 80 (`0x50`)
 
 - **協定／名稱**：`TCP` · **Room_JoinResult**
-- **說明**：加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載；1=WrongPassword, 2=CantJoinRoom(已滿/已開局), 其他=InvalidGrade / InvalidLucci 等）
+- **說明**：加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載，93+102+104 須延後至下一批；1=WrongPassword, 2=CantJoinRoom(已滿/已開局/跨頻道房間或頻道額滿), 其他=InvalidGrade / InvalidLucci 等；op67 快速進房失敗亦回 S→C 80，不可誤用 roomId 回退匹配同房號的他頻道房間）
 - **直接處理 Stage**：`CLobbyStage`
 - **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **人工審計線路版面（TW，`0x4C77C2`）**：
   ```text
-  u8 code (0 = enter stage 12; 1 = WrongPassword; 2 = CantJoinRoom)
+  u8 code (0 = enter stage 12; 1 = WrongPassword; 2 = CantJoinRoom [full/started/cross-channel or channel full])
   ```
-  - 備註：On 0, existing room members need immediate 102/104(+85 mask 0x80); new member needs 93+102+104 deferred to next batch.
+  - 備註：Used by C2S 76 and C2S 67 quick-join failures too. Explicit roomId from another channel MUST fail with code=2 (never fall back to same room_no in local channel). On 0, existing room members need immediate 102/104(+85 mask 0x80); new member needs 93+102+104 deferred to next batch.
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
 - **系統字串線索**：`WrongPassword`（密碼錯誤，
@@ -4133,7 +4202,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 82 (`0x52`)
 
 - **協定／名稱**：`TCP` · **Lobby_RoomUpsert**
-- **說明**：大廳房間目錄新增/完整更新（CLobbyStage::sub_4C1E57 → sub_4C1B1B：u16 roomNo, u32 roomId, str title, u8 hasPassword, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 curPlayers, u32 mapGroup, u8 fTail；僅 stage 11 處理，stage 10 會丟棄！）
+- **說明**：大廳房間目錄新增/完整更新（CLobbyStage::sub_4C1E57 → sub_4C1B1B：u16 roomNo, u32 roomId, str title, u8 hasPassword, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 curPlayers, u32 mapGroup, u8 fTail；僅 stage 11 處理，stage 10 會丟棄！C→S 64 分頁每頁 50 房 [start, start+50)，僅同 (world, channel)）
 - **直接處理 Stage**：`CLobbyStage`
 - **處理函式所屬類別**：`CChatStage`
 - **人工審計線路版面（TW，`0x4C1E57/0x4C1B1B`）**：
@@ -4366,8 +4435,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **人工審計線路版面（TW，`0x4D35DA`）**：
   ```text
   u8 slot
-  u8 charOrTeam
-  u8 extra
+  u8 charId (resolved valid row 0..10)
+  u8 extra (0)
   ```
 - **變體 1**（3 個讀取點；來源：CPrepare, CPreparePractice）：
   `u8` → `u8` → `u8`
@@ -4449,13 +4518,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 112 (`0x70`)
 
 - **協定／名稱**：`TCP` · **Room_GameStartFail**
-- **說明**：房長開局請求(C→S 93)結果（CPrepareStage::sub_4D9F26：若等待態==3 先清為 0；u8 code：0=通過並保持按鈕停用；1..7,9,13..15,18=失敗→sub_4D47D5 彈出對應原因並重新啟用按鈕）
+- **說明**：開局請求(C→S 93；非房長按開始亦回 code=2)結果（CPrepareStage::sub_4D9F26：若等待態==3 先清為 0；u8 code：0=通過並保持按鈕停用；失敗→sub_4D47D5 彈出對應原因並重新啟用按鈕：1=CantDecideMap(無有效地圖), 2=AllMustReady(非房長或有人未 Ready), 3=SmallPlayerNo(人數不足), 4=SmallMapPlayer(地圖人數上限不足), 5=SmallTeamNo(全員同隊/單隊), 6=TeamDoesntMatch(隊伍分配不符地圖隊數), 7=PremiumOnly；地圖 header raw[2]==1 為 FFA，effective_team(slot)=slot，隊制圖則取隊色 &0x1F）
 - **直接處理 Stage**：`CPrepareStage`
 - **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **人工審計線路版面（TW，`0x4D9F26`）**：
   ```text
-  u8 code (0=accept/disable start btn; 1..7,9,13..15,18=fail dialog sub_4D47D5)
+  u8 code (0=accept/disable start btn; fail -> dialog sub_4D47D5: 1=CantDecideMap, 2=AllMustReady [also non-chief], 3=SmallPlayerNo, 4=SmallMapPlayer, 5=SmallTeamNo [single team], 6=TeamDoesntMatch, 7=PremiumOnly)
   ```
+  - 備註：Team checks use effective_team(slot): FFA maps (.i16 header raw[2]==1) treat each slot as its own team; team maps use member team/color. Non-chief C2S 93 replies code=2.
 - **變體 1**（1 個讀取點；來源：CPrepare）：
   `u8`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
@@ -4463,7 +4533,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 113 (`0x71`)
 
 - **協定／名稱**：`TCP` · **Game_LoadMap**
-- **說明**：準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 itemSeed(j[1746]，CItemBoxOwner LCG 種子 sub_58605B/585B7F 預分配破箱道具), u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 "Map/"，如 mapId=298 → "Village00"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002, u8 f2041, u8 n, n×{u8 slot, u8 f561(sub_4D1F8F), u8 f489(sub_4D1F55), u8 f525(sub_4D1F72), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 f489!=-1、空槽 f489==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage）
+- **說明**：準備室→遊戲載入地圖（CPrepareStage::sub_4D9F8A：若 sub_59DC29()（頻道模式 43..71）先讀 8 槽 {u8 empty；!=0 僅 raw[3]；==0 讀 u32 uid + CUser(sub_4A42E8) + raw[3] + u8 + [Feat15: str,u32] + CSlotAccessoryPacket}；接著讀 u32 itemSeed(j[1746]，CItemBoxOwner LCG 種子 sub_58605B/585B7F 預分配破箱道具), u16 mapId, str mapName（須為 sub_4E7DCE(dword_96EB1C, mapId) 前綴：Fx.idx 中 Map/ 條目去掉 "Map/"，如 mapId=298 → "Village00"，否則彈 InvalidMapReturnToLobby 回 stage 11）, u32 mapGroup(sub_4DD5CF()==1 → j[2040]), u8 f2002(::j[2002] 房間模式旗標，來自建房 op75，==14 才允許 act=15 復活幣；非 .i16 w[2]), u8 f2041, u8 n, n×{u8 slot, u8 spawnIdx(f561=sub_4D1F8F→sub_4F5263 索引 map+128+8*spawnIdx 出生點，4 出生點圖槽位 4..7 必須 slot%nspawn < nspawn), u8 charId(f489=sub_4D1F55，索引 BomberAttr 408*charId), u8 team(f525=sub_4D1F72→CGOBomber+92，決定 sub_4F3D22 同隊救人 vs 敵隊戳破), u8 discarded, u32 val(>=0 才對玩家呼叫 sub_4A43EF)}；隨後檢查 sub_4D2A35(k)=1 對 k=0..7 全成立（佔用槽 charId!=-1、空槽 charId==-1），再讀 u8 hasEsfn [+ smartstream(esfn.ssd → sub_5CA65A)]，成功切 stage 13 CGameStage）
 - **直接處理 Stage**：`CPrepareStage`
 - **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **人工審計線路版面（TW，`0x4D9F8A`）**：
@@ -4476,12 +4546,12 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 f2002
   u8 f2041
   u8 spawnCount
-  spawnCount * {u8 slot, u8 f561, u8 f489 (!=-1 iff occupied), u8 f525, u8 discarded, u32 val (use -1 on empty slots to skip sub_4A43EF)}
+  spawnCount * {u8 slot, u8 spawnIdx (f561 -> map+128+8*spawnIdx, MUST be < nspawn), u8 charId (f489, !=-1 iff occupied; BomberAttr row 0..10), u8 team (f525 -> CGOBomber+92), u8 discarded, u32 val (use -1 on empty slots to skip sub_4A43EF)}
   [gate: sub_4D2A35(k)==1 for all k=0..7]
   u8 hasEsfn
   if hasEsfn!=0: smartstream(esfn.ssd)
   ```
-  - 備註：Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8 (occupied: f561=f489=f525=slot, val=0; empty: all -1, val=-1) to satisfy sub_4D2A35 unconditionally. itemSeed seeds MSVC LCG ((214013*s+2531011)>>16)&0x7FFF: server builds 32,768-entry 0xFF type table from Attr/ItemAttr weights + .i16 overrides (poolCount<125) and row-major pre-assigns (instId,typeId) to boxes/spots (server/bnb_sim.py).
+  - 備註：Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8: occupied -> (slot, slot % nspawn, member.char_id, member.team, 0, 0); empty -> (slot, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF). Maps like Village00 have nspawn=4 for 8 slots: spawnIdx MUST be slot % nspawn (<4) or sub_4F5263 reads map+128+8*idx OOB; charId indexes dword_929A78+408*charId; team sets CGOBomber+92 used by sub_4F3D22 teammate-rescue vs enemy-pop. f2002 -> ::j[2002] (==14 enables C2S 113 act=15 RescueCoin). itemSeed seeds MSVC LCG ((214013*s+2531011)>>16)&0x7FFF: server builds 32,768-entry 0xFF type table from Attr/ItemAttr weights + .i16 overrides (poolCount<125) and row-major pre-assigns (instId,typeId) to boxes/spots (server/bnb_sim.py).
 - **變體 1**（3 個讀取點；來源：CPrepare）：
   `u32` → `u16` → `str`
 - **系統字串線索**：`InvalidMapReturnToLobby`（不正確的地圖。回到等候室。）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
@@ -4801,7 +4871,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 141 (`0x8D`)
 
 - **協定／名稱**：`TCP` · **Game_ItemPickedUp**
-- **說明**：道具拾取權威確認（回應 C→S 111，對全員廣播；sub_4ECAAA → sub_5879E3 / sub_587F30 / sub_587178：u8 slot, u8 instId(poolIdx), u8 typeId(ItemAttr 244B 索引)；當 ctx+64532!=0 且 CItemAttr f2(類別)∈{97 Treasure,99 Lucci} 時 sub_5879E3 再讀 2B（伺服器補 0,0），長度不符回報 desync code=3；拾取者清除 111 佇列並套用能力，其他端移除同 instId 地面 CGOItem 並鏡像該玩家數值）
+- **說明**：道具拾取權威確認（回應 C→S 111，對全員廣播；sub_4ECAAA → sub_5879E3 / sub_587F30 / sub_587178：u8 slot, u8 instId(poolIdx), u8 typeId(ItemAttr 244B 索引)；當 f1==0 且 CItemAttr f2(類別)∈{97 Treasure,99 Lucci} 時 sub_5879E3 再讀 2B (multiplier, pcroomFlag)（一般 Lucci 必須補 (1,0)，補 (0,0) 會使 sub_447E6C 金額乘 0！f2=98 Alphabet 不讀尾 2B）；長度不符回報 desync code=3；拾取者清除 111 佇列並套用能力，其他端移除同 instId 地面 CGOItem 並鏡像該玩家數值）
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
 - **人工審計線路版面（TW，`0x4ECAAA/0x5879E3/0x587F30`）**：
@@ -4809,9 +4879,9 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 slot
   u8 instId (poolIdx 0..249)
   u8 typeId (CItemAttr index, stride 244B)
-  if ctx+64532!=0 and CItemAttr.fields[1]==0 and fields[2] in {97 Treasure, 99 Lucci}: u8 extraA (0), u8 extraB (0) (mismatch -> C2S 148 code=3)
+  if CItemAttr.fields[1]==0 and fields[2] in {97 Treasure, 99 Lucci}: u8 multiplier (1=normal), u8 pcroomFlag (0=normal) (mismatch -> C2S 148 code=3)
   ```
-  - 備註：Authoritative pickup grant for C2S 111, broadcast to ALL. Picker clears its sub_4E91BC retry queue and runs sub_587F30 -> sub_587178 (all 4 effects f3..f6 for cat=1; active replace if f1>0; ride autofill by name1 via sub_4490D0; Lucci delta f3 for cat=99). Peers remove CGOItem(instId) and mirror player(slot) stats.
+  - 備註：Authoritative pickup grant for C2S 111, broadcast to ALL. Picker clears its sub_4E91BC retry queue and runs sub_587F30 -> sub_587178 (all 4 effects f3..f6 for cat=1; active replace if f1>0; ride autofill by name1 via sub_4490D0). For Lucci (f2=99) / Treasure (f2=97), sub_5879E3 reads (multiplier, pcroomFlag) and passes them to sub_447E6C: sending (0,0) multiplies the Lucci award by ZERO — normal rooms MUST send (1,0). f2=98 (Alphabet) reads NO extra bytes. Peers remove CGOItem(instId) and mirror player(slot) stats.
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -4843,7 +4913,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 144 (`0x90`)
 
 - **協定／名稱**：`TCP` · **Game_PlayerActionBroadcast**
-- **說明**：對局角色動作廣播（sub_4F267E：u8 slot|act<<4, u16 px, u16 py + act 分支。act=1/2/6/7/8/10/11/13 無尾段（act=1 sub_44AF53 第二參數為 edi 非 reader！）；act=0 讀 3B；act=3 讀 u8 flag → vftable+204(p,flag)=sub_44A18B 脫困存活（flag!=0 給 33 tick 無敵）；act=4 讀 [killerSlot, u8 n, n×{u8 row,u8 col,u8 instId}]：記 killer 擊殺 sub_4F18E1(killer,5)、對每筆呼叫 sub_4E2234 從死者位置噴出地面道具、播音效 28、sub_4EB218 通知元件（仍須再接 S→C 158 才會設死亡旗標）；act=12 全員讀 u8 targetSlot，僅 slot 本人(sub_446195) 再讀 u32 msgId；act=15 全員播 CGORescueCoinEffect 讀 0B，僅本人再讀 u8 hasVal [+u32 msgId if hasVal!=0]）
+- **說明**：對局角色動作廣播（sub_4F267E：u8 slot|act<<4, u16 px, u16 py + act 分支。act=1/2/6/7/8/10/11/13 無尾段（act=1 sub_44AF53 不讀 reader；act=8 SetPos+vft+156/176、act=10 sub_448372 護盾展開、act=11 sub_4483E9 護盾擋下消耗、act=13 vft+204(v,0) 脫困皆 0B 尾段）；act=9 讀 3×u8 [b0,b1,b2] → SetPos + sub_4470E1(v, b2>>4, b2&0xF, b0, b1)；act=0 讀 3B；act=3 讀 u8 flag → vftable+204(p,flag)=sub_44A18B 脫困存活（flag!=0 給 33 tick 無敵）；act=4 讀 [killerSlot, u8 n, n×{u8 row,u8 col,u8 instId}]：記 killer 擊殺 sub_4F18E1(killer,5)、對每筆呼叫 sub_4E2234 從死者位置噴出地面道具、播音效 28、sub_4EB218 通知元件（仍須再接 S→C 158 才會設死亡旗標）；act=12 全員讀 u8 targetSlot → 對【target】呼叫 vtbl+204(target,1) 並在 sender 上生成 CGOCoupleNiddleEffect，僅 slot 本人(sub_446195) 再讀 u32 msgId；act=15 全員播 CGORescueCoinEffect 讀 0B，僅本人再讀 u8 hasVal [+u32 msgId if hasVal!=0]）
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
 - **人工審計線路版面（TW，`0x4F267E`）**：
@@ -4853,17 +4923,17 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u16 py
   if act==0: u8 b, u8 a, u8 flag
   if act==1: (NO tail! sub_44AF53 arg2 is EDI old-state, NOT reader)
-  if act==2: (NO tail: SetPos + vftable+200 = sub_44A0C8 enter bubble)
+  if act==2: (NO tail: SetPos + vftable+200 = sub_44DA8F enter bubble)
   if act==3: u8 flag (SetPos + vftable+204 = sub_44A18B escape ALIVE; flag!=0 -> 33-tick invuln +46164)
   if act==4: u8 killerSlot, u8 count, count * {u8 row, u8 col, u8 instId(poolIdx)}
   if act==5: u8 count, count * {u8 slot, u16 x, u16 y}
-  if act==9: u8 row, u8 col, u8 packed (hi4,low4)
+  if act==9: u8 b0, u8 b1, u8 b2 (SetPos + sub_4470E1(v5, b2>>4, b2&0xF, b0, b1); 8B total)
   if act==12: u8 targetSlot [+ u32 msgId ONLY on sender client (sub_446195 -> LABEL_59, NO hasVal byte!)]
   if act==14: u8 sndId (sound sndId+133), u8 flag (escape bubble)
   if act==15: 0B on peers (CGORescueCoinEffect + sound 141); ONLY on sender: u8 hasVal [+ u32 msgId if hasVal!=0]
-  if act in {6,7,8,10,11,13}: (no tail; act=13 = vftable+204(v5,0) escape)
+  if act in {6,7,8,10,11,13}: (no tail; act=8 SetPos+vft+156/176; act=10 sub_448372 shield ON; act=11 sub_4483E9 shield hit/consume; act=13 = vftable+204(v5,0) escape without SetPos)
   ```
-  - 備註：Server re-pack of C2S 113 (plus server-initiated act=3/act=4 from C2S 126 needle or bubble timeout). act=1/2 strip the 8B C2S tail; act=3 drops rescuerSlot (2B -> 1B) and goes to OTHERS for C2S 113, or ALL for C2S 126 needle. act=4 MUST go to ALL (even with count=0) followed by S2C 158: credits killer via sub_4F18E1(killer,5), spawns scattered items via sub_4E2234, plays sound 28 and notifies components. act=0 strips optional trailing u32 msgId.
+  - 備註：Server re-pack of C2S 113 (plus server-initiated act=4 from --bubble-timeout). act=1/2/13/14 go to OTHERS (sender already acted locally; act=1/2 strip 8B C2S tail); act=3 drops rescuerSlot (2B -> 1B) to OTHERS; act=12 goes to ALL (incl. target so target runs vtbl+204(target,1)) with u32 msgId ONLY on sender; act=15 goes to ALL (peers 5B base -> CGORescueCoinEffect + sound 141; sender additionally u8 v9 [+u32 msgId if v9>0]). act=4 MUST go to ALL (even with count=0) followed by S2C 158: credits killer via sub_4F18E1(killer,5), spawns scattered items via sub_4E2234, plays sound 28 and notifies components. act=0 strips optional trailing u32 msgId.
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u16` → `u16`
 
@@ -4966,7 +5036,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 153 (`0x99`)
 
 - **協定／名稱**：`TCP` · **Game_RoundSettle**
-- **說明**：回合結算並回準備室（CGameStage::sub_4F2D1A：u8 resultKind(==3 切 stage 19 結算畫面；!=3 直接切 stage 12), u8 f93, 最多 3×{u8 empty [if empty!=0: raw[3] slotBits]}；不可與切 stage 12 後的 93/102/104 同批，須延後發送）
+- **說明**：回合結算並回準備室（CGameStage::sub_4F2D1A：u8 resultKind(==3 切 stage 19 結算畫面；!=3 直接切 stage 12), u8 f93, 最多 3×{u8 empty [if empty!=0: raw[3] slotBits]}；不可與切 stage 12 後的準備室同步同批；下一批須完整重建 8 槽：93 → 102(全部佔用槽) → 104(全部佔用槽) → 103(全部空槽) → 104(房長) → 109(map,group)；並於回合結算更新 profile（勝 wins+1/exp+100/lucci+50*max(1,mult)/grade=max(grade,1+exp//1000)，敗 losses+1/exp+20）且下一局重抽 itemSeed）
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
 - **人工審計線路版面（TW，`0x4F2D1A`）**：
@@ -4975,22 +5045,23 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 f93
   up to 3 * {u8 empty, [if empty!=0: raw[3] slotBits]}
   ```
-  - 備註：Defer 93+102+104 (and lobby 85) until after the client processes 153 and returns to stage 12.
+  - 備註：Defer prepare rebuild (and lobby 85) until after the client processes 153 and returns to stage 12. Rebuild ALL 8 slots on the next batch: 93 -> 102(all occupied) -> 104(all occupied) -> 103(all empty slots) -> 104(chief) -> 109(map,group). Update profiles on settlement: winner wins+1, exp+100, lucci+50*max(1,mult), grade=max(grade,1+exp//1000); non-winner losses+1, exp+20; fresh itemSeed next round.
 - **變體 1**（2 個讀取點；來源：CGame）：
   `u8` → `u8`
 
 #### S→C 154 (`0x9A`)
 
-- **協定／名稱**：`TCP` · **Game_TileValue3**
-- **說明**：對局格點數值更新（sub_4ECD11：u8 a, u8 b, u8 slot<<4|val → 3B）
+- **協定／名稱**：`TCP` · **Game_DrillBoxAck**
+- **說明**：鑽地機破箱權威回應（CGameStage::sub_4F672F case 154 → sub_4ECD11：u8 row, u8 col, u8 (slot<<4)|dir → 3B；回應 C→S 123 sub_44B65D 並對【全員含發送者】廣播：sub_4462EB 檢查格點→FixedBox vtbl+84≥1 播 sub_45DA62 殘血/破箱動畫並由 itemSeed 本地生寶、MovableBox 重錨 (40*col,40*row+39)+sub_45DB25、對 player(slot) 播 vtbl+88(dir+35) 鑽地動畫；CGameStage 無 S→C 123 handler，切勿回 123；亦不再發 142/151/181）
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
-- **人工審計線路版面（TW，`0x4ECD11`）**：
+- **人工審計線路版面（TW，`0x4F672F:154/0x4ECD11`）**：
   ```text
-  u8 a
-  u8 b
-  u8 slotVal (hi4=slot, low4=val)
+  u8 row
+  u8 col
+  u8 slotDir (hi4=slot, low4=dir 0..3)
   ```
+  - 備註：Authoritative Drill reply to C2S 123 (sub_44B65D), broadcast to ALL including sender. sub_4ECD11: sub_4462EB(map,row,col) gate -> FixedBox sub_446258 with vtbl+84>=1 runs sub_45DA62 (damage anim 14 / break + itemSeed drop locally); MovableBox sub_4E3C56 re-anchors to (40*col, 40*row+39) + sub_45DB25; player(slot)=sub_4E0949(ctx,hi4) plays vtbl+88(dir+35). CGameStage has NO S2C 123 case: replying 123 is silently dropped. Do NOT send 142/151/181 for the broken box drop.
 - **變體 1**（3 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8`
 
@@ -5005,29 +5076,31 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### S→C 156 (`0x9C`)
 
-- **協定／名稱**：`TCP` · **Game_TeamFlagSync**
-- **說明**：對局隊伍/旗標同步（sub_4ECDDB：u8 v3, u8 team|flags [若 bit7: +u8 x,u8 y] → 2B/4B）
+- **協定／名稱**：`TCP` · **Game_GhostSlotSync**
+- **說明**：對局幽靈池槽位建立/同步（舊誤名 Game_TeamFlagSync；sub_4ECDDB：u8 ghostSlot(0..7), i8 slotFlags(low4=ownerSlot, bit7=1 表示需生成)，bit7=1 時再讀 u8 row, u8 col（row 在前！px=40*col, py=40*row+39）→ 2B/4B；寫 this+64232+12*ownerSlot=ghostSlot，bit7=1 時呼叫 sub_456811 載入 "Game/Ghost" 於 this_6[16095]+8+2500*ghostSlot，否則僅更新 +104=ownerSlot 與 +92=v12）
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
 - **人工審計線路版面（TW，`0x4ECDDB`）**：
   ```text
-  u8 v3
-  u8 teamFlags (b7=hasPos)
-  if b7: u8 x, u8 y
+  u8 ghostSlot (0..7)
+  i8 slotFlags (low4=ownerSlot, bit7=1 -> spawn)
+  if slotFlags < 0 (bit7=1): u8 row, u8 col (ROW FIRST: px=40*col, py=40*row+39)
   ```
+  - 備註：2B (bit7=0: update ghost+104=ownerSlot & ghost+92=uidByte only) or 4B (bit7=1: sub_456811 spawns "Game/Ghost" at this_6[16095]+8+2500*ghostSlot). Also records this+64232+12*ownerSlot = ghostSlot.
 - **變體 1**（2 個讀取點；來源：CGame）：
   `u8` → `u8`
 
 #### S→C 157 (`0x9D`)
 
-- **協定／名稱**：`TCP` · **Game_PlayerDisconnect**
-- **說明**：遊戲中玩家斷線（CGameStage::sub_4ECEF0：u8 slot → vtbl+88(state 17)，音效事件 35，清除 UDP peer 映射 this+3*v7+16058=-1）
+- **協定／名稱**：`TCP` · **Game_GhostSlotEnd**
+- **說明**：對局幽靈槽消散/玩家離局（舊誤名 Game_PlayerDisconnect；sub_4ECEF0：u8 ghostSlot → 取 this_6[16095]+8+2500*ghostSlot，若 active(+8)!=0：vtbl+88(ghost, 17) 設消散動畫、播音效事件 35；若 !sub_4567CE(ghost)（非無主本地幽靈）則依 ghost+104(ownerSlot) 清 UDP peer 映射 this+3*ownerSlot+16058=-1；伺服器於對局中玩家離房/斷線時對其 slot 下發）
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
 - **人工審計線路版面（TW，`0x4ECEF0`）**：
   ```text
-  u8 slot
+  u8 ghostSlot (0..7)
   ```
+  - 備註：Ends ghost[ghostSlot] (this_6[16095]+8+2500*ghostSlot): if active(+8)!=0 -> vtbl+88(ghost, 17) fade-out anim + sfx 35; if !sub_4567CE(ghost) clears UDP peer map this+3*ghost[26](ownerSlot)+16058 = -1. Server sends on mid-game player leave/disconnect.
 - **變體 1**（1 個讀取點；來源：CGame）：
   `u8`
 
@@ -6147,23 +6220,23 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 | 功能 | C→S（客戶端發送，Normal Mode 2） | S→C（伺服器下發，Normal Mode 3） |
 |---|---|---|
-| **地圖解鎖（stage 10 OnEnter）** | **40**：`u8 0`（`CSelectServerStage::sub_56DBA5 → sub_4A29A1`，重連進 stage 10 時即送） | **50**：至 EOF 每筆 `u32 mapId + 15×u8`（`sub_4A27CB`）；**20**：`u8 n × {u32 score, u16 uidOrRank}`；**21**：歡迎公告。**不可回 78/82/85/86（stage 10 丟棄）** |
-| **進大廳（stage 10 → 11）** | **6**：`u8 n × {str acct, u32 uid_v18, u32 v23} + u8 flag + u32 localSk1 + u32 localSk2`（`sub_5D893D`） | **16**：`u8×2, u32×7, str chName, u32 n × {u8 slot, u32 uid, str nick}`（`sub_4BB82A`，**不切 Stage**）→ 緊接 **13**：`u8 tabFlags`（`vtbl+192 → sub_56A9DA → sub_4B96B1 → stage 11`） |
-| **大廳房間目錄 / 在線名單（stage 11 OnEnter）** | `CLobbyStage::sub_4C99DC` 自動送 **64**：`u16 startRoomNo`（→ `sub_4A48F2`）＋ **80**：`u16 startUserIdx`（→ `sub_4A496F`）＋ `[301]` | **82**：`u16 roomNo, u32 roomId, str title, u8 hasPwd, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 cur, u32 group, u8 fTail`（`0x4C1E57→sub_4C1B1B`）；**78**：`u32 n × {u8 slot, u32 uid, str nick}`（`sub_5935DC`） |
+| **地圖解鎖（stage 10 OnEnter）** | **40**：`u8 0`（`CSelectServerStage::sub_56DBA5 → sub_4A29A1`，重連進 stage 10 時即送） | 僅回 **50**：至 EOF 每筆 `u32 mapId + 15×u8`（`sub_4A27CB`）＋ **20**：Top-10 `u8 n × {u32 score, u16 id}`（`sub_4B9D2B` 僅存 `i<10`，依真實 `UserProfile` `(-exp, uid)` 排序）。**不可回 78/82/85/86（stage 10 丟棄）**；stage 10 無聊天窗，歡迎 **21** 延至 stage 11 `64/80/301` |
+| **進大廳（stage 10 → 11）** | **6**：`u8 n × {str acct, u32 uid_v18, u32 v23} + u8 flag + u32 localSk1 + u32 localSk2`（`sub_5D893D`） | **16**：`u8×2, u32×7, str chName, u32 n(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}`（`sub_4BB82A`，**不切 Stage**；`sub_5935DC` 為**固定 12×28B 陣列**，`28*pageSlot` 無邊界檢查，僅列同 `(world, channel)`）→ 緊接 **13**：`u8 tabFlags`（`vtbl+192 → sub_56A9DA → sub_4B96B1 → stage 11`）。op6 以 `(acct[0], uid_v18[0])` **一次性核銷**導向票券；缺票／重放／過期／`v23==0` 直接斷線 |
+| **大廳房間目錄 / 在線名單（stage 11 OnEnter）** | `CLobbyStage::sub_4C99DC` 自動送 **64**：`u16 startRoomNo`（→ `sub_4A48F2`）＋ **80**：`u16 startUserIdx`（→ `sub_4A496F`）＋ `[301]` | **82**：`u16 roomNo, u32 roomId, str title, u8 hasPwd, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 cur, u32 group, u8 fTail`（`0x4C1E57→sub_4C1B1B`；各 `(world, channel)` **獨立 `room_no` 空間**，每頁 **50 房** `[start, start+50)`）；**78**：自 `startUserIdx` 起同頻道最多 **12 人**，`u32 n(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}`（`sub_5935DC`）；首次 `lobby_ready` 補歡迎 **21** |
 | **房間目錄增量 / 移除** | （伺服器主動推播給大廳旁觀者） | **85**：`u16 roomNo, u32 roomId, u8 mask` + 依 **`01`(started:u8)→`02`(mapId:u16,group:u32)→`04`(mode:u8)→`08`(f2002:u8)→`20`(hasPwd:u8)→`10`(title:str)→`40`(f39:u8)→`80`(title:str,hasPwd:u8,cur:u8,0:u8)** 順序（`0x4C3ED0→sub_4C32E4`）；**86**：`u16 roomNo, u32 roomId`（`0x4C2722→sub_4C20E9`，roomId 相符才清 inUse） |
 | **公開聊天 / 一般喇叭** | **16**：`str msg`（先經 `sub_5C8E49` filterstr 過濾；`sub_4AD598` 防洗頻：連續 ≥4 次警告 `DontAbuse`，≥6 次鎖 30 秒 `CantChat30Sec`） | **21**：`str from`；若 `from` 以 `"//"` 開頭再讀 `str msg`；`u8 colorFlag`（`sub_4B070C`，`colorFlag != 0` 用 `RGB(255,216,0)` 金黃色） |
 | **彩色喇叭（喇叭道具類型 15）** | **72**：`u8 kind(1..5)`, `u8 15`, `str msg`（`sub_4A3E36`；檢查道具庫存，不足彈 `CNoSpeakerDlg`） | 同走 **21** 聊天廣播 |
-| **密語（Whisper）** | **20**：`str targetNick`, `str msg`（`sub_4AD598`，本地回顯 `sender -> target : msg`） | 目標在線以 **21** 轉送；不在同頻道回 **24**：`u8 code(0)`, `str nick`（`sub_4AE106`；`NotInSameChannel`） |
+| **密語（Whisper）** | **20**：`str targetNick`, `str msg`（`sub_4AD598`，本地回顯 `sender -> target : msg`；伺服器消毒 ≤160 字元，前導 `/` 先補空白再截斷） | 目標於**同一 `(world, channel)`** 在線以 **21** 轉送；跨頻道／離線回 **24**：`u8 code(0)`, `str nick`（`sub_4AE106`；`NotInSameChannel`）。op16 大廳聊天僅送同頻道 `lobby_ready` 且不在房內者；房內 op16 僅送同房成員 |
 | **查詢玩家位置** | **71**：`u8`（`sub_4A63C9`） | **71**：`u8 found`；若 `found!=0` 續讀 `str nick, u8 state(1..6), u32, str, u16, str`（`sub_4ACB63`：`LoggedToLoginServer2` / `LoggedToBnBShopServer2` / `UsingChannelWaitRoom` / `UsingGameNow` / `Exchange` / `Practice`） |
 | **邀請入房** | **21**：`u16 roomNo`, `u32 roomId`, `str targetNick`, `[u8 1]`（`CChattingStage::sub_4B4F83` / `CPrepareStage::sub_4DB16C`；`CantInviteSelf` / `RoomLeaderOnly`） | **25**：房間邀請／房已解散通知（`ReceiveInvite` / `RoomDestroyed` / `ReceiveInviteExchange`） |
-| **加入 / 快速進房** | **76**（無密碼 `sub_4C4D93`）：`u16 roomNo, u32 roomId, [u8 if mode==128]`；**76**（密碼窗 `CSessionPasswdDlg` `sub_4C7D37`）：另接 `str pwd, u8 nAcc × u8 charOr12`；**67**：`u16 roomNo, u32 roomId`（斜線指令） | **80**：`u8 code`（**0**=切 stage 12；**1**=`WrongPassword`；**2**=`CantJoinRoom` 已滿/已開局；其他=`InvalidGrade`/`InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等）；成功後對新房員**延後一批**補 **93 + 102 + 104**，對既有房員立即補其 **102 + 104** 並對大廳推 **85(0x80)** |
+| **加入 / 快速進房** | **76**（無密碼 `sub_4C4D93`）：`u16 roomNo, u32 roomId, [u8 if mode==128]`；**76**（密碼窗 `CSessionPasswdDlg` `sub_4C7D37`）：另接 `str pwd, u8 nAcc × u8 charOr12`；**67**：`u16 roomNo, u32 roomId`（斜線指令） | **80**：`u8 code`（**0**=切 stage 12；**1**=`WrongPassword`；**2**=`CantJoinRoom` 已滿/已開局/頻道滿/**跨頻道 `roomId`**〔op67 失敗同回 80；顯式跨頻道 `roomId` 絕不回退匹配本頻道同 `room_no` 房間〕；其他=`InvalidGrade`/`InvalidLucci`）；**81**：`u8 code`（裝備檢查 `DontHaveTMItemJoin` 等）；成功後對新房員**延後一批**補 **93 + 102 + 104**，對既有房員立即補其 **102 + 104** 並對大廳推 **85(0x80)** |
 | **建立房間 / 改房名** | **75**（`CCreateDlg` 一般建房，`sub_4CD379`）：`str title, str pwd, u8 mode, u8 nLocal × u8 charOr12, u8 f2002, u32 mapGroup`；**81**（舊版/快速建房 `sub_4CCCE2`）：`u8 nPlayers × u8 charOr12 + u32 createFlags`；**94**：`str title`（`InvalidRoomName`） | **79**：`u8 code`（`0` 成功續讀 **`u16 roomNo`（房間表索引，非 chief_slot！）**, `u32 roomId, u8 mode, u8 f2002, u8 f2014` 切 stage 12；`1..8` 錯誤無額外負載）；**93**：`str title, str pwd, u8 mode, u8 f2002`（`sub_4D6BC2`；`RoomInfoChanged`）＋大廳 **85(0x10)** |
-| **準備室槽位／換隊／準備** | **88**：`u8 (slot<<4)\|color`（`sub_4D2A67`）；**89**：`u8 slot, u8 val`（`sub_4D2AFD`）；**90**：`u8 (slot<<4)\|ready`（`sub_4D2BB8`）；**95**：`u8 slot, u8 a3, u8 a4, u16 a5`（`sub_4D2716`） | **105**：`u8 (slot<<4)\|color, u8 chief, u8 (slot2<<4)\|color2`（`sub_4D4434`）；**106**：`u8 slot, u8 val, u8 extra`（`sub_4D35DA`）；**107**：`u8 (slot<<4)\|ready`（`sub_4D2888`）；成員完整狀態 **102**、槽位旗標 **104**（`i8 slot, raw[3], u8 chief`） |
+| **準備室槽位／換隊／準備** | **88**：`u8 (slot<<4)\|color`（`sub_4D2A67`）；**89**：`u8 slot, u8 charId`（`sub_4D2AFD`；有效列 `0..10`，`12`=隨機由伺服器解析為單一有效 id，越界拒絕）；**90**：`u8 (slot<<4)\|ready`（`sub_4D2BB8`）；**95**：`u8 slot, u8 a3, u8 a4, u16 a5`（`sub_4D2716`） | **105**：`u8 (slot<<4)\|color, u8 chief, u8 (slot2<<4)\|color2`（`sub_4D4434`）；**106**：`u8 slot, u8 charId(已解析 0..10), u8 extra=0`（`sub_4D35DA`）；**107**：`u8 (slot<<4)\|ready`（`sub_4D2888`）；成員完整狀態 **102**、槽位旗標 **104**（`i8 slot, raw[3], u8 chief`） |
 | **投票踢人（強制退場）** | **91**：`u32 targetUid`, `u8 reason`（`sub_4B4A3E` / `sub_4DAE65`）；**92**：`u32 targetUid`, `u8 agree`（`sub_4B3310`） | **110**：`u32`, `str`（彈出投票窗 `sub_4D54B1`）；**111**：`u8 code`（`BanUser` / `CannotBan` / `BanReflect`） |
-| **準備室開局與遊戲載入** | **93**（房長開始鈕 `0xDAC`：`[u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup, u8 teamFlag, …] + u32 mapGroupCookie`，`sub_4D5DB1 → sub_4DF2EC`）；**86**（非房長主按鈕：`u8 flag, u32 cookie`）；**87**（選圖：`u16 mapId, u32 group`，`sub_4D1E59` → **109** + 大廳 **85(0x02)**）；**96**（練習：`u8 idx, u8 flag`）；**145**：`u8(1)`（載圖完成回應 S→C 182）；**150**：空負載（`sub_4D2D9E`） | 失敗回 **112**：`u8 code`（1=`CantDecideMap`, 2=`AllMustReady`, 3=`SmallPlayerNo`, 4=`SmallMapPlayer`, 5=`SmallTeamNo`, 6=`TeamDoesntMatch`, 7=`PremiumOnly`, 8=`IsNotLadderMap`, 9=段位/道具綜合）；成功**第 1 批**下發 **109**（`u16 mapId, u32 group`）→ **113 `Game_LoadMap`**（非空！8 槽 `CUser` 摘要＋`mapId/mapName`＋`spawnCount×9B`＋`hasEsfn[+ss]`，切 stage 13，詳 §7.4）＋大廳 **85(0x01)**；**第 2 批**（等 C→S 14 或 ~250ms 後）才發 **182**（空，僅 stage 13 處理）；每次 C→S 145 廣播 **136**（`u8 slot`），收齊全員後下發 **135 `Game_RoundStart`**（seed, localSlot, 計時, MTUDP relayIpLE/port + 10×3 候選位址）；對局中斷線下發 **157**（`u8 slot`，`sub_4ECEF0`）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`） |
+| **準備室開局與遊戲載入** | **93**（房長開始鈕 `0xDAC`：`[u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup, u8 teamFlag, …] + u32 mapGroupCookie`，`sub_4D5DB1 → sub_4DF2EC`）；**86**（非房長主按鈕：`u8 flag, u32 cookie`）；**87**（選圖：`u16 mapId, u32 group`，`sub_4D1E59` → **109** + 大廳 **85(0x02)**）；**96**（練習：`u8 idx, u8 flag`）；**145**：`u8(1)`（載圖完成回應 S→C 182）；**150**：空負載（`sub_4D2D9E`） | 失敗回 **112**：`u8 code`（1=`CantDecideMap`, 2=`AllMustReady`〔含**非房長**按 93〕, 3=`SmallPlayerNo`, 4=`SmallMapPlayer`〔`.i16 raw[5]` 人數上限〕, 5=`SmallTeamNo`〔全員同 `effective_team`〕, 6=`TeamDoesntMatch`, 7=`PremiumOnly`）；`.i16 raw[2]==1` 為 **FFA**（`effective_team(s)=s`，如 Village00 298），`raw[2]>=2` 為隊制（如 ExVillage02 72=2 隊、Camp01 18=4 隊）；**op87** 換圖先夾取越界隊色，對每名變更成員**先發 104 再發 109**。成功**第 1 批**下發 **109**（`u16 mapId, u32 group`）→ **113 `Game_LoadMap`**（非空！8 槽 `CUser` 摘要＋每局**新抽 `itemSeed`**＋`mapId/mapName`＋`spawnCount=8×9B (slot, slot%nspawn, charId, effective_team, 0, val)`＋`f2002(::j[2002])`＋`hasEsfn[+ss]`，切 stage 13，詳 §7.4）＋大廳 **85(0x01)**；**第 2 批**（等 C→S 14 或 ~250ms 後）才發 **182**（空，僅 stage 13 處理）；每次 C→S 145 廣播 **136**（`u8 slot`），收齊全員後下發 **135 `Game_RoundStart`**（seed, localSlot, 計時, MTUDP relayIpLE/port + 10×3 候選位址）；對局中斷線／離房下發 **157 `Game_GhostSlotEnd`**（`u8 ghostSlot`，`sub_4ECEF0`：幽靈池設 `anim=17` 消散並清對應 `ownerSlot` UDP 映射）；**124**：`u8 code`（`InvalidTMItem` / `InvalidGrade`） |
 | **UDP 逾時 / 伺服器中繼協商** | **149**：`u8 peerSlot`（打洞逾時，本地已開 `sub_5ECBF0`）；**147**：`u8 peerSlot, u32 elapsedMs, u8 udpMode`（收包逾時，本地未開；皆 `sub_57BEF6`） | 以 `Room.relay_links` 去重補齊有向邊：**149** 僅對 `peerSlot` 發 **125(`u8 senderSlot`)**；**147** 對雙方各發 **125(`u8 peerSlot`)**（僅 stage 13 處理）。啟用後雙方改發 `[myUidBE][peerUidBE][raw inner]` UDP 副本至伺服器，伺服器剝 8B 前綴後轉發 raw inner（詳 §5.3）。嚴重斷線另可發 **190**（空，`BadNetwork` 離局）／**191**（`u8 slot`） |
-| **對局權威鏡像與控制封包**（詳 §5(5b)、§7.5） | **107**：放水球（9B／`b5` 14B，`sub_4E8AEF`）；**109**：水球卡牆／中鏢（6B `[u16 bombKey,row,col,u16 delay]`）；**110**：推地面物件（6B，未本地執行）；**111**：地面道具拾取請求（3B `[slot,instId,typeId]`，未本地套用）；**112**：踢球接觸（3B `[slot,col,row]`，col 在前）；**113**：角色動作（`u8 slot\|act<<4, u16 px, u16 py`＋依 act 尾段：`act=2` 進水球、`act=3` 脫困存活 `[rescuerSlot,flag]`、`act=4` 受害者死亡噴裝 `[killer|255,n×{row,col,instId}]`、`act=15` 復活幣）；**120**：飛鏢（8B，已本地建立）；**108 / 134 / 138**：槽位佇列 9B / 8B / `2+2n` B；**126**：用針戳鄰近水球 `u8 targetSlot(255=揮空)`；**129 / 130**：`u8 ack(=1)`；**131**：`u8 n × {slot,y,x}`；**136**：`u16, raw[20]`；**137**：`u16, u32`；**141**：3B；**142**：持有物噴出 4B `[slot,instId,row,col]`（綠惡魔／生存／刺蝟）；**143**：`str, u8, u8`；**148**：`u8 slot(255=自己), u32 uid, u8 code`（`sub_4EAB99`） | 權威鏡像：**107→138**（全員，22B＋選配，`BomberAttr` 水球上限把關＋權威火力覆寫＋指派 `bombKey`）；**109(delay=0)→137**（全員，`kind=1` 立即引爆）；**110→140**（全員含發送者，同 6B）；**111→141**（全員，先到先吃＋能力鏡像，`f2∈{97,99}` 補 2B `0,0`）；**112→139**（全員，`slot\|dir<<4, bombKey, row, col`）；**120→145**（**排除發送者**，`u8 0`＋8B）；**126→144 act=3 flag=1（全員，扣針救隊友）／144 act=4＋158（針殺敵隊）**；**142→181**（全員，持有物噴出落地）；**113→144**（`act=1/2` 去 8B 尾段、`act=3` 2B→1B 給其他端、`act=4` 仲裁噴裝→**全員** `144 act=4`＋**158** 真正死亡、`act=12/15` 本人專屬 `msgId` 尾段）。下發事件：**142** 強制破磚 3B（非爆炸破箱用）、**151** 批次掉寶（每格 `{instId,col,row}`）、**154/156/158/165/167/170/173/174/180/181**（158=真正死亡 `sub_44A253`、180=定格生成 `[instId,typeId,row,col]`、181=持有物噴出 `[slot,instId,row,col]`）；**146** 地圖物件、**149** `u16 componentId`＋元件自解析、**166** 小回合切換（→ **129/130**）、**171** 6B 狀態。注意 **S→C 148**（`sub_4F2F8B`）為擊殺面板，與 C→S 148 **完全不同** |
-| **回合結算 / 離房回大廳** | **113 act=4**／**126 針殺**／**`--bubble-timeout` 逾時**（最後存活觸發自動結算）；**78**：空負載（`sub_5AA580`；準備室離房或結算確認，客戶端本地切 stage 11 並重送 64+80） | 最後存活隊伍／玩家成立時設 `round_ending`、擋下 107/110/112/120，待 `round_end_delay`（預設 4.0s）後；回合結束**第 1 批**發 **153**：`u8 resultKind(==3→stage 19；!=3→stage 12), u8 f93, ≤3×{u8 empty[+raw[3]]}`（`sub_4F2D1A`）＋大廳 **85(0x81)** 並清空 `relay_links`，**第 2 批**補 **93+102+104**；收到 **78** 時對本人回 **78** 在線名單，對其餘房員發 **103**（`i8 -1, u32 uid, u8 0, u16 0, u8 0x80\|oldSlot`）＋ **104**（房長移交首位成員；對局中離房發 **157**）；房空對大廳發 **86** |
+| **對局權威鏡像與控制封包**（詳 §5(5b)、§7.5） | **107**：放水球（9B／`b5` 14B，`sub_4E8AEF`）；**109**：水球卡牆／中鏢（6B `[u16 bombKey,row,col,u16 delayMs]`，**毫秒**）；**110**：推地面物件（6B，未本地執行）；**111**：地面道具拾取請求（3B `[slot,instId,typeId]`，未本地套用）；**112**：踢球接觸（3B `[slot,row,col]`，`sub_4E8C5B` **row 在前**）；**113**：角色動作（`u8 slot\|act<<4, u16 px, u16 py`＋依 act 尾段：`act=0` 主動道具核銷／`pre_deducted`、`act=2` 進水球、`act=3` 脫困存活 `[rescuerSlot\|255,flag]`、`act=4` 受害者死亡噴裝 `[killer\|255,n×{row,col,instId}]`、`act=8` SetPos 0B、`act=9` SetPos+3B `sub_4470E1`、`act=10` 護盾生效 0B、`act=11` 護盾消耗 0B、`act=12` 情侶針 94、`act=14` 造型針 95..105、`act=15` 復活幣 106 特效〔**非自救**〕）；**120**：飛鏢（8B，已本地建立）；**123**：**鑽地機破箱** 3B `[row,col,(slot<<4)+dir]`（`sub_44B65D`，高 4 位元 `slot`、低 4 位元 `dir`，ItemDrill 118 / `f2=27`，未本地破箱）；**125**：箱子互動診斷 4B（`sub_4E8E54`）；**108 / 134 / 138**：槽位佇列 9B / 8B / `2+2n` B；**126**：未受困者接觸 `Game/Ghost` 幽靈槽 `u8 ghostSlot(0..7)`（`sub_4F3D22 @0x4F3F4F`，重疊 ≥400px²，**單向、無對局 S→C、不扣針**；有坐騎→113 act=2，無坐騎→113 act=4 立即死）；**129 / 130**：`u8 ack(=1)`；**131**：`u8 n × {slot,y,x}`；**136**：`u16, raw[20]`；**137**：`u16, u32`；**141**：3B；**142**：持有物噴出 4B `[slot,instId,row,col]`（綠惡魔／生存／刺蝟，**不扣能力**）；**143**：`str, u8, u8`；**148**：`u8 slot(255=自己), u32 uid, u8 code`（`sub_4EAB99`） | 權威鏡像：**107→138**（全員，22B＋選配，Chebyshev≤1、`BomberAttr` 水球上限＋權威火力覆寫＋指派 `bombKey`；`0x80`=穿透、`0x40`=遙控須額度、`0x20`=拳套丟自有球）；**109→137**（僅球主／≤5s 踢球者／近期發鏢者；`delayMs==0` 立即引爆，`>0` 以 `min(3000,delayMs)`ms 排程）；**110→140**（全員含發送者，同 6B；緊鄰＋每箱 0.15s 冷卻）；**111→141**（全員，先到先吃＋能力鏡像，`f1==0 && f2∈{97,99}` 補 **`(mult,pcroom)=(1,0)`**，`(0,0)` 會令 Lucci×0，`f2=98` 無尾段）；**112→139**（全員，`slot\|dir<<4, bombKey, row, col`）；**120→145**（須 Dart 額度，**排除發送者**，`u8 0`＋8B）；**123→154**（**全員含發送者**同 3B，`sub_4ECD11` 播 `dir+35`＋`sub_45DA62`；多耐久箱 `-1 HP`，破箱**保留** `itemSeed` 掉寶；**嚴禁回 S→C 123** 或補 142/151/181）；**125**：同房去重記錄；**126**：校驗 `ghostSlot<8` 與存活未受困後僅記錄（不轉發）；**142→181**（須 `greendevil_allow` 窗內，col-major Fisher-Yates 重排，僅釋出池所有權）；**113→144**（`act=0/1/2/6/7/8/9/10/11/13/14` 給**其他端**〔`act=1/2` 去 8B 尾段；`act=9` 保留 3B；`act=10` 須 Shield 91 `shield_pending`、`act=11` 須 `shield` 生效中並消耗〕；`act=3` 須受困，2B→1B 給其他端，`flag=1` 須持 86 且 `target=255`、`flag=0` 須同 `effective_team` ≤64px；`act=4` 敵隊 ≤96px 或逾時，仲裁噴裝不扣能力→**全員** `144 act=4`＋**158** 真正死亡；`act=12` 存活未受困者持 94 救同 `effective_team` 受困者→**全員**收 `[target]`、本人補 `u32 msgId`；`act=15` 須 `f2002==14` 且存活未受困持 106→其他端 5B、本人 `+v9[+msgId]`，不修改死亡／受困集合）。下發事件：**142** 強制破磚 3B（非爆炸／非 Drill 破箱用）、**151** 批次掉寶（每格 `{instId,col,row}`）、**154**（Drill 權威回應 `sub_4ECD11`）／**156/157/158/165/167/170/173/174/180/181**（**156**=幽靈池同步 `[ghostSlot, slotFlags(b7=生成, low4=ownerSlot), (row,col) if b7]`、**157**=幽靈消散＋清 UDP 映射 `[ghostSlot]`、158=真正死亡 `sub_44A253`、180=定格生成 `[instId,typeId,row,col]`、181=持有物噴出 `[slot,instId,row,col]`）；**146** 地圖物件、**149** `u16 componentId`＋元件自解析、**166** 小回合切換（→ **129/130**）、**171** 6B 狀態。注意 **S→C 148**（`sub_4F2F8B`）為擊殺面板，與 C→S 148 **完全不同** |
+| **回合結算 / 離房回大廳** | **113 act=4**／**`--bubble-timeout` 逾時**（最後存活觸發自動結算）；**78**：空負載（`sub_5AA580`；準備室離房或結算確認，客戶端本地切 stage 11 並重送 64+80） | 存活 `effective_team`（FFA 為存活人數）`≤1` 時設 `round_ending`、擋下 107/110/111/112/120/123/126/142，並結算 `UserProfile`（勝 `wins+1, exp+100, lucci+50*max(1,mult), grade=max(grade,1+exp//1000)`；敗 `losses+1, exp+20`），待 `round_end_delay`（預設 4.0s）後；回合結束**第 1 批**發 **153**：`u8 resultKind(==3→stage 19；!=3→stage 12), u8 f93, ≤3×{u8 empty[+raw[3]]}`（`sub_4F2D1A`）＋大廳 **85(0x81)** 並清空 `relay_links`，**第 2 批完整重建 8 槽**：**93 → 102(全部佔用槽) → 104(全部佔用槽) → 103(全部空槽) → 104(房長) → 109(map,group)**；收到 **78** 時對本人回 **78** 在線名單，對其餘房員發 **103**（`i8 -1, u32 uid, u8 0, u16 0, u8 0x80\|oldSlot`）＋ **104**（房長移交首位成員；對局中離房發 **157**）；房空對大廳發 **86** |
 | **天梯配對 / 外掛斷線** | — | **118**：空（`LadderWait`）；**119**：空（`LadderCancel`）；**191**：`u8 slot`（大廳 `sub_4AD3CA`／對局 `sub_4F0621` 查 `j[153+slot]` 玩家名，`BannedByHack` / `BannedByHack2`） |
 
 > **同 TCP 批次禁忌（`[P0]`）**：以下切 Stage 封包**絕對不可**與後續新 Stage 封包在同一次 TCP 寫入中發出，否則客戶端會在舊 Stage 分派整批而丟棄後段（`emu_server.py` 以 `need_prepare_sync` 於下次 C→S 14／準備室操作時補發，182 另設 250ms 保底計時器）：
@@ -6190,15 +6263,15 @@ server/
   bnb_codec.py        # 完整線路編解碼器（純 Python 標準庫；含 TCP m0..3、CRC8/32、Adler32、MTUDP 封框）
   bnb_resources.py    # CISmartStream LE 資源讀寫器 + Fx.idx v15 鏈式 XOR 解碼 / 319 張地圖表
   bnb_map.py          # CData 串流密碼/CRC32 + Fx.idd mmap 唯讀倉儲 + .i16 地圖/ObjectTable/TileInfo 解碼（319/319 通過）
-  bnb_sim.py          # ItemAttr(含 60% 噴裝率/ships)/BomberAttr 解析 + PlayerLoadout/apply_pickup/release_item/consume_active + CItemBoxOwner LCG 預分配掉寶 + 單快照十字連鎖爆破 + 滑行停球格預測
+  bnb_sim.py          # ItemAttr(含 60% 噴裝率/ships)/BomberAttr 解析 + PlayerLoadout/apply_pickup/release_item(no-op 不扣能力)/use_action_type_ids/consume_active + CItemBoxOwner LCG 預分配掉寶 + 單快照十字連鎖爆破 + 滑行停球格預測
   emu_server.py       # 三埠 asyncio 參考伺服器（登入 :8510/tcp + 頻道/大廳/準備室/開局 :8520/tcp + MTUDP 中繼 :8521/udp）
   bnb_inspect.py      # 封包檢視器（hex / log / pcap / pcapng、TCP 重組、自動模式、重同步、113/135/MTUDP 精確解碼）
-  test_bnb_codec.py   # 16 項線路/密碼學單元測試（含獨立手算 golden frames）
+  test_bnb_codec.py   # 17 項線路/密碼學單元測試（含獨立手算 golden frames、邊界與 >1 MiB 拒絕）
   test_bnb_resources.py # 8 項資源容器單元測試（含 channel2 客戶端特例、packagemap、esfn 與 Fx.idx 地圖表）
-  test_bnb_map.py     # 7 項 .i16 地圖單元測試（CRC/1–3B 尾加解密往返、ObjectTable/TileInfo、Village00/Camp01 硬牆與推箱、全 319 圖 CRC+EOF+出生點掃描、毀損密文拒絕）
-  test_bnb_inspect.py # 9 項檢視器端到端測試（分片、亂序重傳、中途重同步、113 地圖名門檻、8B 中繼與 9B 前綴 keepalive、大廳目錄與對局 TCP C→S 107–113/120/126/129–131/134/136–138/141–143/147–149、S→C 125/137–142/144–146/149/151/153/154/156/165–167/170/171/173/174/180/181/190/191 逐位元組消耗）
-  test_bnb_sim.py     # 12 項確定性對局規則測試（ItemAttr 解析/前綴查表、LCG 掉落池上限 125、Village00 golden drops、319 圖 instId 連續性、連鎖快照破箱/燒寶、滑行阻擋、BomberAttr 列序與水球/火力欄位、apply_pickup 全效果與坐騎自動補藥/主動替換/Lucci/問號、release_item 噴裝回退下限）
-  test_emu_server.py  # 17 項多客戶端全流程測試（導向錯誤碼、資源協商、stage 10 嚴禁 82 回歸守衛、CCreateDlg 75/密碼房 76、離房房長移交、112/113→延後 182→145→135、Village00 真實硬牆 107→138（BomberAttr 上限與權威火力）/109→137/110→140/112→139/111→141 防偽造/防雙吃/120→145、BomberAttr 各角色 111→141 上限與 Lucci +2B、Camp01 MovableBox 推箱＋雙球連鎖破箱（無 142/151/181）＋火焰燒寶與 111 拾取、4 人 2v2 受害者 113 act=3 同隊救援/act=4 敵方戳殺無效格重排噴裝＋142→181 綠惡魔噴裝＋126 無針拒絕/有針扣針救人＋--bubble-timeout 自動結算 153、act=13 脫困與 act=15 復活幣 sender-only 重打包、fallback 引信自動引爆、MTUDP 補集消除/權威綁定/1B keepalive 無 pong、solo/auto-start/no-udp）
+  test_bnb_map.py     # 7 項 .i16 地圖單元測試（CRC/1–3B 尾加解密往返、ObjectTable/TileInfo、raw[2] 隊數/raw[5] 人數上限/多耐久箱 HP、Village00/Camp01/ExVillage02、全 319 圖 CRC+EOF+出生點掃描、毀損密文拒絕）
+  test_bnb_inspect.py # 10 項檢視器端到端測試（分片、亂序重傳、中途重同步、113 地圖名門檻、8B 中繼與 9B 前綴 keepalive、大廳目錄與對局 TCP C→S 67/76 雙變體/107–113/120/123/125/126/129–131/134/136–138/141–143/147–149、S→C 20/78/80/125/137–142/144–146/149/151/153/154 Drill/156/165–167/170/171/173/174/180/181/190/191 逐位元組消耗、12×28B pageSlot 越界與 Lucci (0,0) 警示、IPv6 延伸標頭/RAW/NULL PCAP 與非首片略過）
+  test_bnb_sim.py     # 14 項確定性對局規則測試（ItemAttr 解析/前綴查表、LCG 掉落池上限 125、Village00 golden drops、319 圖 instId 連續性、GAME_DIRS 與多形狀連鎖快照/多 HP 箱/植物燒寶、滑行阻擋、BomberAttr 列序與水球/火力欄位、apply_pickup 全效果與坐騎自動補藥/主動替換/Lucci/問號/Potion/Shield、release_item 噴裝不扣能力、ItemAttr.f2 分派查表含 Drill 27/Dart 21/Shield 29 與 120 Pin 非針）
+  test_emu_server.py  # 24 項多客戶端全流程測試（無魔術後門的真實登入/導向/一次性 op6 票券錯誤路徑、資源協商、stage 10 僅 50+20 嚴禁 82/78 守衛、CCreateDlg 75/密碼房 76、離房房長移交、112 codes 1/2/5 與非房長拒絕、FFA 服裝色 0..7 與 4 隊/2 隊圖 op88/op87 夾隊先 104 後 109＋FFA CUser 色號與 spawn effective_team 分離、113→延後 182→145→135、8 槽 spawnIdx=slot%nspawn/charId/effective_team 與 op89 char_id 邊界/12 隨機解析、FFA effective_team、107→138 Chebyshev/球數/火力/0x20 拳套/0x40 遙控、109 權限與引爆、110→140 緊鄰/冷卻/推箱、112→139 Shoe/Superman/row-first 踢球、111→141 防偽造/防雙吃/BomberAttr 上限/Lucci (1,0)、120→145 Dart 額度、123→154 Drill 多 HP 箱/pre_deduct 不重扣/破箱保留掉寶、Camp01 HP=2 StrongBox02 逐波扣血＋連鎖燒寶（無 142/151/181）、map 72 2v2 同隊救援 act=3 ≤64px/敵隊 act=4 ≤96px 噴裝不扣能力＋142→181 greendevil_allow＋126 幽靈接觸＋--bubble-timeout、act=0/8/9/10/11 兩段式 Shield 與 act=12/13/14/15 守衛及 sender-only 重打包、153 後完整 8 槽重建＋profile 勝敗獎勵＋次局新 itemSeed、(world,channel) 房號/目錄/聊天/密語/跨頻道 76/67 隔離、78 固定 12 人分頁、TX 背壓/RX 上限/聊天 ≤160 消毒、fallback 引信、MTUDP 補集消除/權威綁定/同 NAT 3 人 UDP、solo/auto-start/no-udp）
 tools/
   render_spec.py      # 由 opcodes.json 重新產生本文件第 8、9 章完整表格
   spec_intro.md       # 本文件第 1～7 章源稿
@@ -6211,18 +6284,18 @@ docs/
 ### 11.2 執行測試與啟動伺服器
 
 ```bash
-# 1. 全部單元測試（僅需 Python 3 標準庫；共 69 項）
+# 1. 全部單元測試（僅需 Python 3 標準庫；共 80 項）
 python3 -m unittest discover -s server -p 'test_*.py'
 # 或個別執行：
-python3 server/test_bnb_codec.py       # 16/16 OK
+python3 server/test_bnb_codec.py       # 17/17 OK
 python3 server/test_bnb_resources.py   # 8/8 OK
 python3 server/test_bnb_map.py         # 7/7 OK（319/319 張 .i16 解密 + CRC + EOF + 出生點無硬牆掃描）
-python3 server/test_bnb_inspect.py     # 9/9 OK
-python3 server/test_bnb_sim.py         # 12/12 OK（含 319/319 張圖 itemSeed 預分配掉寶、連鎖爆破、BomberAttr 與道具拾取/噴裝能力鏡像）
-python3 server/test_emu_server.py      # 17/17 OK（含 Village00 硬牆放球/球數上限與火力覆寫、111→141 拾取、142→181 噴裝、113 act=3/4/13/15 水球狀態機、126 針筒、--bubble-timeout、Camp01 推箱/連鎖破箱/燒寶、fallback 引信、4 人 2v2 自動結算、三人同 IP 125 協商去重、9B 前綴 keepalive、同 NAT UID 防冒充）
-# 註：負面測試會在 stderr 印出一行預期內的 `WARNING:bnb.emu:... op90 rejected slot=0 (self=1)`
+python3 server/test_bnb_inspect.py     # 10/10 OK（含 Drill 123/154、76 雙變體、78 pageSlot 越界、Lucci (1,0)、IPv6 PCAP）
+python3 server/test_bnb_sim.py         # 14/14 OK（含 319/319 張圖 itemSeed 預分配掉寶、GAME_DIRS、多形狀連鎖爆破、BomberAttr 與道具拾取/噴裝能力鏡像）
+python3 server/test_emu_server.py      # 24/24 OK（含真實登入/導向/op6 票券守衛、FFA 服裝色 0..7 vs 隊制圖 op87 夾隊 104→109 與 spawn effective_team 分離、112 codes、Camp01 HP=2 箱逐波扣血、123→154 Drill 多 HP/pre_deduct/保留掉寶、兩段式 Shield 91 act=0/10/11、map 72 同隊救援與敵方戳殺、153 後 8 槽重建與勝敗獎勵/次局新 seed、(world,channel) 隔離與跨頻道 76/67 拒絕、78 固定 12 人分頁、背壓/RX/聊天消毒、fallback 引信、三人同 NAT UDP）
+# 註：負面測試與 --self-test 會在 stderr 印出預期內的 `WARNING:bnb.emu:... rejected: ...`（如 op90 越權、op120 無 Dart 額度）
 
-# 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138（火力覆寫與球數上限）/110 拒絕/120→145/109→137/111→141 拾取/142→181 噴裝/113 act=3 自救存活→act=4 受害者死亡噴裝重排→158→延遲 153 自動結算回房→重新 Ready 開第二局→78 離房 157/153→86 移除；TCP/UDP 均綁定 port 0）
+# 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138（火力覆寫與球數上限）/110 拒絕/120→145/109→137/111→141 拾取/142→181 噴裝不扣火力/113 未受困 act=3 拒絕→無針受困 act=3 拒絕→act=13 脫困→持 86 針 act=3 自救存活→act=4 受害者死亡噴裝重排→158→延遲 153 自動結算回房→完整 8 槽 93/102/104/103/104/109→重新 Ready 開第二局（新 itemSeed）→78 離房 157/153→86 移除；Village00 為 FFA，effective_team=slot；TCP/UDP 均綁定 port 0）
 python3 server/emu_server.py --self-test
 
 # 3. 啟動參考伺服器（同進程監聽登入 :8510/tcp、頻道/大廳/開局 :8520/tcp、MTUDP 中繼 :8521/udp；--login-ip / --redirect-ip 指定對外 IP）
@@ -6240,7 +6313,7 @@ python3 server/emu_server.py --host 0.0.0.0 --port 8510 --game-port 8520 --udp-p
 # 4. 重新渲染規格書
 python3 tools/render_spec.py
 
-# 5. 重新執行逆向管線（需 python3 -m venv /tmp/bnb_venv && pip install capstone pefile）
+# 5. 重新執行逆向管線（需 /tmp/bnb_venv/bin/pip install capstone pefile；請【依序】執行，避免平行 OOM 漏掉 callers_map.json）
 PY=/tmp/bnb_venv/bin/python
 $PY tools/re/parse_vftables.py
 $PY tools/re/build_callers_map.py
@@ -6312,8 +6385,8 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 > **內建精確解碼器（`[verified]`）**：
 > - **握手／登入**：Stage A（S→C Connect 0）、C→S 0、S→C 189/2/1/53（自動解開 SmartStream 並統計 `csysstr`/`multisvr`/`filterstr` 筆數）、C→S 31 / 11（自動還原 `encstr`）、C→S 14（支援 4B 短心跳與 8B 完整心跳）、S→C 4（含 `uid_v18` / `v23_nonZero` 標註與 `Feat(9)` 尾段）、S→C 5/6（註冊結果）。
 > - **選頻道／導向**：C→S 5、C→S 9、S→C 7（含錯誤碼字串與 `inet_aton` 位元序 IP）、S→C 10 / 76（解開 `channel2` 頻道表）、S→C 12（`u16[]` 頻道狀態，附 `sub_59DC29` 判定）。
-> - **大廳／準備室**：C→S 6（`uid_v18` / `v23` 票券欄位）、S→C 16（`Lobby_EnterInfo`）＋ **13**（`tabFlags` → stage 11）、C→S **40 / 64 / 75 / 76 / 78 / 80 / 81 / 87 / 95**、S→C 193 / 200 / 210（`fxstock` / `stringtable` / `packagemap`）、S→C 21 / 24 / **78 / 79 / 80 / 81 / 82 / 85（固定遮罩序 01,02,04,08,20,10,40,80）/ 86** / 93 / 104 / 105 / 106 / 107。
-> - **遊戲／MTUDP**：S→C **113**（`Fx.idx` 地圖名前綴與出生點 `sub_4D2A35` 門檻交叉檢查）、**125**、**135**、136、**137 / 138 / 139 / 140 / 141 / 142 / 144 / 145 / 146 / 149 / 151 / 154 / 156 / 165 / 166 / 167 / 170 / 171 / 173 / 174 / 180 / 181 / 190 / 191**、**153**、157、**158**；C→S **107 / 108 / 109 / 110 / 111 / 112 / 113**（依高 nibble 動作分支）/ **120 / 126 / 129 / 130 / 131 / 134 / 136 / 137 / 138 / 141 / 142 / 143 / 145 / 147 / 148 / 149**；UDP datagram 自動區分 **raw 3B `[0,flag,targetSlot]` 打洞**、**type-1 `[1,senderSlot,op,...]`**、**1B `[4]` keepalive** 與 **8B 中繼前綴**（含 **9B** 前綴 keepalive）。
+> - **大廳／準備室**：C→S 6（`uid_v18` / `v23` 票券欄位）、16（公開聊天）、20（密語）、S→C 16（`Lobby_EnterInfo`）＋ **13**（`tabFlags` → stage 11）、**20**（Top-10）、C→S **40 / 64 / 67 / 75 / 76（無密碼 `sub_4C4D93` 0B/1B 與 `CSessionPasswdDlg` 雙變體）/ 78 / 80 / 81 / 86 / 87 / 88 / 89 / 90 / 93 / 95**、S→C 193 / 200 / 210（`fxstock` / `stringtable` / `packagemap`）、S→C 21 / 24 / **78（標出 `count>12` 或 `pageSlot≥12` 之 12×28B 越界）/ 79 / 80（1=WrongPassword, 2=CantJoinRoom）/ 81 / 82 / 85（固定遮罩序 01,02,04,08,20,10,40,80）/ 86** / 93 / 104 / 105 / 106 / 107 / 109 / **112（codes 1..7,9）**。
+> - **遊戲／MTUDP**：S→C **113**（`Fx.idx` 地圖名前綴與出生點 `sub_4D2A35` 門檻交叉檢查）、**125**、**135**、136、**137 / 138 / 139 / 140 / 141（Lucci +2B `multiplier==0` 警示）/ 142 / 144 / 145 / 146 / 149 / 151 / 154（`Game_DrillBoxAck`：`row,col,slot,dir`＋`anim dir+35`）/ 156 / 165 / 166 / 167 / 170 / 171 / 173 / 174 / 180 / 181 / 190 / 191**、**153**、**157**、**158**；C→S **107 / 108 / 109 / 110 / 111 / 112 / 113**（依高 nibble 動作分支，含 `act=0` 現金尾 `u32 msgId`）/ **120 / 123（`Game_DrillBox`）/ 125（`Game_BoxBreakDiag`）/ 126 / 129 / 130 / 131 / 134 / 136 / 137 / 138 / 141 / 142 / 143 / 145 / 147 / 148 / 149**；UDP datagram 自動區分 **raw 3B `[0,flag,targetSlot]` 打洞**、**type-1 `[1,senderSlot,op,...]`**、**1B `[4]` keepalive** 與 **8B 中繼前綴**（含 **9B** 前綴 keepalive）。PCAP／PCAPNG 支援 Ethernet（VLAN/QinQ）、RAW IP（版本 nibble）、DLT 228/229、Linux SLL/SLL2、BSD NULL/LOOP，**IPv4 與 IPv6**（有界延伸標頭走訪，略過非首片分片）。
 >
 > 其餘 opcode 使用 `opcodes.json` 符號追蹤變體進行條件分支探索（未知條件自動比較 take/skip 兩分支，取消耗長度最合理者）。
 
@@ -6327,19 +6400,24 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
    - Stage B 必須依序發送 **189 → 2 → 1 → 53**，全部使用 **Normal Mode 3**；每包為 `u8 hasUpdate`（若 `hasUpdate=0` 表示本地版本已吻合，不帶 SmartStream）。若伺服器資源版本與客戶端相同則送 `0` 即可大幅加速進入登入。
    - 進入遊戲階段後，客戶端發送（C→S）固定為 **Normal Mode 2**，接收（S→C）固定為 **Normal Mode 3**。
 5. **頻道伺服器重連（stage 10 → 11）**：收到 S→C 7 成功後，客戶端關閉登入連線並連往 `(serverIp, serverPort)`；新連線**必須再送一次 Stage A（Connect Mode 0）**，之後客戶端停留在 **stage 10 `CSelectServerStage`**（**不送 Stage B op 0**）：
-   - OnEnter 會送 **C→S 40**：只回 `50 + 20 + 21`，**絕不可回 78/82/85/86**。
-   - 收到 **C→S 6**（以 `(acct[0], uid_v18[0])` 核銷票券）後，依序回 **S→C 16**（台版 `Feat(23)=F`，不可插入額外 byte；**不切 Stage**）＋ **S→C 13（`u8 0`）** 才切換至 **stage 11 `CLobbyStage`**。
-   - 進入 stage 11 後，OnEnter 自動送 **C→S 64(0) + 80(0) + [301]**；此時才回房間目錄 **82** 與在線名單 **78**，並能隨時回應 **C→S 276 / 278 / 281 → S→C 193 / 200 / 210**（僅 `smartstream`，無 `hasUpdate`）。
-6. **確定性錯誤注入測試鉤子**：`emu_server.py` 保留供自動化驗證客戶端錯誤對話框路徑的觸發值：
-   - 登入帳號 `badpass` → S→C 4 `code=1`；`dup` → S→C 4 `code=2`。
-   - C→S 5 `world` = `99 / 98 / 97 / 96` → S→C 7 `code = 0 / 5 / 11 / 4`。
-   - C→S 81 `createFlags = 0xDEAD` → S→C 79 `code=3`（`CantCreateRoom`）。
-   - C→S 76 進入有密碼房而密碼不符 → S→C 80 `code=1`（`WrongPassword`）；房滿或已開局 → `code=2`（`CantJoinRoom`）。
+   - OnEnter 會送 **C→S 40**：只回 **`50 + 20`（Top-10）**，**絕不可回 78/82/85/86**；stage 10 尚無聊天窗，歡迎 **21** 等到 stage 11 OnEnter 的 **64/80/301** 再發。
+   - 收到 **C→S 6**（以 `(acct[0], uid_v18[0])` **一次性核銷**票券）後，依序回 **S→C 16**（台版 `Feat(23)=F`，不可插入額外 byte；**不切 Stage**；同頻道名單 **`count≤12` 且 `pageSlot∈0..11`**，否則覆寫 `sub_5935DC` 的 12×28B 固定陣列）＋ **S→C 13（`u8 0`）** 才切換至 **stage 11 `CLobbyStage`**。
+   - 進入 stage 11 後，OnEnter 自動送 **C→S 64(0) + 80(0) + [301]**；此時才回同 `(world, channel)` 房間目錄 **82**（每頁 50 房 `[start, start+50)`）與在線名單 **78**（自 `startUserIdx` 起最多 12 人），並能隨時回應 **C→S 276 / 278 / 281 → S→C 193 / 200 / 210**（僅 `smartstream`，無 `hasUpdate`）。
+6. **真實守衛驅動的錯誤路徑（已移除所有魔術值後門）**：`emu_server.py` **不再**提供 `badpass`／`dup`／`world=96..99`／`createFlags=0xDEAD` 等硬編碼觸發值；錯誤碼一律由真實狀態檢查產生：
+   - **S→C 4 `code=1`**：主帳號為空白／純空白或含控制字元（op31／op11）。一般合法帳號自動建立伺服器生命週期 `UserProfile`（核發真實遞增 `uid` 與非零 `v23`）。
+   - **S→C 7 `code=0`（`ErrCannotConnect`）**：C→S 5 的 `world` 不存在、`channel` 超出該 world 頻道數，或目標 `(world, channel)` **即時在線人數已達 `capacity`**（預設每頻道 300）。
+   - **op6 直接斷線**：導向票券不存在、**重放**、過期，或回傳 `v23 == 0`。
+   - **S→C 80 `code=1` / `2`**：C→S 76（或 op67）密碼不符 → `1`（`WrongPassword`）；房滿、已開局、目標頻道已滿，或**顯式指定他頻道 `roomId`**（即使本頻道有相同 `room_no` 也**不**回退誤進）→ `2`（`CantJoinRoom`）。
 7. **準備室 → 開局三項必過門檻**（任一失敗都會彈 `InvalidMapReturnToLobby` 或卡載入）：
    - S→C 12 頻道模式低 byte 必須落在 **43..71**（`emu_server.py` 預設 **43**），不可填 0，否則 `sub_59DC29()` 為 False 導致 113 跳過 8 槽迴圈。
-   - S→C 113 的 `str mapName` 必須是 `Fx.idx` 對應 `mapId` 地圖名的非空前綴（由 `bnb_resources.load_map_table()` 自動查表，如 298→`Village00`），且 `spawnCount=8` 必須讓 `j[489+3*k] != -1` 恰好對應佔用槽（空槽 `0xFF`、`val=0xFFFFFFFF`）。
+   - S→C 113 的 `str mapName` 必須是 `Fx.idx` 對應 `mapId` 地圖名的非空前綴（由 `bnb_resources.load_map_table()` 自動查表，如 298→`Village00`），且 `spawnCount=8` 必須讓 `j[489+3*k] != -1` 恰好對應佔用槽（空槽 `0xFF`、`val=0xFFFFFFFF`）；佔用槽 spawn `b3` 送 **`effective_team(slot)`**（FFA `raw[2]==1` 為 `slot`；隊制為隊色，op87 換圖夾取後**先 104 再 109**）。**勿與準備室色號混用**：FFA 下 `CUser` bits byte2／op88／S→C 105 是**服裝色 `0..7`**（`sub_4D315F` 一般模式回傳 `slot`、`sub_4D4434` 更新外觀色），同服裝色的玩家在局內仍是不同 `effective_team`（互為敵方）。
    - S→C 113 的 `CUser` 摘要（`sub_4A42E8`）**不含** S→C 102 才有的尾端 `u32 f43F7`；S→C 135 的 `relayIp` 是 **LE u32（`htonl`）**，而 10×3 候選位址的 IP 是 **BE u32（網路序）**。
-8. **Stage 批次邊界（最常見的卡死根因）**：客戶端會在舊 Stage 把同一次 TCP 讀到的所有封包分派完畢才切換 Stage。因此 **`79/80(0)` 後的 `93+102+104`**、**`113` 後的 `182`**、**`153` 後的 `93+102+104`** 都必須拆到下一批（等 C→S 14 心跳或 event-loop turn；`182` 另加 ~250ms 保底）。MTUDP 打洞包是 **3B `[0,flag,targetSlot]`**（byte 1 非 senderSlot，須靠補集消除或等 type-1 綁定），keepalive 是 **1B `[4]` 且不回 pong**。
+8. **Stage 批次邊界（最常見的卡死根因）**：客戶端會在舊 Stage 把同一次 TCP 讀到的所有封包分派完畢才切換 Stage。因此 **`79/80(0)` 後的 `93+102+104`**、**`113` 後的 `182`**、**`153` 後的完整 8 槽重建（`93→102(佔用)→104(佔用)→103(空槽)→104(房長)→109`）** 都必須拆到下一批（等 C→S 14 心跳或 event-loop turn；`182` 另加 `load_request_delay=0.25s` 保底）。MTUDP 打洞包是 **3B `[0,flag,targetSlot]`**（byte 1 非 senderSlot，須靠補集消除或等 type-1 綁定），keepalive 是 **1B `[4]` 且不回 pong**。
+9. **對局權威實作不可回退的四點**：
+   - **Drill**：C→S **123** `[row,col,(slot<<4)|dir]` → **S→C 154**（**全員含發送者**）；`CGameStage` **沒有** S→C 123 handler。多 HP 箱每次 `-1 HP`；破箱時 `damage_box` 已生成 `itemSeed` 掉寶，**不可再 pop `item_cells` 或發 142/151/181**；`act=0` 已預扣者用 `pre_deducted` 額度不重扣。
+   - **Lucci 拾取**：S→C **141** 在 `f1==0 && f2∈{97,99}` 時尾接 **`(multiplier, pcroomFlag)`**，一般房送 **`(1, 0)`**（`(0,0)` 會讓 `sub_447E6C` 金額乘 0）；`f2=98` 不讀尾 2B。
+   - **移動 vs 護盾**：`act=8`（`0x80|slot`，0B）／`act=9`（`0x90|slot`，**3B** → `sub_4470E1`）是位置同步；`act=10`（`sub_448372`）須先由 `act=0` 使用 **ItemShield 91** 武裝 `shield_pending`；`act=11`（`sub_4483E9`）是**護盾擋下消耗**，非移動鏡像。
+   - **連線衛生**：TX 佇列 `>1 MiB` 停讀、`≤256 KiB` 復讀、`>8 MiB` 斷線；RX 緩衝上限 `MAX_RX_BUFFER = 2 * MAX_FRAME_BYTES`；聊天消毒後 **≤160 字元**（前導 `/` **先**補空白**再**截斷）。
 
 ---
 
@@ -6349,13 +6427,13 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 
 | 項目 | 數量 | 說明 |
 |---|---:|---|
-| C→S 發送函式（`send_sites.json`） | **287** | 掃描 `.text` 所有 `CSendPacket` ctor / reset 呼叫點（`send_scanner.py` 含 `0x5D8174` 節流包裝追蹤；`c2s_extractor2.py` 每點預算 1500 步） |
+| C→S 發送函式（`send_sites.json`） | **287** | 掃描 `.text` 所有 `CSendPacket` ctor / reset 呼叫點（`send_scanner.py` 含 `0x5D8174` 節流包裝追蹤；`c2s_extractor2.py` 每點預算 1500 步 → **284 funcs / 401 packets**） |
 | S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **232 個 S→C opcode**；6 個對話框轉發器精確覆蓋 **19 個 op** |
 | 有效 opcode 總數（0..338 稀疏） | **298** | C→S 181 / S→C 232；雙向皆用 **115** 個、僅 C→S **66** 個、僅 S→C **117** 個（C→S 111/112 全走 `sub_57B69C` 重用封包，由人工 capstone 審計補入） |
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
-| C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 178 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播 |
-| 人工考證語意命名 | **C→S 78 項 / S→C 119 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）、準備室、投票踢人、開局載圖、回合開始、中繼協商（149/147→125）、對局權威鏡像與物件事件（C→S 107–113/120/134/138 ↔ S→C 137–142/144/145/151/154/156/165/167/170/173/174/180/181）、對局控制/不同步回報（126/129–131/136–143/148）、回合結算（153）、離房（78/103/157） |
-| 人工審計線路版面（`verified_layout`） | **TCP C→S 41 個 / TCP S→C 67 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
+| C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 180 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播（**須有 `callers_map.json`**；缺失時 `consolidate.py` 會容錯降級為僅直接歸屬，重建管線請依序執行勿平行 OOM） |
+| 人工考證語意命名 | **C→S 80 項 / S→C 119 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）／快速進房（67）、準備室、投票踢人、開局載圖與 112 錯誤碼、回合開始、中繼協商（149/147→125）、對局權威鏡像與物件事件（C→S 107–113/120/**123→S→C 154 Drill**/134/138 ↔ S→C 137–142/144/145/151/**154 `Game_DrillBoxAck`**/156/165/167/170/173/174/180/181）、對局控制/不同步回報（**125** 箱子診斷／126/129–131/136–143/148）、回合結算（153）與 8 槽重建、離房（78/103/157） |
+| 人工審計線路版面（`verified_layout`） | **TCP C→S 43 個 / TCP S→C 67 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 
@@ -6364,5 +6442,5 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
    - C→S 以 `loop_begin … loop_end` 明確標出迴圈寫入段（如 op 31、op 75）。
    - S→C 若同一欄位 PC 被多個分支重複走訪會去重；帶有 `f#N` 條件的欄位表示「僅當前面第 N 個讀取欄位滿足條件時才存在」。
 3. **`at_*`（vft `+64..+92`）與 `w_*`（vft `+32..+60`）**：`w_*` 是順序追加（內部以目前游標 `pkt+24` 呼叫 `at_*(pos, …)` 再推進游標）。若追蹤結果出現 `at_*`，表示該處直接指定寫入偏移，需以 `args` 第一個參數（游標位置）為準。
-4. **動態 opcode（`op=?`）**：`c2s_extractor2.py` 加入 `State.esp_args`（獨立追蹤 `[esp+disp]`  outgoing args，並在 `add esp, N` 正向下移）後，TCP 動態 opcode 已**全部歸零**（補回 TCP op 3/4 註冊流程與 op 329 拍賣兌換 Lucci）；目前 `dynamic_c2s` 僅剩 **1 個**：`sub_4E9554(this, n0xB)`（UDP 批次輔助函式，opcode 由呼叫者 `0x4E984E / 0x4E98A6 / 0x4E98FE` 以 `n0xB++` 走訪 `this+8` 的 72-byte 結構傳入，其中已解析出 UDP op 1 實例 `0x4E96C7`）。若需補齊其餘動態表項，可用 x64dbg / Frida hook `0x57B628`、`0x57B757`、`0x5AA68F` 錄製真實 `(opcode, mode, body)`，並直接以 `server/bnb_inspect.py` 解析。
+4. **動態 opcode（`op=?`）**：`c2s_extractor2.py` 加入 `State.esp_args`（獨立追蹤 `[esp+disp]` outgoing args，並在 `add esp, N` 正向下移）後，TCP 動態 opcode 已**全部歸零**（補回 TCP op 3/4 註冊流程與 op 329 拍賣兌換 Lucci）；以目前管線（Capstone 5.x）重建後 **`dynamic_c2s = 0`**（284 funcs / 401 packets），UDP 0..4 雙向另由 `UDP_VERIFIED_LAYOUTS`（含 `sub_4E9554` / `sub_4ECF93` 10 項）給出逐位元組定義。若要補考證其餘僅符號追蹤的商城／公會／拍賣封包業務語意，可用 x64dbg / Frida hook `0x57B628`、`0x57B757`、`0x5AA68F` 錄製真實 `(opcode, mode, body)`，並直接以 `server/bnb_inspect.py` 解析。
 5. **少量未命名欄位語意**：第 8、9 章中名稱為 `TCP_C2S_<N>` / `TCP_S2C_<N>` 者，其**欄位型別、順序與台版分支條件皆已從機器碼精確提取**，僅業務命名尚未逐一人工考據；可搭配每筆列出的 `呼叫者位址 / 類別` 與 `csysstr 線索` 在 `CA.exe.c` 中對照（函式位址即為 `//----- (00XXXXXX) -----` 標頭）。

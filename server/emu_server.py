@@ -38,18 +38,21 @@ Implements the wire state machine verified against CA.exe (TW build):
                   Authoritative stage-13 TCP mirrors (grid row 0..12, col 0..14):
                     C->S 107 bomb place/kick-throw -> S->C 138 (ALL; assigns u16 bombKey,
                              idempotent per (slot,bombId); sender binds local prediction)
-                    C->S 109 bomb stuck/dart delay=0 -> S->C 137 kind=1 (ALL; detonate once)
+                    C->S 109 bomb stuck/dart delayMs=0 -> S->C 137 kind=1 (ALL; detonate once)
                     C->S 110 push ground object     -> S->C 140 (ALL incl. sender; unpredicated)
-                    C->S 112 kick touch [slot,col,row] -> S->C 139 [slot|dir<<4,key,row,col] (ALL)
+                    C->S 112 kick touch [slot,row,col] -> S->C 139 [slot|dir<<4,key,row,col] (ALL)
                     C->S 120 dart throw             -> S->C 145 (OTHERS only; sender predicted)
                     C->S 111 item pickup [slot,instId,typeId] -> S->C 141 (ALL; BomberAttr-capped
-                             stats, Lucci/active/ride autofill, +2B 0,0 when ItemAttr f2 in 97/99)
+                             stats, Lucci/active/ride autofill, +2B (mult,pcroom)=(1,0) when f2 in 97/99)
+                    C->S 123 Drill box [row,col,slot<<4|dir] -> S->C 154 (ALL incl. sender)
                     C->S 142 GreenDevil/mode scatter [slot,instId,row,col] -> S->C 181 (ALL)
-                    C->S 126 needle on bubble [targetSlot] -> consume needle -> S->C 144 act=3
-                             flag=1 (ALL, teammate) or act=4 + 158 (ALL, enemy)
-                    C->S 113 player action            -> S->C 144 (act=2 enter bubble, act=3 escape
-                             ALIVE re-packed 2B->1B to OTHERS; act=4 victim DEATH report -> validate
-                             {row,col,instId} scatter -> S->C 144 act=4 + S->C 158 to ALL -> 153)
+                    C->S 126 ghost contact [ghostSlot 0..7] -> one-way log (no S->C 126)
+                    C->S 113 player action            -> S->C 144 (act=2 enter bubble; act=3 escape
+                             ALIVE re-packed 2B->1B to OTHERS, requires trapped + valid rescuer
+                             or held ItemNiddle(86); act=4 victim DEATH report -> validate
+                             {row,col,instId} scatter (NO stat deduction) -> 144 act=4 + 158 to ALL
+                             -> 153; act=12 CpNiddle(94) / act=14 skinNeedle(95..105) / act=15
+                             RescueCoin(106, f2002==14, alive untrapped, NOT self-revive))
 
   [MTUDP relay listener :8521 UDP (or --udp-port)]
    12. Datagrams: [u8 len][inner][u8 crc8(poly 0x07, residue 0)]      [sub_693100/693D70]
@@ -129,6 +132,45 @@ GAME_START_ERRORS = {
 }
 # C->S op 14 variants seen in golden vectors: 4 bytes (t_ms) or 8 bytes (t_ms, ctr).
 
+# Transport / robustness limits.
+MAX_RX_BUFFER = 2 * bc.MAX_FRAME_BYTES  # tolerate at most two max-size frames in flight
+WRITE_HIGH_WATER_BYTES = 1 << 20        # pause socket reads when outbound queue exceeds 1 MiB
+WRITE_LOW_WATER_BYTES = 256 << 10       # resume reads once outbound queue drains below 256 KiB
+WRITE_ABORT_BYTES = 8 << 20             # unresponsive consumer (>8 MiB queued) -> disconnect
+LOAD_TIMEOUT_SEC = 20.0                 # max wait for C->S 145 after S->C 182 before dropping loader
+STATUS_TICK_SEC = 0.25                  # authoritative status-timer tick (sub_4503B5 mirror)
+ACTIVE_CREDIT_TTL = 2.0                 # 113 act=0 -> 200ms-flushed op120 / op107|0x40 grace window
+MIN_PUSH_INTERVAL_SEC = 0.15            # sub_4EE0B1 requires >5 frames (~0.17s) walking into a box
+MAX_CHAT_CHARS = 160
+LOBBY_USER_PAGE_SIZE = 12   # sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector
+LOBBY_ROOM_PAGE_SIZE = 50   # sub_4A48F2 lobby room directory page size
+
+
+def sanitize_chat_text(text: str, max_chars: int = MAX_CHAT_CHARS) -> str:
+    """Prevent S->C 21 ('sub_4B070C') prefix injection and control-char abuse.
+
+    If the first string of S->C 21 starts with '//', the client reads a SECOND string that normal
+    chat packets do not carry -> packet desync/crash. Strip control chars and neutralize leading '/'.
+    """
+    cleaned = "".join(ch for ch in text if ch >= " " and ch != "\x7f").strip()
+    if cleaned.startswith("/"):
+        cleaned = " " + cleaned
+    return cleaned[:max_chars]
+
+
+@dataclass
+class UserProfile:
+    """Per-account server-lifetime profile (replaces hardcoded grade/exp/lucci summaries)."""
+    account: str
+    uid: int
+    nick: str
+    grade: int = 1
+    exp: int = 0
+    lucci: int = 500
+    wins: int = 0
+    losses: int = 0
+    cash_items: Dict[int, int] = field(default_factory=dict)
+
 
 def ip_to_wire_u32(ip: str) -> int:
     """x86 in_addr dword passed to connect(): wire bytes MUST equal socket.inet_aton(ip).
@@ -162,6 +204,7 @@ class Session:
     team: int = 0
     ready: bool = False
     need_prepare_sync: bool = False  # 93/102/104 full state deferred until client is in stage 12
+    clear_empty_slots: bool = False  # post-153 full 8-slot wipe (sub_4F2D1A destroyed CUsers)
     load_req_sent: bool = False  # S->C 182 sent (must happen after client enters stage 13)
     load_ack: bool = False
     udp_addr: Optional[Tuple[str, int]] = None
@@ -169,6 +212,10 @@ class Session:
     udp_timeouts: int = 0
     closed: bool = False
     s2c_mode: int = 3  # sub_5D86DD calls CPacketSocket::sub_6999F0(3) after Stage A
+    welcome_sent: bool = False  # stage-11 welcome chat must NOT fire during stage-10 op40
+    profile: Optional[UserProfile] = None
+    read_paused: bool = False
+    _drain_task: Optional[asyncio.Task] = None
 
     @property
     def peer_ip(self) -> str:
@@ -177,12 +224,58 @@ class Session:
     def send_body(self, body: bytes, mode: int = 2, is_connect: bool = False) -> None:
         if self.closed or self.writer.is_closing():
             return
+        transport = self.writer.transport
+        queued = transport.get_write_buffer_size()
+        if queued > WRITE_ABORT_BYTES:
+            LOG.warning("[%s/%s] outbound buffer %dB exceeds %dB; dropping slow consumer",
+                        self.peer, self.role, queued, WRITE_ABORT_BYTES)
+            self.closed = True
+            transport.abort()
+            return
         frame = bc.build_frame(body, mode, self.crypto, is_connect=is_connect)
         op = body[0] if is_connect else struct.unpack_from(">H", body, 0)[0]
-        LOG.info("[%s/%s] S->C op=%d (0x%02X) mode=%d %s ctrS_next=%d len=%d",
-                 self.peer, self.role, op, op, mode, "connect" if is_connect else "normal",
-                 self.crypto.ctr_s, len(frame))
+        LOG.debug("[%s/%s] S->C op=%d (0x%02X) mode=%d %s ctrS_next=%d len=%d",
+                  self.peer, self.role, op, op, mode, "connect" if is_connect else "normal",
+                  self.crypto.ctr_s, len(frame))
         self.writer.write(frame)
+        if not self.read_paused and transport.get_write_buffer_size() > WRITE_HIGH_WATER_BYTES:
+            try:
+                transport.pause_reading()
+                self.read_paused = True
+                self._ensure_drain_task()
+            except (NotImplementedError, RuntimeError):
+                pass
+
+    def _ensure_drain_task(self) -> None:
+        if self._drain_task is not None and not self._drain_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _watch_drain() -> None:
+            transport = self.writer.transport
+            try:
+                while not self.closed and not self.writer.is_closing():
+                    if transport.get_write_buffer_size() <= WRITE_LOW_WATER_BYTES:
+                        break
+                    await asyncio.sleep(0.05)
+            finally:
+                if self.read_paused and not self.closed and not self.writer.is_closing():
+                    try:
+                        transport.resume_reading()
+                    except (NotImplementedError, RuntimeError):
+                        pass
+                self.read_paused = False
+
+        self._drain_task = loop.create_task(_watch_drain())
+
+    def cancel_async_tasks(self) -> None:
+        if self._drain_task is not None:
+            self._drain_task.cancel()
+            self._drain_task = None
+        self.read_paused = False
 
     def send_packet(self, w: bc.PacketWriter) -> None:
         self.send_body(w.body(), w.mode, w.is_connect)
@@ -209,6 +302,16 @@ class BombState:
     alive: bool = True
     fuse_handle: Optional[asyncio.TimerHandle] = None  # fallback fuse (cancelled on op109 / wave)
     sliding_dir: int = -1  # -1 at rest; 0=Left, 1=Up, 2=Right, 3=Down while kicked (S->C 139)
+    # Bomb template shape fields (sub_4E61E3): 0=cross, 1=single ray(line_dir), 2=outer ring.
+    shape: int = 0
+    line_dir: int = 0
+    solid_square: bool = False  # bomb+368 != 0 -> filled (2p+1)^2 square
+    ring_power: int = 0
+    remote: bool = False        # flags&0x40 RemoteBomb(119): separate pool, no auto fuse
+    thrown: bool = False        # flags&0x20 thrown bomb (5B ext)
+    last_kicker: int = -1       # slot that most recently kicked/threw this bomb (op109 authority)
+    last_touch_at: float = 0.0
+    exploded_at: float = 0.0    # monotonic time when consumed/exploded (for late-ack pruning)
 
 
 @dataclass
@@ -221,6 +324,8 @@ class BoxState:
     obj_key: int = -1      # MovableBox key (row-major index); -1 for FixedBox
     inst_id: int = -1      # pre-assigned CItemBoxOwner slot (0..124), or -1 if empty
     type_id: int = -1      # CItemAttr index (dword_929D70 stride 244B), or -1 if empty
+    hp: int = 1            # TileInfo d[1] or 1 (StrongBox01=5, StrongBox02=2); -1 per hit
+    max_hp: int = 1
 
 
 @dataclass
@@ -256,15 +361,25 @@ class Room:
     round_started: bool = False
     map_id: int = 298
     map_name: str = "Village00"
+    world: int = 1
+    channel: int = 0
     round_deadline_handle: Optional[asyncio.TimerHandle] = None
     round_end_handle: Optional[asyncio.TimerHandle] = None
+    load_deadline_handle: Optional[asyncio.TimerHandle] = None
+    tick_handle: Optional[asyncio.TimerHandle] = None
     round_ending: bool = False
+    team_mode: bool = False       # map_data.is_team_map (Map/* raw[2] > 1); False = FFA
+    lucci_multiplier: int = 1     # S->C 141 extra2 byte0 (sub_447E6C a6; 1 = normal)
+    lucci_pcroom: int = 0         # S->C 141 extra2 byte1 (n8b != 0 -> PCRoom FX)
     # Directed edges (from_slot, to_slot) where from_slot has enabled the 8B-prefixed relay copy
     # toward to_slot (CUDPPeer+76=1 via local op149 sub_5ECBF0 or remote S->C 125).
     relay_links: Set[Tuple[int, int]] = field(default_factory=set)
     # Authoritative stage-13 state (reset on every round start / end).
     map_data: Optional[bmap.MapData] = None
-    static_cells: Set[Tuple[int, int]] = field(default_factory=set)  # indestructible kind==1 (w x h expanded)
+    static_cells: Set[Tuple[int, int]] = field(default_factory=set)  # +114996 (ground hard + kind1)
+    object_static_cells: Set[Tuple[int, int]] = field(default_factory=set)  # +98616 kind==1 part
+    passable_tiles: Dict[Tuple[int, int], bmap.TileInfo] = field(default_factory=dict)
+    burnable_cells: Set[Tuple[int, int]] = field(default_factory=set)  # unburned Herb/Plant cells
     item_seed: int = 0  # u32 sent in S->C 113 before mapId -> CItemBoxOwner LCG seed (j[1746])
     initial_teams: Set[int] = field(default_factory=set)
     had_multiple_players: bool = False
@@ -286,6 +401,16 @@ class Room:
     player_pos: Dict[int, Tuple[int, int]] = field(default_factory=dict)  # slot -> (px, py)
     player_stats: Dict[int, bsim.PlayerLoadout] = field(default_factory=dict)
     pickup_rng: random.Random = field(default_factory=random.Random)
+    # One-time deferred-packet credits granted by immediate C->S 113 act=0 for 200ms-flushed
+    # C->S 120 (Dart) and C->S 107|0x40 (RemoteBomb): (slot, use_action) -> monotonic expiry.
+    active_credits: Dict[Tuple[int, int], float] = field(default_factory=dict)
+    # C->S 123 Drill is sent BEFORE C->S 113 act=0 (sub_44E498 runs sub_586205 first): deduct on
+    # 123 and record (slot, typeId) -> expiry so the trailing 113 act=0 does not double-deduct.
+    pre_deducted: Dict[Tuple[int, int], float] = field(default_factory=dict)
+    last_dart_at: Dict[int, float] = field(default_factory=dict)
+    last_push_at: Dict[int, float] = field(default_factory=dict)
+    greendevil_allow: Dict[int, float] = field(default_factory=dict)
+    box_reports: Set[Tuple[int, int, int, int]] = field(default_factory=set)  # C->S 125 dedup
 
     def free_slot(self) -> int:
         for s in range(self.max_slots):
@@ -304,6 +429,38 @@ class Room:
             if b.fuse_handle is not None:
                 b.fuse_handle.cancel()
                 b.fuse_handle = None
+
+    def cancel_round_handles(self) -> None:
+        for attr in ("round_deadline_handle", "round_end_handle",
+                     "load_deadline_handle", "tick_handle"):
+            h = getattr(self, attr)
+            if h is not None:
+                h.cancel()
+                setattr(self, attr, None)
+
+    def max_players(self) -> int:
+        if self.map_data is not None:
+            return min(self.max_slots, self.map_data.max_players)
+        return self.max_slots
+
+    def effective_team(self, slot: int) -> int:
+        """Team byte sent in S->C 113 b3 -> CGOBomber+92 (sub_4F3D22 rescue vs enemy pop).
+
+        On FFA maps (Map/* raw[2] == 1) prepare byte2 is just outfit color 0..7 (sub_4D4434), so
+        every player MUST receive a distinct team id (slot) in-game; sending outfit color here
+        would make same-color players 'rescue' instead of pop each other (sub_4F3D22).
+        """
+        m = self.members.get(slot)
+        if m is None:
+            return -1
+        return (m.team & 0x1F) if self.team_mode else slot
+
+    def grant_credit(self, slot: int, use_action: int, now: float) -> None:
+        self.active_credits[(slot, use_action)] = now + ACTIVE_CREDIT_TTL
+
+    def consume_credit(self, slot: int, use_action: int, now: float) -> bool:
+        exp = self.active_credits.pop((slot, use_action), None)
+        return exp is not None and exp > now
 
     def cancel_bubble_timer(self, slot: int) -> None:
         h = self.bubble_timers.pop(slot, None)
@@ -324,8 +481,10 @@ class Room:
             self.player_stats[slot] = st
         return st
 
-    def live_bomb_count(self, slot: int) -> int:
-        return sum(1 for b in self.bombs.values() if b.alive and b.owner_slot == slot)
+    def live_bomb_count(self, slot: int, remote: Optional[bool] = None) -> int:
+        return sum(1 for b in self.bombs.values()
+                   if b.alive and b.owner_slot == slot
+                   and (remote is None or b.remote == remote))
 
     def reset_round_state(self, map_data: Optional[bmap.MapData] = None, item_seed: int = 0,
                           catalog: Optional[bsim.ItemCatalog] = None,
@@ -347,17 +506,33 @@ class Room:
         self.player_pos.clear()
         self.player_stats.clear()
         self.static_cells.clear()
+        self.object_static_cells.clear()
+        self.passable_tiles.clear()
+        self.burnable_cells.clear()
+        self.active_credits.clear()
+        self.pre_deducted.clear()
+        self.last_dart_at.clear()
+        self.last_push_at.clear()
+        self.greendevil_allow.clear()
+        self.box_reports.clear()
         self.initial_teams.clear()
         self.had_multiple_players = False
         self.round_ending = False
         self.map_data = map_data
+        self.team_mode = bool(map_data is not None and map_data.is_team_map)
         self.item_seed = item_seed & 0xFFFFFFFF
         self.pickup_rng = random.Random((self.item_seed ^ 0x9E3779B9) & 0xFFFFFFFF)
+        for s, m in self.members.items():
+            attr = bombers.get(m.char_id) if bombers is not None else bsim.DEFAULT_BOMBER_ATTR
+            loadout = bsim.PlayerLoadout.from_bomber(attr, m.char_id)
+            if m.profile is not None:
+                loadout.cash_items = {k: v for k, v in m.profile.cash_items.items() if v > 0}
+            self.player_stats[s] = loadout
         if map_data is not None:
-            for s, m in self.members.items():
-                attr = bombers.get(m.char_id) if bombers is not None else bsim.DEFAULT_BOMBER_ATTR
-                self.player_stats[s] = bsim.PlayerLoadout.from_bomber(attr, m.char_id)
             self.static_cells = set(map_data.static_cells)
+            self.object_static_cells = set(map_data.object_static_cells)
+            self.passable_tiles = dict(map_data.passable_tiles)
+            self.burnable_cells = set(map_data.burnable_cells)
             plan = (bsim.plan_map_drops(map_data, catalog, self.item_seed)
                     if catalog is not None and len(catalog) else None)
             for mb in map_data.boxes.values():
@@ -366,7 +541,7 @@ class Room:
                 tid = pre.type_id if pre is not None else -1
                 self.boxes[(mb.row, mb.col)] = BoxState(
                     row=mb.row, col=mb.col, tile_id=mb.tile_id, movable=mb.movable,
-                    obj_key=mb.obj_key, inst_id=iid, type_id=tid)
+                    obj_key=mb.obj_key, inst_id=iid, type_id=tid, hp=mb.hp, max_hp=mb.hp)
             for box in map_data.movable_boxes.values():
                 self.ground_objects[(box.row, box.col)] = GroundObjectState(
                     obj_key=box.obj_key, row=box.row, col=box.col,
@@ -387,6 +562,18 @@ class Room:
         """Blocks movement/placement/sliding: static wall OR still-unbroken box (sub_4E27BF)."""
         return self.is_hard_blocked(row, col) or (row, col) in self.boxes
 
+    def passable_entry_ok(self, row: int, col: int, from_dir: Optional[int] = None,
+                          mask: str = "walk") -> bool:
+        """Check CGOTilePassable direction bytes when entering (row, col) from `from_dir`."""
+        ti = self.passable_tiles.get((row, col))
+        if ti is None or not ti.directional:
+            return True
+        dirs = (ti.walk_dirs if mask == "walk"
+                else ti.slide_dirs if mask == "slide" else ti.blast_dirs)
+        if from_dir is None:
+            return any(dirs)
+        return dirs[from_dir ^ 2]
+
     def spawn_item(self, inst_id: int, type_id: int, row: int, col: int) -> Optional[DroppedItemState]:
         if not (0 <= inst_id < MAX_INST_ID) or inst_id in self.picked_items:
             return None
@@ -406,7 +593,7 @@ class Room:
         return st
 
     def break_box(self, row: int, col: int) -> Optional[DroppedItemState]:
-        """sub_45DA62 / sub_45DB25 (hp==1): clear blocker + spawn pre-assigned drop if active."""
+        """Destroy box immediately: clear +98616/+112656 blocker + spawn pre-assigned drop."""
         box = self.boxes.pop((row, col), None)
         if box is None:
             return None
@@ -414,6 +601,20 @@ class Room:
         if 0 <= box.inst_id < MAX_INST_ID and box.inst_id not in self.picked_items:
             return self.spawn_item(box.inst_id, box.type_id, row, col)
         return None
+
+    def damage_box(self, row: int, col: int, amount: int = 1
+                   ) -> Tuple[bool, Optional[DroppedItemState], int]:
+        """sub_45DA62 / sub_45DB25: -1 HP per wave/drill (anim=14 while hp>0; break at hp<=0).
+
+        Returns (destroyed, spawned_drop, remaining_hp).
+        """
+        box = self.boxes.get((row, col))
+        if box is None:
+            return False, None, 0
+        box.hp = max(0, box.hp - max(1, amount))
+        if box.hp > 0:
+            return False, None, box.hp
+        return True, self.break_box(row, col), 0
 
     @staticmethod
     def cell_of_px(px: int, py: int) -> Tuple[int, int]:
@@ -448,8 +649,18 @@ class Room:
                 return b
         return None
 
-    def live_bomb_count(self, slot: int) -> int:
-        return sum(1 for b in self.bombs.values() if b.alive and b.owner_slot == slot)
+    def prune_dead_bombs(self, now: Optional[float] = None,
+                         grace: float = 5.0) -> None:
+        """Reap exploded bombs after a retransmit grace window so late op107 flushes re-ACK
+        instead of allocating a duplicate bomb."""
+        t = time.monotonic() if now is None else now
+        dead = [k for k, b in self.bombs.items()
+                if not b.alive and b.exploded_at > 0.0 and (t - b.exploded_at) >= grace]
+        for k in dead:
+            self.bombs.pop(k, None)
+            self.predicted_bombs = {
+                sk: pk for sk, pk in self.predicted_bombs.items() if pk != k
+            }
 
 
 class MtudpRelayProtocol(asyncio.DatagramProtocol):
@@ -790,6 +1001,9 @@ class BnBServer:
         self.auto_start = auto_start
         self.next_uid = 1001
         self.next_room_id = 1
+        self.load_timeout = LOAD_TIMEOUT_SEC
+        # Server-lifetime account profiles keyed by primary account id.
+        self.profiles: Dict[str, UserProfile] = {}
         # One-shot transfer tickets keyed by (primary_account, uid) — both values are known to
         # the real client from S->C 4 (v19 acct, v18 uid) and echoed in C->S 6 (sub_5D893D).
         self.tickets: Dict[Tuple[str, int], dict] = {}
@@ -837,16 +1051,17 @@ class BnBServer:
         self._refresh_resource_versions()
 
         # Channel list pushed via S->C 10 / 76 (channel2_001.ssd LE payload, sub_5D3D3F).
+        # Entry 0 uses the operator-configured --channel-name; population is computed live
+        # from channel_sessions (never hardcoded 12/3/58/0).
         self.channels = [
-            {"name": "新手頻道 1", "world": 1, "capacity": 300, "population": 12, "f37900": 1},
-            {"name": "新手頻道 2", "world": 1, "capacity": 300, "population": 3, "f37900": 1},
-            {"name": "自由頻道 1", "world": 2, "capacity": 300, "population": 58, "f37900": 0},
+            {"name": channel_name, "world": 1, "capacity": 300, "population": 0, "f37900": 1},
+            {"name": "新手頻道 2", "world": 1, "capacity": 300, "population": 0, "f37900": 1},
+            {"name": "自由頻道 1", "world": 2, "capacity": 300, "population": 0, "f37900": 0},
             {"name": "自由頻道 2", "world": 2, "capacity": 300, "population": 0, "f37900": 0},
         ]
-        self.channel_payload = br.encode_channel_list(self.channels)
-        self.channel_version = br.resource_version(self.channel_payload)
         # Low byte = channel mode (sub_59DBD9): 43 = standard 8-slot open channel.
         self.channel_statuses = [CHANNEL_MODE_NORMAL] * len(self.channels)
+        self._refresh_channels()
 
         # Lobby resource tables compared inside S->C 16 (sub_4BB82A).
         # Client requests: 276 -> S2C 193 (fxstock.ini), 278 -> S2C 200 (stringtable.ini),
@@ -859,6 +1074,47 @@ class BnBServer:
             278: (200, stringtable if stringtable is not None else br.encode_stringtable([])),
             281: (210, packagemap if packagemap is not None else br.empty_u16_table()),
         }
+
+    def _refresh_channels(self) -> None:
+        counts: Dict[Tuple[int, int], int] = {}
+        for s in self.channel_sessions:
+            if s.logged_in and not s.closed:
+                key = (s.world, s.channel)
+                counts[key] = counts.get(key, 0) + 1
+        world_seen: Dict[int, int] = {}
+        for ch in self.channels:
+            w = int(ch["world"])
+            ch_idx = world_seen.get(w, 0)
+            world_seen[w] = ch_idx + 1
+            ch["population"] = min(int(ch["capacity"]), counts.get((w, ch_idx), 0))
+        self.channel_payload = br.encode_channel_list(self.channels)
+        self.channel_version = br.resource_version(self.channel_payload)
+
+    def channel_entry(self, world: int, channel: int) -> Optional[dict]:
+        for ch in self.channels:
+            if int(ch["world"]) == world:
+                # channel index is per-world (sub_56AF39 / sub_5D3D3F world grouping)
+                world_chs = [c for c in self.channels if int(c["world"]) == world]
+                if 0 <= channel < len(world_chs):
+                    return world_chs[channel]
+                return None
+        return None
+
+    def channel_title(self, world: int, channel: int) -> str:
+        ent = self.channel_entry(world, channel)
+        if ent is not None:
+            return str(ent["name"])
+        return self.channel_name if (world, channel) == (1, 0) else f"World{world}-Ch{channel}"
+
+    def profile_for(self, account: str, nick: Optional[str] = None) -> UserProfile:
+        prof = self.profiles.get(account)
+        if prof is None:
+            prof = UserProfile(account=account, uid=self.alloc_uid(),
+                               nick=nick or account)
+            self.profiles[account] = prof
+        elif nick and prof.nick != nick:
+            prof.nick = nick
+        return prof
 
     def _build_multisvr(self) -> bytes:
         return br.encode_multisvr(
@@ -914,12 +1170,11 @@ class BnBServer:
 
     def close_udp(self) -> None:
         for room in self.rooms.values():
-            if room.round_deadline_handle is not None:
-                room.round_deadline_handle.cancel()
-                room.round_deadline_handle = None
-            if room.round_end_handle is not None:
-                room.round_end_handle.cancel()
-                room.round_end_handle = None
+            room.cancel_round_handles()
+            room.cancel_bomb_timers()
+            room.cancel_bubble_timers()
+        for sess in list(self.channel_sessions):
+            sess.cancel_async_tasks()
         if self.udp_transport is not None:
             self.udp_transport.close()
             self.udp_transport = None
@@ -955,6 +1210,21 @@ class BnBServer:
                 LOG.warning("Attr/BomberAttr unavailable (%s); using default C00 stat caps", exc)
         return self.bomber_catalog
 
+    def _resolve_char_id(self, val: int) -> Optional[int]:
+        """Validate/normalize a wire character id against Attr/BomberAttr row count (TW: 0..10).
+
+        12 is the lobby 'random character' sentinel; resolve it server-side via _item_rng so all
+        clients receive ONE concrete valid row index in S->C 106 / S->C 113 (sub_4F5263 indexes
+        dword_929A78 + 408*charId directly). Out-of-range ids return None instead of reading OOB.
+        """
+        cat = self._load_bomber_catalog()
+        n = len(cat.rows) if cat is not None else 8  # sub_5C6BA5 identity range when Fx is absent
+        if n <= 0:
+            return None
+        if val == 12:
+            return self._item_rng.randrange(n)
+        return val if 0 <= val < n else None
+
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                             role: str = "login") -> None:
         peername = writer.get_extra_info("peername")
@@ -968,7 +1238,13 @@ class BnBServer:
                 if not data:
                     break
                 sess.rx_buf += data
+                if len(sess.rx_buf) > MAX_RX_BUFFER:
+                    LOG.warning("[%s/%s] rx_buf %dB exceeds %dB; closing",
+                                peer, role, len(sess.rx_buf), MAX_RX_BUFFER)
+                    break
                 await self.drain_frames(sess)
+                if sess.closed:
+                    break
         except (BrokenPipeError, ConnectionResetError) as exc:
             LOG.debug("[%s/%s] peer closed socket: %s", peer, role, exc)
         except (bc.PacketCodecError, ConnectionError, asyncio.IncompleteReadError) as exc:
@@ -977,6 +1253,7 @@ class BnBServer:
             LOG.exception("[%s/%s] unhandled server error; closing connection", peer, role)
         finally:
             sess.closed = True
+            sess.cancel_async_tasks()
             was_channel_member = sess in self.channel_sessions
             try:
                 self.leave_room(sess, broadcast=True)
@@ -984,6 +1261,7 @@ class BnBServer:
                 LOG.debug("[%s/%s] cleanup write skipped: %s", peer, role, exc)
             self.channel_sessions.discard(sess)
             if was_channel_member:
+                self._refresh_channels()
                 self.broadcast_lobby_user_list(exclude=sess)
             LOG.info("[%s/%s] disconnected", peer, role)
             writer.close()
@@ -1010,12 +1288,14 @@ class BnBServer:
             frame = bytes(sess.rx_buf[:total])
             del sess.rx_buf[:total]
             pkt = bc.parse_frame(frame, 2, sess.crypto, is_connect=False)
-            LOG.info("[%s/%s] C->S op=%d (0x%02X) phase=%s ctr=%d payload=%dB",
-                     sess.peer, sess.role, pkt.opcode, pkt.opcode, sess.phase, pkt.ctr, len(pkt.payload))
+            LOG.debug("[%s/%s] C->S op=%d (0x%02X) phase=%s ctr=%d payload=%dB",
+                      sess.peer, sess.role, pkt.opcode, pkt.opcode, sess.phase, pkt.ctr, len(pkt.payload))
             if sess.role == "login":
                 await self.dispatch_login(sess, pkt)
             else:
                 await self.dispatch_channel(sess, pkt)
+            if sess.closed:
+                return
 
     # ------------------------------------------------------------------
     # Login server (:8510)
@@ -1048,7 +1328,7 @@ class BnBServer:
             for _ in range(min(count, 2)):
                 acct = r.encstring_bytes(0x11223344).decode("cp950", errors="replace")
                 secret = r.encstring_bytes(0x44332211).decode("cp950", errors="replace")
-                sess.accounts.append(acct)
+                sess.accounts.append(acct.strip()[:32])
                 LOG.info("[%s] op31 account=%r secret_len=%d", sess.peer, acct, len(secret))
             return
 
@@ -1057,10 +1337,12 @@ class BnBServer:
             token = r.encstring_bytes(0xAABBCCDD).decode("cp950", errors="replace")
             mac16 = r.raw(16)
             login_flag = r.u32()
-            LOG.info("[%s] op11 web-auth gi=%r token=%r mac=%s flag=%d",
-                     sess.peer, gi_blob, token, mac16.hex(), login_flag)
+            # Never log raw web tokens or MACs at INFO level (credential hygiene).
+            LOG.info("[%s] op11 web-auth gi_len=%d token_len=%d mac_len=%d flag=%d",
+                     sess.peer, len(gi_blob), len(token), len(mac16), login_flag)
             if not sess.accounts:
-                sess.accounts = [token or "webuser"]
+                fallback = "".join(ch for ch in token if ch.isalnum() or ch in "_-")[:32]
+                sess.accounts = [fallback or f"webuser_{self.next_uid}"]
             await self.send_login_success(sess)
             return
 
@@ -1069,6 +1351,7 @@ class BnBServer:
             # S->C 76 (sub_4B945F): u32 hashEcho MUST equal sub_5D3C81() at RX time.
             # +48140 is only recomputed in sub_5D3BFC, NOT by S->C 10, so echo client_hash verbatim.
             client_hash = r.u32()
+            self._refresh_channels()
             if sess.channel_pushed:
                 # S->C 10 already wrote channel2_%03d%s.ssd to disk; hasUpdate=0 reloads local cache.
                 w = bc.PacketWriter(76, sess.s2c_mode).u32(client_hash).u8(0)
@@ -1087,29 +1370,26 @@ class BnBServer:
             world = r.u8()
             channel = r.u32()
             LOG.info("[%s] op5 Channel_Select world=%d channel=%d", sess.peer, world, channel)
+            self._refresh_channels()
+            entry = self.channel_entry(world, channel)
             code = 1  # any code not in REDIRECT_ERRORS means success
-            if world == 99:
-                code = 0    # ErrCannotConnect
-            elif world == 98:
-                code = 5    # ErrServerNotActive
-            elif world == 97:
-                code = 11   # ErrCheckingServer
-            elif world == 96:
-                code = 4    # ErrVersionMisMatch
+            if entry is None or int(entry["population"]) >= int(entry["capacity"]):
+                code = 0  # ErrCannotConnect (unknown world/channel or full)
             w = bc.PacketWriter(7, sess.s2c_mode).u8(code)
             if code not in REDIRECT_ERRORS:
-                w.u8(world or 1)
+                w.u8(world)
                 w.u32(channel)
                 w.u32(ip_to_wire_u32(self.redirect_ip))  # inet_aton bytes on wire!
                 w.u16(self.redirect_port)
-                sess.world = world or 1
+                sess.world = world
                 sess.channel = channel
                 ticket = self.tickets.get((sess.accounts[0], sess.uid))
                 if ticket is not None:
                     ticket["world"] = sess.world
                     ticket["channel"] = channel
             else:
-                LOG.info("[%s] op5 injected redirect error %d (%s)", sess.peer, code, REDIRECT_ERRORS[code])
+                LOG.info("[%s] op5 redirect rejected code=%d (world=%d ch=%d)",
+                         sess.peer, code, world, channel)
             sess.send_packet(w)
             return
 
@@ -1149,20 +1429,21 @@ class BnBServer:
     async def send_login_success(self, sess: Session) -> None:
         """S->C op 4 (sub_567400 -> sub_566E08) for TW (Feat(6)=F, Feat(9)=T, Region(KR)=F)."""
         if not sess.accounts:
-            sess.accounts = ["player1"]
-        n_acct = len(sess.accounts)
-        if sess.accounts[0] == "badpass":
             sess.send_packet(bc.PacketWriter(4, sess.s2c_mode).u8(1))
             return
-        if sess.accounts[0] == "dup":
-            sess.send_packet(bc.PacketWriter(4, sess.s2c_mode).u8(2))
+        primary = sess.accounts[0].strip()[:32]
+        if not primary or any(ord(c) < 0x20 for c in primary):
+            LOG.warning("[%s] login rejected: empty/invalid primary account", sess.peer)
+            sess.send_packet(bc.PacketWriter(4, sess.s2c_mode).u8(1))
             return
-
-        # Reuse the existing UID when the same account logs in again (e.g. return from channel).
-        existing = self._find_channel_user(sess.accounts[0])
-        sess.uid = existing.uid if existing is not None else self.alloc_uid()
-        sess.nick = sess.accounts[0]
+        sess.accounts[0] = primary
+        n_acct = len(sess.accounts)
+        prof = self.profile_for(primary)
+        sess.profile = prof
+        sess.uid = prof.uid
+        sess.nick = prof.nick
         sess.logged_in = True
+        self._refresh_channels()
         # sub_566E08 per-account loop:
         #   v18 -> sub_5D92B6 (local UID, read back by sub_5D92A8 in C->S 6!)
         #   v23 -> sub_5D9300 (if 0 for ANY account, sub_5D941A(n0xB_0, 0) clears v60!)
@@ -1238,36 +1519,44 @@ class BnBServer:
             primary = accts[0] if accts else ("guest", 0, 1)
             # One-shot pop prevents ticket-table leaks across reconnects.
             self._prune_tickets()
-            ticket = self.tickets.pop((primary[0], primary[1]), None)
-            LOG.info("[%s] op6 Channel_TransferAuth accts=%s flag=%d client_sk=(%08X,%08X) ticket=%s",
-                     sess.peer, [(a[0], a[1]) for a in accts], flag, sk1, sk2,
-                     "MATCH" if ticket else "open-accept")
-            if ticket:
-                sess.uid = ticket["uid"]
-                sess.nick = ticket["nick"]
-                sess.accounts = ticket["accounts"]
-                sess.world = ticket.get("world", 1)
-                sess.channel = ticket.get("channel", 0)
-            else:
-                # Even without a ticket (e.g. direct channel reconnect), preserve the UID the
-                # client holds from S->C 4 so sub_451298 self-checks stay consistent.
-                taken = {s.uid for s in self.channel_sessions if s.accounts[:1] != [primary[0]]}
-                sess.uid = primary[1] if primary[1] and primary[1] not in taken else self.alloc_uid()
-                sess.accounts = [a[0] for a in accts] or ["guest"]
-                sess.nick = sess.accounts[0]
+            ticket = self.tickets.pop((primary[0], primary[1]), None) if accts else None
+            valid_ticket = bool(
+                ticket is not None and accts
+                and accts[0][0] == ticket["accounts"][0]
+                and accts[0][1] == ticket["uid"]
+                and accts[0][2] != 0
+            )
+            if not valid_ticket or ticket is None:
+                LOG.warning("[%s] op6 Channel_TransferAuth rejected: missing/mismatched login ticket "
+                            "(acct=%r uid=%d)", sess.peer, primary[0], primary[1])
+                sess.closed = True
+                sess.writer.close()
+                return
+            LOG.info("[%s] op6 Channel_TransferAuth acct=%r uid=%d flag=%d ticket=MATCH",
+                     sess.peer, primary[0], primary[1], flag)
+            prof = self.profile_for(ticket["accounts"][0], ticket["nick"])
+            sess.profile = prof
+            sess.uid = prof.uid
+            sess.nick = prof.nick
+            sess.accounts = list(ticket["accounts"])
+            sess.world = ticket.get("world", 1)
+            sess.channel = ticket.get("channel", 0)
             # Replace any stale channel session for the same account/uid.
             for old in list(self.channel_sessions):
                 if old is not sess and (old.uid == sess.uid or old.accounts[:1] == sess.accounts[:1]):
                     self.leave_room(old, broadcast=True)
                     self.channel_sessions.discard(old)
                     old.closed = True
+                    old.cancel_async_tasks()
                     old.writer.close()
             sess.account_pairs = [(a[1], a[2]) for a in accts]
             sess.client_sk = (sk1, sk2)
             sess.logged_in = True
             sess.phase = "lobby"
             sess.lobby_ready = False
+            sess.welcome_sent = False
             self.channel_sessions.add(sess)
+            self._refresh_channels()
             self.send_lobby_enter_info(sess)
             self.broadcast_lobby_user_list(exclude=sess)
             return
@@ -1309,20 +1598,20 @@ class BnBServer:
             for entry in self.map_table:
                 w50.u32(int(entry["map_id"])).raw(bytes([1] + [0] * 14))
             sess.send_packet(w50)
-            # S->C 20 Ranking_Top10 (sub_4B9D2B): u8 n * { u32 score, u16 id }
-            w_rank = bc.PacketWriter(20, sess.s2c_mode).u8(1)
-            w_rank.u32(1000).u16(sess.uid & 0xFFFF)
+            # S->C 20 Ranking_Top10 (sub_4B9D2B): u8 n * { u32 score, u16 id } from real profiles.
+            top = sorted(self.profiles.values(), key=lambda p: (-p.exp, p.uid))[:10]
+            w_rank = bc.PacketWriter(20, sess.s2c_mode).u8(len(top))
+            for p in top:
+                w_rank.u32(max(0, p.exp) & 0xFFFFFFFF).u16(p.uid & 0xFFFF)
             sess.send_packet(w_rank)
-            if sess.logged_in:
-                self.send_chat(sess, "//System", f"歡迎來到 {self.channel_name}，{sess.nick}！", gold=True)
+            # NOTE: NO welcome S->C 21 here — op40 runs in stage 10 (CSelectServerStage), which
+            # has no chat-window handler. Deferred to _mark_lobby_ready() on C->S 64/80/301.
             return
 
         if op == 64:
             # C->S 64 (CLobbyStage::sub_4C99DC OnEnter / sub_4A48F2 paging): u16 startRoomNo -> 82.
             start_no = r.u16() if r.remaining >= 2 else 0
-            if sess.logged_in and sess.room_id is None:
-                sess.lobby_ready = True
-                sess.phase = "lobby"
+            self._mark_lobby_ready(sess)
             self.send_lobby_room_page(sess, start_room_no=start_no)
             return
 
@@ -1330,19 +1619,15 @@ class BnBServer:
             # C->S 80 (CLobbyStage::sub_4C99DC OnEnter -> sub_4A496F): u16 startUserIdx — lobby
             # user-list page request (distinct from S->C 80 Room_JoinResult). Replies S->C 78.
             start_idx = r.u16() if r.remaining >= 2 else 0
-            if sess.logged_in and sess.room_id is None:
-                sess.lobby_ready = True
-                sess.phase = "lobby"
+            self._mark_lobby_ready(sess)
             LOG.debug("[%s] op80 Lobby_UserListPage start=%d", sess.peer, start_idx)
-            sess.send_packet(self._build_lobby_user_list(sess))
+            sess.send_packet(self._build_lobby_user_list(sess, start_idx=start_idx))
             return
 
         if op in (296, 301):
             # C->S 296 (sub_4A49D8) / 301 (CLobbyStage::sub_4C99DC OnEnter): lobby init pulls.
             LOG.debug("[%s] op%d lobby init pull (%dB)", sess.peer, op, len(pkt.payload))
-            if sess.logged_in and sess.room_id is None:
-                sess.lobby_ready = True
-                sess.phase = "lobby"
+            self._mark_lobby_ready(sess)
             return
 
         if op == 13:
@@ -1351,6 +1636,7 @@ class BnBServer:
             LOG.info("[%s] op13 LeaveChannel", sess.peer)
             self.leave_room(sess, broadcast=True)
             self.channel_sessions.discard(sess)
+            self._refresh_channels()
             self.broadcast_lobby_user_list(exclude=sess)
             sess.closed = True
             sess.writer.close()
@@ -1370,34 +1656,52 @@ class BnBServer:
 
         if op == 16:
             # C->S 16 Chat_Public: str msg -> S->C 21 "nick : msg", u8 colorFlag=0
-            msg = r.string()
+            msg = sanitize_chat_text(r.string())
+            if not msg:
+                return
             LOG.info("[%s] chat <%s> %s", sess.peer, sess.nick, msg)
+            safe_nick = sanitize_chat_text(sess.nick, 32)
             for peer in self._chat_audience(sess):
-                self.send_chat(peer, f"{sess.nick} : {msg}")
+                self.send_chat(peer, f"{safe_nick} : {msg}")
             return
 
         if op == 20:
             # C->S 20 Chat_Whisper: str targetNick, str msg
-            target = r.string()
-            msg = r.string()
-            dst = self._find_channel_user(target)
-            if dst is not None:
-                self.send_chat(dst, f"{sess.nick} -> {target} : {msg}")
+            target = r.string().strip()[:32]
+            msg = sanitize_chat_text(r.string())
+            dst = self._find_channel_user(sess, target)
+            if dst is not None and not dst.closed and msg:
+                safe_nick = sanitize_chat_text(sess.nick, 32)
+                safe_target = sanitize_chat_text(dst.nick, 32)
+                self.send_chat(dst, f"{safe_nick} -> {safe_target} : {msg}")
             else:
                 # S->C 24 (sub_4AE106): u8 code==0 + str nick -> NotInSameChannel
                 sess.send_packet(bc.PacketWriter(24, sess.s2c_mode).u8(0).string(target))
             return
 
         if op == 71:
-            # C->S 71 User_WhereIs: u8 queryType -> S->C 71 (sub_4ACB63)
+            # C->S 71 (sub_4A63C9): u8 localAccountIdx -> S->C 71 (sub_4ACB63):
+            #   u8 found [, str nick, u8 state(10=in channel), u32 world, str channelTitle,
+            #              i16 where(-1=UsingChannelWaitRoom lobby, -2=UsingGameNow, >=0=roomNo), str extra]
             qtype = r.u8() if r.remaining else 0
-            target_sess = self._find_channel_user(sess.nick) or sess
-            state = 4 if target_sess.phase == "game" else 3  # 3=UsingChannelWaitRoom
-            w = bc.PacketWriter(71, sess.s2c_mode).u8(1)
-            w.string(target_sess.nick).u8(state).u32(target_sess.world)
-            w.string(self.channel_name).u16(target_sess.channel & 0xFFFF).string("")
+            query_name = (sess.accounts[qtype] if 0 <= qtype < len(sess.accounts)
+                          else sess.nick)
+            target_sess = self._find_channel_user(sess, query_name)
+            w = bc.PacketWriter(71, sess.s2c_mode)
+            if target_sess is not None and not target_sess.closed:
+                where = -1
+                if target_sess.room_id is not None:
+                    troom = self.rooms.get(target_sess.room_id)
+                    if troom is not None:
+                        where = -2 if troom.started else min(0x7FFF, troom.room_no)
+                w.u8(1).string(target_sess.nick).u8(10).u32(target_sess.world)
+                w.string(self.channel_title(target_sess.world, target_sess.channel))
+                w.i16(where).string("")
+            else:
+                w.u8(0)
             sess.send_packet(w)
-            LOG.debug("[%s] op71 whereis qtype=%d -> state=%d", sess.peer, qtype, state)
+            LOG.debug("[%s] op71 whereis qtype=%d -> target=%r found=%s",
+                      sess.peer, qtype, query_name, target_sess is not None)
             return
 
         # Any prepare-stage action proves the client has already switched into stage 12:
@@ -1417,8 +1721,13 @@ class BnBServer:
             group = r.u32() if r.remaining >= 4 else 0
             LOG.info("[%s] op75 Room_CreateDialog title=%r mode=%d f2002=%d group=%d pwd=%s",
                      sess.peer, title, mode, f2002, group, bool(password))
-            self.create_room(sess, chars[0] if chars else 0, flags=mode, title=title,
-                             password=password, f2002=f2002, group=group)
+            if chars and self._resolve_char_id(chars[0]) is None:
+                sess.send_packet(bc.PacketWriter(79, sess.s2c_mode).u8(3))  # CantCreateRoom
+                return
+            clean_title = "".join(c for c in title if ord(c) >= 0x20).strip()[:40]
+            self.create_room(sess, chars[0] if chars else 0, flags=mode,
+                             title=clean_title or f"{sess.nick} 的房間",
+                             password=password[:16], f2002=f2002, group=group)
             return
 
         if op == 81:
@@ -1427,34 +1736,47 @@ class BnBServer:
             n_players = r.u8() if r.remaining else 1
             chars = [r.u8() for _ in range(min(n_players, 2)) if r.remaining]
             flags = r.u32() if r.remaining >= 4 else 0
-            if flags == 0xDEAD:  # deterministic error injection hook for tests
+            if len(self.rooms) >= 500 or (chars and self._resolve_char_id(chars[0]) is None):
                 sess.send_packet(bc.PacketWriter(79, sess.s2c_mode).u8(3))  # CantCreateRoom
                 return
             self.create_room(sess, chars[0] if chars else 0, flags)
             return
 
         if op in (76, 67):
-            # C->S 76 (sub_4C4D93): u16 roomNo, u32 roomId, [u8 1 if mode==128],
+            # C->S 76 (sub_4C4D93): u16 roomNo, u32 roomId, [u8 1 if CHANNEL mode==128],
             #   str password (CSessionPasswdDlg input; "" for open rooms), u8 nAcc, nAcc x u8 charId
             # C->S 67 (sub_4C50C4 quick join / roomNo): u16 roomNo, u32 roomId
             room_no = r.u16()
             room_id = r.u32() if r.remaining >= 4 else 0
             password = ""
             if op == 76:
+                ch_mode = (self.channel_statuses[sess.channel]
+                           if 0 <= sess.channel < len(self.channel_statuses) else CHANNEL_MODE_NORMAL)
+                if (ch_mode & 0xFF) == 128 and r.remaining >= 1:
+                    r.u8()  # sub_4C4D93 writes u8(1) when sub_59DBD9()==128, BEFORE password
                 if r.remaining >= 2:
                     password = r.string()
                 if r.remaining >= 1:
                     n_acc = r.u8()
                     if r.remaining >= n_acc:
                         r.raw(n_acc)
-            if room_id and room_id in self.rooms:
+            cand = self.rooms.get(room_id) if room_id else None
+            if cand is not None and (cand.world, cand.channel) == (sess.world, sess.channel):
                 target_id = room_id
+            elif not room_id:
+                # Join-by-roomNo / quick-join: resolve ONLY within the caller's own channel.
+                by_no = self._room_by_no(room_no, sess.world, sess.channel)
+                target_id = by_no.room_id if by_no is not None else 0
             else:
-                by_no = self._room_by_no(room_no)
-                target_id = by_no.room_id if by_no is not None else room_id
+                # Explicit unknown or cross-channel roomId: join_room rejects with CantJoinRoom(2)
+                # (never silently land in an unrelated local room that reused room_no).
+                target_id = room_id
             if op == 67 and not target_id and self.rooms:
-                target_id = next((rid for rid, rm in self.rooms.items()
-                                  if not rm.started and not rm.password and rm.free_slot() >= 0), 0)
+                target_id = next(
+                    (rid for rid, rm in self.rooms.items()
+                     if (rm.world, rm.channel) == (sess.world, sess.channel)
+                     and not rm.started and not rm.password and rm.free_slot() >= 0
+                     and len(rm.members) < rm.max_players()), 0)
             self.join_room(sess, target_id, room_no, password=password)
             return
 
@@ -1466,10 +1788,33 @@ class BnBServer:
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
             if room is not None and not room.started:
                 if room.chief_uid == sess.uid and map_id in self.valid_map_ids:
-                    room.map_id = map_id
-                    room.map_name = self.valid_map_ids[map_id]
-                    room.group = group
-                    self.broadcast_lobby_room_update(room, mask=0x02)
+                    md = None
+                    if self.map_repo is not None:
+                        try:
+                            md = self.map_repo.get(map_id)
+                        except (OSError, bmap.MapFormatError):
+                            md = None
+                    if md is not None and len(room.members) > md.max_players:
+                        LOG.info("[room %d] op87 rejected map=%d: %d players > cap %d",
+                                 room.room_id, map_id, len(room.members), md.max_players)
+                    else:
+                        room.map_id = map_id
+                        room.map_name = self.valid_map_ids[map_id]
+                        room.group = group
+                        room.map_data = md
+                        room.team_mode = bool(md is not None and md.is_team_map)
+                        # Clamp team colors into [0, team_count) required by sub_4D3B85 on team maps
+                        # (FFA maps allow all 8 outfit colors). Changed members get S->C 104 BEFORE
+                        # the unlocking S->C 109 below.
+                        if md is not None and md.is_team_map:
+                            nteams = max(1, md.team_count)
+                            for idx, m in enumerate(room.members.values()):
+                                new_team = (m.team if m.team < nteams else idx % nteams)
+                                if m.team != new_team:
+                                    m.team = new_team
+                                    for peer in room.members.values():
+                                        self.send_member_flags(peer, m, room)
+                        self.broadcast_lobby_room_update(room, mask=0x02)
                 for member in room.members.values():
                     member.send_packet(bc.PacketWriter(109, member.s2c_mode).u16(room.map_id).u32(room.group))
                 LOG.info("[%s] op87 SelectMap -> map=%d (%s) group=%d",
@@ -1500,7 +1845,15 @@ class BnBServer:
             if room is None or room.started or (b >> 4) != sess.slot:
                 LOG.warning("[%s] op88 rejected slot=%d (self=%d)", sess.peer, b >> 4, sess.slot)
                 return
-            sess.team = b & 0x0F
+            color = b & 0x0F
+            md = room.map_data
+            # Team maps: color == team in [0, team_count); FFA maps: outfit color 0..7 (sub_4D4434).
+            nteams = md.team_count if (md is not None and md.is_team_map) else 8
+            if color >= nteams:
+                LOG.warning("[%s] op88 rejected team color=%d (map %s allows %d teams)",
+                            sess.peer, color, room.map_name, nteams)
+                return
+            sess.team = color
             self._room_broadcast(
                 sess, bc.PacketWriter(105, sess.s2c_mode)
                 .u8(((sess.slot & 0xF) << 4) | sess.team).u8(0).u8(0xF0))
@@ -1514,7 +1867,12 @@ class BnBServer:
             if room is None or room.started or slot != sess.slot:
                 LOG.warning("[%s] op89 rejected slot=%d (self=%d)", sess.peer, slot, sess.slot)
                 return
-            sess.char_id = val & 0x3F
+            char_id = self._resolve_char_id(val)
+            if char_id is None:
+                LOG.warning("[%s] op89 rejected invalid charId=%d (slot=%d)",
+                            sess.peer, val, sess.slot)
+                return
+            sess.char_id = char_id
             self._room_broadcast(
                 sess, bc.PacketWriter(106, sess.s2c_mode).u8(sess.slot).u8(sess.char_id).u8(0))
             return
@@ -1538,17 +1896,24 @@ class BnBServer:
             #   [if n8 != -1: u32 n8, u32 subIdx, u8 0, u32 curGroup, u8 teamFlag,
             #    (if j[1959]: u8 crcKind [+ if 0: u32 mapAdler32])] + u32 mapGroupCookie.
             # We consume the remaining bytes safely and run the server-side start checks.
-            LOG.info("[%s] op93 Room_GameStart payload=%s", sess.peer, pkt.payload.hex())
+            LOG.info("[%s] op93 Room_GameStart (%dB)", sess.peer, len(pkt.payload))
             self.request_game_start(sess)
             return
 
         if op == 96:
             # C->S 96 (CPrepareStagePractice::sub_4D0627): u8 idx, u8 flag (practice / <=2P).
+            # Chief-only: a non-chief must never force-start the room via op96!
             idx = r.u8() if r.remaining else 0
             flag = r.u8() if r.remaining else 0
+            room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
             LOG.info("[%s] op96 practice/slot start idx=%d flag=%d", sess.peer, idx, flag)
-            if sess.room_id is not None:
-                self.request_game_start(sess, allow_small=True)
+            if room is not None:
+                if room.chief_uid != sess.uid:
+                    LOG.warning("[%s] op96 rejected: non-chief uid=%d (chief=%d)",
+                                sess.peer, sess.uid, room.chief_uid)
+                    sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(2))
+                else:
+                    self.request_game_start(sess, allow_small=True)
             return
 
         if op == 145:
@@ -1562,17 +1927,31 @@ class BnBServer:
             sess.load_ack = bool(ack)
             room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
             if room is not None and room.started and not room.round_started:
+                if not ack:
+                    LOG.warning("[room %d] slot=%d reported load failure -> remove from game",
+                                room.room_id, sess.slot)
+                    self.leave_room(sess, broadcast=True)
+                    return
                 if first_ack:
                     # S->C 136 Game_PlayerLoadDone (sub_4EA206): u8 slot -> this[16024+slot]=1
                     for m in room.members.values():
                         m.send_packet(bc.PacketWriter(136, m.s2c_mode).u8(sess.slot & 0xFF))
                 if all(m.load_ack for m in room.members.values()):
+                    if room.load_deadline_handle is not None:
+                        room.load_deadline_handle.cancel()
+                        room.load_deadline_handle = None
                     self.send_round_start(room)
             return
 
         if op == 150:
-            # C->S 150 Room_GameStartAck (sub_4D2D9E -> sub_4D18B3): empty payload.
+            # C->S 150 Room_GameStartAck (sub_4D2D9E -> sub_4D18B3): client finished preparing
+            # stage transition after S->C 113/109; safe point to deliver S->C 182 immediately.
             LOG.info("[%s] op150 Room_GameStartAck", sess.peer)
+            if sess.phase == "game_loading" and not sess.load_req_sent and sess.room_id is not None:
+                room = self.rooms.get(sess.room_id)
+                if room is not None and room.started and not room.round_started:
+                    sess.load_req_sent = True
+                    sess.send_packet(bc.PacketWriter(182, sess.s2c_mode))
             return
 
         if op == 94:
@@ -1648,7 +2027,7 @@ class BnBServer:
                         sess.peer, sess.slot, rslot, ruid, rcode)
             return
 
-        if op in (107, 108, 109, 110, 111, 112, 113, 120, 126, 134, 138, 142):
+        if op in (107, 108, 109, 110, 111, 112, 113, 120, 123, 125, 126, 134, 138, 142):
             self._dispatch_game_action(sess, op, r)
             return
 
@@ -1693,8 +2072,8 @@ class BnBServer:
         if not room.had_multiple_players:
             return
         alive = room.alive_slots()
-        team_mode = len(room.initial_teams) > 1
-        alive_teams = {room.members[s].team for s in alive}
+        team_mode = room.team_mode
+        alive_teams = {room.effective_team(s) for s in alive}
         decided = (len(alive_teams) <= 1) if team_mode else (len(alive) <= 1)
         if not decided:
             return
@@ -1702,6 +2081,24 @@ class BnBServer:
         if room.round_deadline_handle is not None:
             room.round_deadline_handle.cancel()
             room.round_deadline_handle = None
+        if room.tick_handle is not None:
+            room.tick_handle.cancel()
+            room.tick_handle = None
+        # Persist round results into server-lifetime UserProfiles (drives CUser + Ranking_Top10).
+        winner_team = next(iter(alive_teams)) if len(alive_teams) == 1 else None
+        for s, m in room.members.items():
+            prof = m.profile
+            if prof is None:
+                continue
+            won = (room.effective_team(s) == winner_team) if team_mode else (s in alive)
+            if won:
+                prof.wins += 1
+                prof.exp += 100
+                prof.lucci += 50 * max(1, room.lucci_multiplier)
+                prof.grade = max(prof.grade, 1 + prof.exp // 1000)
+            else:
+                prof.losses += 1
+                prof.exp += 20
         outcome = "last_team_standing" if team_mode else "last_player_standing"
         LOG.info("[room %d] round decided (%s, %s): alive=%s teams=%s -> S->C 153 in %.2fs",
                  room.room_id, outcome, reason, alive, sorted(alive_teams), self.round_end_delay)
@@ -1734,9 +2131,10 @@ class BnBServer:
             LOG.warning("[%s] game action op=%d outside active round (phase=%s slot=%d); dropped",
                         sess.peer, op, sess.phase, sess.slot)
             return
-        if room.round_ending and op in (107, 110, 112, 120):
+        if room.round_ending and op in (107, 110, 112, 120, 123):
             LOG.debug("[%s] game action op=%d ignored: round already decided", sess.peer, op)
             return
+        bsim.expire_status(room.stats_for(sess.slot), time.monotonic())
         handlers = {
             107: self._handle_bomb_place,
             109: self._handle_bomb_hit_or_stuck,
@@ -1745,7 +2143,9 @@ class BnBServer:
             112: self._handle_bomb_kick_touch,
             113: self._handle_player_action,
             120: self._handle_dart_throw,
-            126: self._handle_contact_rescue_or_pop,
+            123: self._handle_drill_box,
+            125: self._handle_box_break_report,
+            126: self._handle_ghost_contact,
             142: self._handle_carried_item_scatter,
         }
         fn = handlers.get(op)
@@ -1769,98 +2169,149 @@ class BnBServer:
         bomb_id = r.u32()
         row = r.u8()
         col = r.u8()
-        bomb_type = r.u8()
-        flags = r.u8()
+        bomb_type = r.u8()  # sub_4E8851 a9 -> prediction+32 -> bomb+368 (solid square template)
+        flags = r.u8()      # low nibble = power; 0x80 = skate pierce; 0x40 = RemoteBomb; 0x20 = throw
         ext: Optional[Tuple[int, int, int]] = None
         extra10 = 0
         if flags & 0x20:
             ext = (r.u8(), r.u8(), r.u8())
             extra10 = r.u16()
         slot = sess.slot
+        now = time.monotonic()
         if req_slot != slot:
-            LOG.warning("[%s] op107 slot spoof req=%d actual=%d; using actual slot",
-                        sess.peer, req_slot, slot)
+            LOG.warning("[%s] op107 slot spoof req=%d actual=%d; dropped", sess.peer, req_slot, slot)
+            return
+        if slot in room.dead_slots or slot in room.trapped_slots or room.round_ending:
+            LOG.debug("[%s] op107 rejected: slot=%d trapped/dead/ending", sess.peer, slot)
+            return
         if not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
             LOG.warning("[%s] op107 out-of-bounds cell (%d,%d); dropped", sess.peer, row, col)
             return
-        power = max(1, min(15, flags & 0x0F))
-        flags = (flags & 0xF0) | power
         stats = room.stats_for(slot)
+        is_remote = bool(flags & 0x40)
+        is_throw = bool(flags & 0x20)
 
-        # Idempotency: sub_4E9399 may re-flush an unacked prediction (same slot, bombId).
+        # Idempotency: sub_4E8AEF re-flushes unacked predictions every 200ms. Dead bombs are
+        # retained for a short grace window so a late retransmission re-acks instead of cloning.
         prev_key = room.predicted_bombs.get((slot, bomb_id))
         if prev_key is not None:
             prev = room.bombs.get(prev_key)
-            if prev is not None and prev.alive:
+            if prev is not None:
                 LOG.debug("[%s] op107 duplicate bombId=%d -> resend S->C 138 bombKey=%d",
                           sess.peer, bomb_id, prev_key)
                 w = bc.PacketWriter(138, sess.s2c_mode)
                 self._write_bomb_place_ack(
-                    w, slot, bomb_id, row, col, bomb_type,
+                    w, slot, bomb_id, row, col, prev.bomb_type,
                     (flags & 0xF0) | max(1, min(15, prev.power)), ext, prev_key, extra10)
                 sess.send_packet(w)
                 return
+            # Already exploded & reaped: ACK-only so the client's sub_4E8851 queue stops
+            # retransmitting without spawning a duplicate bomb.
+            w = bc.PacketWriter(138, sess.s2c_mode)
+            self._write_bomb_place_ack(w, slot, bomb_id, row, col, bomb_type,
+                                       (flags & 0xF0) | max(1, min(15, stats.power)),
+                                       ext, prev_key, extra10)
+            sess.send_packet(w)
+            return
 
-        if ext is None:
-            if slot in room.dead_slots or slot in room.trapped_slots:
-                LOG.debug("[%s] op107 rejected: slot=%d trapped/dead", sess.peer, slot)
+        pos = room.player_pos.get(slot)
+        if pos is not None:
+            pr, pc = room.cell_of_px(*pos)
+            if max(abs(pr - row), abs(pc - col)) > 1:
+                LOG.info("[room %d] op107 rejected: slot=%d at (%d,%d) too far from (%d,%d)",
+                         room.room_id, slot, pr, pc, row, col)
                 return
-            live = room.live_bomb_count(slot)
+
+        solid_square = False
+        # 0x80 = sub_438994(CBombOwner+44) pierce template; server-owned, never client-forged.
+        pierce = False
+        if is_remote:
+            # RemoteBomb(119, f2=28): 113 act=0 is immediate, op107|0x40 is 200ms-flushed AFTER it.
+            if not room.consume_credit(slot, bsim.USE_ACTION_REMOTE_BOMB, now):
+                LOG.info("[room %d] op107 remote rejected: slot=%d has no RemoteBomb credit",
+                         room.room_id, slot)
+                return
+            if room.live_bomb_count(slot, remote=True) >= 114:  # sub_44B7A3 pool cap
+                LOG.info("[room %d] op107 remote rejected: slot=%d remote pool full (114)",
+                         room.room_id, slot)
+                return
+            if room.is_solid(row, col) or room.bomb_at(row, col) is not None:
+                LOG.debug("[%s] op107 remote rejected: blocked cell (%d,%d)", sess.peer, row, col)
+                return
+            power = max(1, min(15, stats.power))
+            dest_row, dest_col = row, col
+        elif is_throw:
+            # sub_4F0C84 / sub_447B01: punch glove (or superman) throws a NEW bomb from thrower's
+            # normal bomb allowance along sub_4E5022's slide trajectory.
+            assert ext is not None
+            if not (stats.punch or stats.has_status("superman", now)):
+                LOG.info("[room %d] op107 throw rejected: slot=%d lacks punch glove/superman",
+                         room.room_id, slot)
+                return
+            live = room.live_bomb_count(slot, remote=False)
+            if live >= stats.bombs:
+                LOG.info("[room %d] op107 throw rejected: slot=%d liveBombs=%d >= cap=%d",
+                         room.room_id, slot, live, stats.bombs)
+                return
+            row2, col2, tdir = ext
+            if tdir >= 4 or not (0 <= row2 < GRID_ROWS and 0 <= col2 < GRID_COLS):
+                LOG.warning("[%s] op107 throw invalid target/dir (%d,%d) dir=%d; dropped",
+                            sess.peer, row2, col2, tdir)
+                return
+            src_bomb = room.bomb_at(row, col)
+            if src_bomb is not None:
+                power = max(1, min(15, src_bomb.power))
+                solid_square = src_bomb.solid_square
+                pierce = bool(src_bomb.flags & 0x80)
+            else:
+                power = max(1, min(15, stats.power))
+            width = room.map_data.width if room.map_data is not None else GRID_COLS
+            height = room.map_data.height if room.map_data is not None else GRID_ROWS
+            rest = bsim.slide_destination(
+                row, col, tdir, room.is_solid,
+                lambda rr, cc: (room.bomb_at(rr, cc) not in (None, src_bomb)),
+                width=width, height=height, passable=room.passable_tiles)
+            if ((row2, col2) != rest or (row2, col2) == (row, col)
+                    or room.occupied_by_player(row2, col2, exclude_slot=slot)):
+                LOG.info("[room %d] op107 throw rejected: target (%d,%d) invalid (rest=%s dir=%d)",
+                         room.room_id, row2, col2, rest, tdir)
+                return
+            if src_bomb is not None:
+                src_bomb.alive = False
+                src_bomb.exploded_at = now
+                self._cancel_bomb_fuse(src_bomb)
+            dest_row, dest_col = row2, col2
+        else:
+            live = room.live_bomb_count(slot, remote=False)
             if live >= stats.bombs:
                 LOG.info("[room %d] op107 rejected: slot=%d liveBombs=%d >= cap=%d",
                          room.room_id, slot, live, stats.bombs)
                 return
-            # Server-authoritative power from mirrored pickups (C->S 107 low nibble is the
-            # client's local CBombOwner+20 via sub_43876E; clamp to the server's mirrored value).
-            if power != stats.power:
-                LOG.info("[room %d] op107 power override slot=%d client=%d server=%d",
-                         room.room_id, slot, power, stats.power)
             power = max(1, min(15, stats.power))
-            flags = (flags & 0xF0) | power
-            # Live FixedBox & MovableBox cells are solid until a blast wave breaks them.
-            # Clients send C->S 109 BEFORE running sub_4E6AB4 locally (sub_443339), so by the
-            # time any client can stand on a broken box's cell the server has already cleared it.
             if room.is_solid(row, col):
-                LOG.debug("[%s] op107 rejected: solid wall/box at (%d,%d)",
-                          sess.peer, row, col)
+                LOG.debug("[%s] op107 rejected: solid wall/box at (%d,%d)", sess.peer, row, col)
                 return
             if room.bomb_at(row, col) is not None:
                 LOG.debug("[%s] op107 rejected: cell (%d,%d) occupied by bomb", sess.peer, row, col)
                 return
             dest_row, dest_col = row, col
-        else:
-            row2, col2, _ = ext
-            if not (0 <= row2 < GRID_ROWS and 0 <= col2 < GRID_COLS):
-                LOG.warning("[%s] op107 kick/throw target (%d,%d) out of bounds; dropped",
-                            sess.peer, row2, col2)
-                return
-            if room.is_solid(row2, col2):
-                LOG.debug("[%s] op107 kick/throw target (%d,%d) is a solid wall/box; dropped",
-                          sess.peer, row2, col2)
-                return
-            occupant = room.bomb_at(row2, col2)
-            if occupant is not None and (row2, col2) != (row, col):
-                LOG.debug("[%s] op107 kick/throw target (%d,%d) occupied; dropped",
-                          sess.peer, row2, col2)
-                return
-            src_bomb = room.bomb_at(row, col)
-            if src_bomb is not None:
-                power = max(1, min(15, src_bomb.power))
-                flags = (flags & 0xF0) | power
-                src_bomb.alive = False
-                self._cancel_bomb_fuse(src_bomb)
-            dest_row, dest_col = row2, col2
 
+        bomb_type = 1 if solid_square else 0  # no square-bomb cash template in TW fallback tables
+        flags = ((0x80 if pierce else 0) | (0x40 if is_remote else 0)
+                 | (0x20 if is_throw else 0) | power)
         key = room.alloc_bomb_key()
         bomb = BombState(
             bomb_key=key, bomb_id=bomb_id, owner_slot=slot, row=dest_row, col=dest_col,
-            power=power, bomb_type=bomb_type, flags=flags, placed_at=time.monotonic())
+            power=power, bomb_type=bomb_type, flags=flags, placed_at=now,
+            solid_square=solid_square, remote=is_remote, thrown=is_throw,
+            last_kicker=slot if is_throw else -1, last_touch_at=now if is_throw else 0.0)
         room.bombs[key] = bomb
         room.predicted_bombs[(slot, bomb_id)] = key
-        self._schedule_bomb_fuse(room, bomb)
-        LOG.info("[room %d] op107 BombPlace slot=%d bombId=%d cell=(%d,%d)->(%d,%d) power=%d key=%d%s",
+        if not is_remote:
+            self._schedule_bomb_fuse(room, bomb)
+        LOG.info("[room %d] op107 BombPlace slot=%d bombId=%d cell=(%d,%d)->(%d,%d) power=%d key=%d%s%s",
                  room.room_id, slot, bomb_id, row, col, dest_row, dest_col, power, key,
-                 " (kick/throw)" if ext is not None else "")
+                 " (throw)" if is_throw else "", " (remote)" if is_remote else "")
         self._room_send(room, 138, lambda w, _m: self._write_bomb_place_ack(
             w, slot, bomb_id, row, col, bomb_type, flags, ext, key, extra10))
 
@@ -1921,49 +2372,83 @@ class BnBServer:
         live_seeds = [b for b in seeds if b.alive]
         if not live_seeds:
             return
+        now = time.monotonic()
         seed_keys = {b.bomb_key for b in live_seeds}
         md = room.map_data
         width = md.width if md is not None else GRID_COLS
         height = md.height if md is not None else GRID_ROWS
-        blocked = set(room.static_cells) | set(room.boxes)
+
+        def to_blast(b: BombState) -> bsim.BlastBomb:
+            return bsim.BlastBomb(
+                bomb_key=b.bomb_key, row=b.row, col=b.col, power=b.power,
+                shape=b.shape, line_dir=b.line_dir, solid_square=b.solid_square,
+                ring_power=b.ring_power)
+
+        # sub_4E61E3 / sub_4E6AB4: wave snapshots +98616 (object kind==1 + live boxes) for blast
+        # stopping, while cross/line stepping checks +114996 (ground hard + kind1) and Passable.
+        if room.map_data is not None:
+            blocked = room.object_static_cells | set(room.boxes)
+            static_blocked = room.static_cells
+        else:
+            blocked = room.static_cells | set(room.boxes)
+            static_blocked = blocked
         others: Dict[Tuple[int, int], bsim.BlastBomb] = {}
         for b in room.bombs.values():
             if b.alive and b.bomb_key not in seed_keys:
-                others.setdefault((b.row, b.col), bsim.BlastBomb(
-                    bomb_key=b.bomb_key, row=b.row, col=b.col, power=b.power))
+                others.setdefault((b.row, b.col), to_blast(b))
         res = bsim.compute_blast(
-            [bsim.BlastBomb(bomb_key=b.bomb_key, row=b.row, col=b.col, power=b.power)
-             for b in live_seeds],
-            others, blocked, width=width, height=height)
+            [to_blast(b) for b in live_seeds], others, blocked,
+            width=width, height=height, static_blocked=static_blocked,
+            passable=room.passable_tiles or None)
         keys = [k for k in res.ignited_keys if room.bombs.get(k) is not None and room.bombs[k].alive]
         if not keys:
             return
         for k in keys:
             b = room.bombs[k]
             b.alive = False
+            b.exploded_at = now
             b.sliding_dir = -1
             self._cancel_bomb_fuse(b)
 
         burned: List[int] = []
+        burned_plants: List[Tuple[int, int]] = []
         for cell in res.flame_cells:
             iid = room.item_cells.get(cell)
             if iid is not None:
                 room.remove_item(iid)
                 room.picked_items.add(iid)  # sub_587EDD(owner, instId, -1): permanently inactive
                 burned.append(iid)
+            # visited==1 burns kind==3 && d[5]==0 (Herb/Plant): remove its directional tile too.
+            if cell in room.burnable_cells:
+                room.burnable_cells.discard(cell)
+                room.passable_tiles.pop(cell, None)
+                burned_plants.append(cell)
 
         broken: List[Tuple[int, int]] = []
+        damaged: List[Tuple[int, int, int]] = []
         spawned: List[Tuple[int, int, int]] = []
+        # hit_blocker_cells is a SET: each box takes exactly -1 HP per wave even if multiple
+        # flames / chained bombs touch it in the same sub_4E6AB4 pass.
         for rr, cc in sorted(res.hit_blocker_cells):
-            if (rr, cc) in room.boxes:
-                drop = room.break_box(rr, cc)
+            destroyed, drop, rem_hp = room.damage_box(rr, cc, 1)
+            if destroyed:
                 broken.append((rr, cc))
                 if drop is not None:
                     spawned.append((drop.inst_id, drop.type_id, rr * 16 + cc))
+            elif rem_hp > 0:
+                damaged.append((rr, cc, rem_hp))
 
-        LOG.info("[room %d] blast (%s) bombs=%s flames=%d brokenBoxes=%s drops=%s burnedItems=%s",
-                 room.room_id, reason, keys, len(res.flame_cells), broken,
-                 [(iid, tid, code // 16, code % 16) for iid, tid, code in spawned], burned)
+        if len(room.bombs) > 512:
+            room.prune_dead_bombs()
+            room.predicted_bombs = {
+                sk: k for sk, k in room.predicted_bombs.items() if k in room.bombs
+            }
+
+        LOG.info("[room %d] blast (%s) bombs=%s flames=%d brokenBoxes=%s damagedBoxes=%s drops=%s "
+                 "burnedItems=%s burnedPlants=%d",
+                 room.room_id, reason, keys, len(res.flame_cells), broken, damaged,
+                 [(iid, tid, code // 16, code % 16) for iid, tid, code in spawned], burned,
+                 len(burned_plants))
         if len(keys) > 255:
             for start in range(0, len(keys), 255):
                 chunk = keys[start:start + 255]
@@ -1974,7 +2459,10 @@ class BnBServer:
                 w.u8(len(keys)), [w.u16(k).u8(1) for k in keys]))
 
     def _handle_bomb_hit_or_stuck(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
-        """C->S 109 (CGOBomb::sub_443339 / dart hit): u16 bombKey, u8 row, u8 col, u16 delay."""
+        """C->S 109 (CGOBomb::sub_443339 / dart prediction): u16 bombKey, u8 row, u8 col, u16 delayMs.
+
+        delayMs is in milliseconds (0 = explode now via sub_443339; dart prediction senders pass
+        2*(100-lag) or 1200*distPx/1000 - 2*lag)."""
         bomb_key = r.u16()
         row = r.u8()
         col = r.u8()
@@ -1983,15 +2471,35 @@ class BnBServer:
         if bomb is None or not bomb.alive:
             LOG.debug("[%s] op109 unknown/dead bombKey=%d; ignored", sess.peer, bomb_key)
             return
+        now = time.monotonic()
+        # Legitimate non-owner senders (RE): recent kicker/thrower (sub_4EE238/4F0C84) or recent
+        # dart thrower (sub_44B172 predicts bomb hit with delayMs). Everyone else is rejected.
+        is_owner = bomb.owner_slot == sess.slot
+        is_kicker = (bomb.last_kicker == sess.slot and now - bomb.last_touch_at <= 5.0)
+        is_dart = (now - room.last_dart_at.get(sess.slot, -100.0) <= ACTIVE_CREDIT_TTL)
+        if not (is_owner or is_kicker or is_dart):
+            LOG.warning("[room %d] op109 rejected: slot=%d has no authority over bombKey=%d "
+                        "(owner=%d)", room.room_id, sess.slot, bomb_key, bomb.owner_slot)
+            return
         if (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS
                 and not room.is_solid(row, col)
-                and (room.bomb_at(row, col) in (None, bomb))):
+                and (room.bomb_at(row, col) in (None, bomb))
+                and (bomb.sliding_dir != -1 or bomb.thrown
+                     or abs(row - bomb.row) + abs(col - bomb.col) <= 1)):
             bomb.row, bomb.col = row, col
             bomb.sliding_dir = -1
         if delay == 0:
             self._explode_wave(room, [bomb], reason=f"op109 by slot={sess.slot}")
         else:
-            LOG.debug("[room %d] op109 bombKey=%d rest=(%d,%d) delayTicks=%d",
+            delay = min(3000, delay)
+            self._cancel_bomb_fuse(bomb)
+            try:
+                loop = asyncio.get_running_loop()
+                bomb.fuse_handle = loop.call_later(
+                    delay / 1000.0, self._on_fuse_expired, room.room_id, bomb.bomb_key)
+            except RuntimeError:
+                self._schedule_bomb_fuse(room, bomb)
+            LOG.debug("[room %d] op109 bombKey=%d rest=(%d,%d) scheduled delayMs=%d",
                       room.room_id, bomb_key, bomb.row, bomb.col, delay)
 
     def _handle_push_ground_object(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
@@ -2006,6 +2514,17 @@ class BnBServer:
         if slot in room.dead_slots or slot in room.trapped_slots:
             LOG.debug("[%s] op110 rejected: slot=%d trapped/dead", sess.peer, slot)
             return
+        now = time.monotonic()
+        stats = room.stats_for(slot)
+        # sub_4E8D41 flushes only after 6 ticks of sustained push (!phase == sub_447D3A()==0).
+        if stats.has_status("phase", now):
+            LOG.info("[room %d] op110 rejected: slot=%d phased/mounted", room.room_id, slot)
+            return
+        last_push = room.last_push_at.get(slot, -100.0)
+        if now - last_push < MIN_PUSH_INTERVAL_SEC:
+            LOG.debug("[room %d] op110 rejected: slot=%d push interval %.3fs < %.2fs",
+                      room.room_id, slot, now - last_push, MIN_PUSH_INTERVAL_SEC)
+            return
         if not all(0 <= rr < GRID_ROWS and 0 <= cc < GRID_COLS for rr, cc in ((fr, fc), (tr, tc))):
             LOG.warning("[%s] op110 out-of-bounds (%d,%d)->(%d,%d); dropped",
                         sess.peer, fr, fc, tr, tc)
@@ -2014,6 +2533,15 @@ class BnBServer:
             LOG.debug("[room %d] op110 non-adjacent (%d,%d)->(%d,%d); rejected",
                       room.room_id, fr, fc, tr, tc)
             return
+        pdir = next(i for i, (dr, dc) in enumerate(bsim.GAME_DIRS)
+                    if (fr + dr, fc + dc) == (tr, tc))
+        pos = room.player_pos.get(slot)
+        if pos is not None:
+            pr, pc = room.cell_of_px(*pos)
+            if abs(pr - fr) + abs(pc - fc) > 1:
+                LOG.info("[room %d] op110 rejected: slot=%d at (%d,%d) not adjacent to box (%d,%d)",
+                         room.room_id, slot, pr, pc, fr, fc)
+                return
         known = room.ground_objects.get((fr, fc))
         if room.map_data is not None:
             if known is None or not known.movable or known.obj_key != obj_key:
@@ -2027,6 +2555,10 @@ class BnBServer:
         if room.is_solid(tr, tc):
             LOG.debug("[room %d] op110 target (%d,%d) is a solid wall/box; rejected",
                       room.room_id, tr, tc)
+            return
+        if not room.passable_entry_ok(tr, tc, pdir, mask="walk"):
+            LOG.debug("[room %d] op110 target (%d,%d) blocked by Passable dir=%d; rejected",
+                      room.room_id, tr, tc, pdir)
             return
         # sub_4E7716 checks sub_4E3C56(target) == nullptr (no other box on target).
         if room.bomb_at(tr, tc) is not None or (tr, tc) in room.ground_objects:
@@ -2044,21 +2576,24 @@ class BnBServer:
         if box_state is not None:
             box_state.row, box_state.col = tr, tc
             room.boxes[(tr, tc)] = box_state  # pre-assigned (instId, typeId) travels with the box
+        room.last_push_at[slot] = now
         LOG.info("[room %d] op110 PushGroundObject slot=%d obj=%d (%d,%d)->(%d,%d)",
                  room.room_id, slot, obj_key, fr, fc, tr, tc)
         self._room_send(room, 140,
                         lambda w, _m: w.u8(obj_key).u8(fr).u8(fc).u8(tr).u8(tc).u8(slot))
 
     def _handle_bomb_kick_touch(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
-        """C->S 112 (sub_4E8C5B: slot, col, row) -> S->C 139 (sub_4EC6AE: slot|dir<<4, key, row, col).
+        """C->S 112 (sub_4E8C5B: slot, row, col) -> S->C 139 (sub_4EC6AE: slot|dir<<4, key, row, col).
 
+        sub_4E8C5B reads CGameStage+49516 (row) into -8 FIRST, then CGameStage+49520 (col) into -4
+        (set by sub_4E9236 from sub_4EF031). Same row-then-col order as S->C 139.
         Direction enum (sub_44FB05 lines 94667..94680 + n2@0x91D7B8 / dword_91D7BC@0x91D7BC):
           0 = Left (dc=-1), 1 = Up (dr=-1), 2 = Right (dc=+1), 3 = Down (dr=+1).
         Neither sender nor peers ran sub_4425CF locally, so broadcast includes the sender.
         """
         req_slot = r.u8()
-        col = r.u8()  # NOTE: sub_449C1D writes px/40 (col) first, then py/40 (row)!
-        row = r.u8()
+        row = r.u8()  # sub_4E8C5B writes row (this+49516) FIRST, then col (this+49520)!
+        col = r.u8()
         slot = sess.slot
         if req_slot != slot or not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
             LOG.debug("[%s] op112 invalid slot=%d/%d cell=(%d,%d); ignored",
@@ -2066,6 +2601,14 @@ class BnBServer:
             return
         if slot in room.dead_slots or slot in room.trapped_slots:
             LOG.debug("[%s] op112 rejected: slot=%d trapped/dead", sess.peer, slot)
+            return
+        stats = room.stats_for(slot)
+        now = time.monotonic()
+        # sub_447AAF / sub_586528: kick requires shoe (+45972), superman (+46104) or a ride
+        # ability, and !phase (+45984==0).
+        if not (stats.shoe or stats.has_status("superman", now)) or stats.has_status("phase", now):
+            LOG.info("[room %d] op112 rejected: slot=%d lacks kick shoe/superman or is phased",
+                     room.room_id, slot)
             return
         bomb = room.bomb_at(row, col)
         if bomb is None:
@@ -2102,9 +2645,13 @@ class BnBServer:
         rest = bsim.slide_destination(
             row, col, direction, room.is_solid,
             lambda rr, cc: (room.bomb_at(rr, cc) not in (None, bomb)),
-            width=width, height=height)
+            width=width, height=height, passable=room.passable_tiles or None)
+        if rest != (row, col):
+            self._cancel_bomb_fuse(bomb)
         bomb.row, bomb.col = rest
         bomb.sliding_dir = direction
+        bomb.last_kicker = slot
+        bomb.last_touch_at = now
         LOG.info("[room %d] op112 BombKick slot=%d bombKey=%d cell=(%d,%d) dir=%d(%s) -> rest=(%d,%d)",
                  room.room_id, slot, bomb.bomb_key, row, col, direction,
                  bsim.DIR_NAMES[direction], rest[0], rest[1])
@@ -2120,10 +2667,99 @@ class BnBServer:
         x, y = r.u16(), r.u16()
         dir_or_val = r.u8()
         dist = r.u16()
+        now = time.monotonic()
+        if sess.slot in room.dead_slots or sess.slot in room.trapped_slots or room.round_ending:
+            return
+        if zero != 0 or dir_or_val >= 4 or dist > 13 * 40:
+            LOG.warning("[room %d] op120 rejected: invalid hdr=%d dir=%d dist=%d",
+                        room.room_id, zero, dir_or_val, dist)
+            return
+        if not room.consume_credit(sess.slot, bsim.USE_ACTION_DART, now):
+            LOG.warning("[room %d] op120 rejected: slot=%d has no Dart credit",
+                        room.room_id, sess.slot)
+            return
+        room.last_dart_at[sess.slot] = now
         LOG.debug("[room %d] op120 DartThrow slot=%d pos=(%d,%d) a=%d dist=%d",
                   room.room_id, sess.slot, x, y, dir_or_val, dist)
         self._room_send(room, 145, lambda w, _m: (
             w.u8(0).u16(x).u16(y).u8(dir_or_val).u16(dist)), exclude_slot=sess.slot)
+
+    def _handle_drill_box(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 123 Drill (sub_44B65D) -> S->C 154 (CGameStage::sub_4F672F case 154 -> sub_4ECD11):
+        damages an adjacent FixedBox/MovableBox by 1 HP, clears cell item, plays anim 35+dir.
+        S->C 123 has NO CGameStage handler; clients wait for S->C 154 to run sub_45DA62 locally.
+        Echo layout (ALL members incl. sender): [u8 row, u8 col, u8 (slot<<4 | dir)]."""
+        if r.remaining < 3:
+            return
+        row = r.u8()
+        col = r.u8()
+        b = r.u8()
+        slot = sess.slot
+        direction = b & 0x03
+        if (b >> 4) != (slot & 0x0F) or (b & 0x0C):
+            LOG.warning("[room %d] op123 rejected: slot nibble=%d actual=%d",
+                        room.room_id, b >> 4, slot)
+            return
+        if slot in room.dead_slots or slot in room.trapped_slots or room.round_ending:
+            return
+        if (row, col) not in room.boxes:
+            LOG.debug("[room %d] op123 no box at (%d,%d)", room.room_id, row, col)
+            return
+        pos = room.player_pos.get(slot)
+        if pos is not None:
+            pr, pc = room.cell_of_px(*pos)
+            if abs(pr - row) + abs(pc - col) > 1:
+                LOG.info("[room %d] op123 rejected: slot=%d at (%d,%d) not adjacent to box (%d,%d)",
+                         room.room_id, slot, pr, pc, row, col)
+                return
+        catalog = self._load_item_catalog()
+        drill_ids = (catalog.use_action_type_ids(bsim.USE_ACTION_DRILL, {bsim.TYPE_ID_DRILL})
+                     if catalog is not None else {bsim.TYPE_ID_DRILL})
+        stats = room.stats_for(slot)
+        now = time.monotonic()
+        pre_key = next(
+            ((slot, tid) for tid in drill_ids if room.pre_deducted.get((slot, tid), 0.0) > now),
+            None,
+        )
+        if pre_key is None:
+            used_type = stats.active_type
+            if not bsim.consume_active(stats, drill_ids):
+                LOG.info("[room %d] op123 rejected: slot=%d has no Drill (active=%d x%d)",
+                         room.room_id, slot, stats.active_type, stats.active_count)
+                return
+            # Key by the actual consumed typeId so trailing act=0(t1=used_type) never double-deducts.
+            room.pre_deducted[(slot, used_type)] = now + ACTIVE_CREDIT_TTL
+        else:
+            room.pre_deducted.pop(pre_key, None)
+        destroyed, drop, rem_hp = room.damage_box(row, col, 1)
+        if not destroyed:
+            # Surviving box (client plays anim 14): clear any stray ground item on the cell.
+            # On break, break_box() already spawned the pre-assigned drop; clients mirror it from
+            # itemSeed inside sub_45DA62 when S->C 154 arrives (never delete that fresh drop!).
+            iid = room.item_cells.pop((row, col), None)
+            if iid is not None:
+                room.picked_items.add(iid)
+                room.items.pop(iid, None)
+        echo = bytes([row, col, ((slot & 0x0F) << 4) | direction])
+        self._room_send(room, 154, lambda w, _m: w.raw(echo))
+        LOG.info("[room %d] op123 Drill -> S->C 154 slot=%d box=(%d,%d) destroyed=%s rem_hp=%d drop=%s",
+                 room.room_id, slot, row, col, destroyed, rem_hp,
+                 (drop.inst_id, drop.type_id) if drop is not None else None)
+
+    def _handle_box_break_report(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 125 (sub_4E8E54): [u8 a2, u8 a3, u8 slot, u8 a4] box-interaction diagnostic.
+        Deduplicate per room so retransmissions never spam logs."""
+        if r.remaining < 4:
+            return
+        a2, a3, slot, a4 = r.u8(), r.u8(), r.u8(), r.u8()
+        key = (slot & 0x0F, a2, a3, a4)
+        if key in room.box_reports:
+            return
+        room.box_reports.add(key)
+        if len(room.box_reports) > 256:
+            room.box_reports.clear()
+        LOG.debug("[room %d] op125 report sender_slot=%d payload=(%d,%d,%d,%d)",
+                  room.room_id, sess.slot, a2, a3, slot, a4)
 
     # ---- Item pickup arbitration (C->S 111 -> S->C 141) & scatter (142 -> S->C 181) -------
 
@@ -2159,21 +2795,26 @@ class BnBServer:
         catalog = self._load_item_catalog()
         item = catalog.get(st.type_id) if catalog is not None else None
         stats = room.stats_for(slot)
-        res = (bsim.apply_pickup(stats, item, catalog, room.pickup_rng)
+        now = time.monotonic()
+        res = (bsim.apply_pickup(stats, item, catalog, room.pickup_rng, now=now,
+                                 lucci_multiplier=room.lucci_multiplier)
                if item is not None else bsim.PickupResult(st.type_id, True, ("untracked",)))
         extra2 = item is not None and item.fields[1] == 0 and item.fields[2] in (97, 99)
+        if res.greendevil_scatter:
+            room.greendevil_allow[slot] = now + 10.0
         LOG.info("[room %d] op%d pickup granted slot=%d inst=%d type=%d(%s) at (%d,%d) changes=%s "
                  "bombs=%d/%d power=%d/%d active=(%d,%d)",
                  room.room_id, via_op, slot, st.inst_id, st.type_id,
                  item.name if item is not None else "?", st.row, st.col, res.changes,
                  stats.bombs, stats.max_bombs, stats.power, stats.max_power,
                  stats.active_type, stats.active_count)
-        # S->C 141 (sub_4ECAAA): u8 slot, u8 instId, u8 typeId (+2B read by sub_5879E3 for cat 97/99).
-        # Broadcast to ALL: picker clears its sub_4E91BC queue & runs sub_587F30; peers deactivate
-        # the same CGOItem and mirror player(slot)'s stats.
+        # S->C 141 (sub_4ECAAA): u8 slot, u8 instId, u8 typeId. When f1==0 && f2 in (97,99),
+        # sub_587F30 ALWAYS reads 2 more bytes (multiplier, pcroom flag); sending (0,0) zeroes
+        # the Lucci award via v12 * fields[3]!
         self._room_send(room, 141, lambda w, _m: (
             w.u8(slot & 0xFF).u8(st.inst_id).u8(st.type_id),
-            w.u8(0).u8(0) if extra2 else None))
+            (w.u8(room.lucci_multiplier & 0xFF).u8(room.lucci_pcroom & 0xFF))
+            if extra2 else None))
 
     def _handle_item_pickup_request(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
         """C->S 111 (sub_4EF031 -> sub_4E91BC -> sub_4E8BEA): [u8 slot, u8 instId, u8 typeId].
@@ -2211,13 +2852,20 @@ class BnBServer:
             return
         if slot in room.dead_slots or room.round_ending:
             return
+        now = time.monotonic()
+        allowed_until = room.greendevil_allow.get(slot, 0.0)
+        if now > allowed_until:
+            LOG.debug("[room %d] op142 rejected: slot=%d has no active GreenDevil scatter window",
+                      room.room_id, slot)
+            return
+        room.greendevil_allow[slot] = min(allowed_until, now + 1.5)  # GreenDevil drops one pool item
         pos = room.player_pos.get(slot)
         if pos is not None and room.cell_of_px(*pos) == (row, col):
             LOG.debug("[room %d] op142 rejected self-cell slot=%d cell=(%d,%d)",
                       room.room_id, slot, row, col)
             return
-        if room.bomb_at(row, col) is not None:
-            LOG.debug("[room %d] op142 rejected bomb cell slot=%d cell=(%d,%d)",
+        if not self._valid_scatter_cell(room, row, col):
+            LOG.debug("[room %d] op142 rejected invalid cell slot=%d cell=(%d,%d)",
                       room.room_id, slot, row, col)
             return
         if not self._respawn_dropped_item(room, slot, pool_idx, row, col):
@@ -2258,24 +2906,36 @@ class BnBServer:
         self._room_send(room, 144, lambda w, _m: (
             w.u8(0x30 | (slot & 0x0F)).u16(px).u16(py).u8(flag & 0xFF)), exclude_slot=exclude_slot)
 
+    def _valid_scatter_cell(self, room: Room, row: int, col: int) -> bool:
+        """sub_4E10A1: in-bounds, no solid/box/bomb/item, passable, and no live player on cell."""
+        if not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
+            return False
+        if room.is_solid(row, col) or (row, col) in room.item_cells:
+            return False
+        if room.bomb_at(row, col) is not None:
+            return False
+        if not room.passable_entry_ok(row, col, mask="walk"):
+            return False
+        if room.occupied_by_player(row, col):
+            return False
+        return True
+
     def _scatter_cells_near(self, room: Room, center_row: int, center_col: int,
                             limit: int) -> List[Tuple[int, int]]:
-        """Walkable, item-free cells ordered by Manhattan distance from victim (sub_4E10A1/4E1377)."""
+        """sub_4E10A1 + sub_4E1377: col-major walkable empty cells != self, uniform Fisher-Yates."""
         if limit <= 0:
             return []
-        cands: List[Tuple[int, int, int]] = []
-        for rr in range(GRID_ROWS):
-            for cc in range(GRID_COLS):
-                # sub_4E10A1: exclude self cell, solid/box cells, existing items and live bombs.
+        cands: List[Tuple[int, int]] = []
+        for cc in range(GRID_COLS):  # col-major map cell enumeration (CGameMap)
+            for rr in range(GRID_ROWS):
                 if (rr, cc) == (center_row, center_col):
                     continue
-                if room.is_solid(rr, cc) or (rr, cc) in room.item_cells:
-                    continue
-                if room.bomb_at(rr, cc) is not None:
-                    continue
-                cands.append((abs(rr - center_row) + abs(cc - center_col), rr, cc))
-        cands.sort()
-        return [(rr, cc) for _d, rr, cc in cands[:limit]]
+                if self._valid_scatter_cell(room, rr, cc):
+                    cands.append((rr, cc))
+        for i in range(1, len(cands)):
+            j = room.pickup_rng.randrange(i + 1)
+            cands[i], cands[j] = cands[j], cands[i]
+        return cands[:limit]
 
     def _respawn_dropped_item(self, room: Room, victim: int, inst_id: int,
                               row: int, col: int) -> bool:
@@ -2288,9 +2948,7 @@ class BnBServer:
         item = catalog.get(tid) if catalog is not None else None
         if item is not None and item.fields[7] != 0:
             return False  # sub_586BC9 only releases fields[7] == 0 items
-        if not (0 <= row < GRID_ROWS and 0 <= col < GRID_COLS):
-            return False
-        if room.is_solid(row, col) or (row, col) in room.item_cells or room.bomb_at(row, col) is not None:
+        if not self._valid_scatter_cell(room, row, col):
             return False
         room.picked_items.discard(inst_id)
         room.picked_owner.pop(inst_id, None)
@@ -2298,8 +2956,8 @@ class BnBServer:
             room.picked_items.add(inst_id)
             room.picked_owner[inst_id] = victim
             return False
-        if item is not None:
-            bsim.release_item(room.stats_for(victim), item)
+        # sub_586BC9 / sub_586C9A only release pool ownership (fields[7]==0); they NEVER deduct
+        # bombs/power/roller/shoe/punch/active_count from CGOBomber (bsim.release_item is a no-op).
         return True
 
     def _pop_trapped_player(self, room: Room, victim: int, killer: Optional[int] = None,
@@ -2366,57 +3024,39 @@ class BnBServer:
             [w.u8(rr).u8(cc).u8(iid) for rr, cc, iid in respawned]))
 
         room.dead_slots.add(victim)
+        room.stats_for(victim).reset_on_revive()
         LOG.info("[room %d] slot=%d DIED (%s, killer=%s): scattered=%s -> S->C 158",
                  room.room_id, victim, reason, killer, respawned)
         self._room_send(room, 158, lambda w, _m: w.u8(victim & 0xFF))
         self._check_round_outcome(room, reason=f"slot {victim} {reason}")
 
-    def _handle_contact_rescue_or_pop(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
-        """C->S 126 (sub_4F3D22 non-trapped branch): [u8 targetSlot] — NEEDLE use on a bubble.
+    def _handle_ghost_contact(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
+        """C->S 126 (sub_4F3D22 non-trapped branch @0x4F3F4F): [u8 ghostSlot (0..7)].
 
-        Bare walk-into contact is reported by the VICTIM via C->S 113 act=3/act=4, NOT 126.
-        126 is sent when an alive non-trapped player uses a Needle/Pin while overlapping a
-        trapped player (targetSlot=255 means whiff). Consumes 1 held needle charge:
-          - teammate -> S->C 144 act=3 [target|0x30, px, py, flag=1] to ALL (target did NOT
-            escape locally, so target MUST also receive 144 act=3 -> sub_44A18B(target, 1)).
-          - enemy    -> S->C 144 act=4 (killer=slot) + S->C 158 to ALL.
-        (Self-pin while trapped goes through sub_4F3C7B -> C->S 113 act=3 [self, 255, 1].)
+        RE-verified: when an ALIVE UNTRAPPED local player (vtbl+144 == sub_449D34, i.e.
+        !sub_446BF6 && anim not in {1,2,26}) overlaps one of the 8 x 2500B "Game/Ghost"
+        objects at this_6[16095]+8 (spawned by S->C 156 sub_4ECDDB -> sub_456811 "Game/Ghost";
+        ended by S->C 157 sub_4ECEF0 anim=17; active anim !=0 && !=17) by >=400 px^2, it sends
+        ONE-WAY C->S 126 [ghostSlot] and immediately reacts locally:
+          - mounted (vtbl+252 != 0): vtbl+200 (sub_44DA8F) + C->S 113 act=2 enter bubble;
+          - unmounted: goto LABEL_54 (v56=1) -> sub_4EACF6 + sub_586BC9 scatter + C->S 113
+            act=4 [killerSlot=255, ...] instant death (no bubble phase!).
+        CGameStage::sub_4F672F has NO S->C 126 case; there is NO targetSlot/whiff/needle here.
+        Teammate touch-rescue & enemy touch-pop are sent by the TRAPPED player via C->S 113
+        act=3 (flag=0) / act=4; active needles use 113 act=3(flag=1)/12/14/15.
         """
-        target = r.u8()
+        ghost_slot = r.u8()
         slot = sess.slot
-        pin_types = bsim.NEEDLE_TYPE_IDS - {bsim.TYPE_ID_CP_NIDDLE}
         if slot in room.dead_slots or slot in room.trapped_slots or room.round_ending:
+            LOG.debug("[room %d] op126 ignored: slot=%d dead/trapped/round_ending",
+                      room.room_id, slot)
             return
-        if target == 255:
-            consumed_whiff = bsim.consume_active(room.stats_for(slot), pin_types)
-            LOG.debug("[room %d] op126 whiff slot=%d needleConsumed=%s",
-                      room.room_id, slot, consumed_whiff)
+        if ghost_slot >= 8:
+            LOG.debug("[room %d] op126 out-of-range ghostSlot=%d from slot=%d; ignored",
+                      room.room_id, ghost_slot, slot)
             return
-        if target >= 8 or target == slot or target not in room.members:
-            LOG.debug("[room %d] op126 ignored: slot=%d target=%d", room.room_id, slot, target)
-            return
-        if target not in room.trapped_slots or target in room.dead_slots:
-            return
-        p1 = room.player_pos.get(slot)
-        p2 = room.player_pos.get(target)
-        if p1 is None or p2 is None or max(abs(p1[0] - p2[0]), abs(p1[1] - p2[1])) > 56:
-            LOG.debug("[room %d] op126 rejected proximity: slot=%d@%s target=%d@%s",
-                      room.room_id, slot, p1, target, p2)
-            return
-        if not bsim.consume_active(room.stats_for(slot), pin_types):
-            LOG.debug("[room %d] op126 rejected: slot=%d holds no needle (active=%d x%d)",
-                      room.room_id, slot, room.stats_for(slot).active_type,
-                      room.stats_for(slot).active_count)
-            return
-        same_team = room.members[target].team == sess.team
-        if same_team:
-            LOG.info("[room %d] op126 needle RESCUE slot=%d -> teammate=%d",
-                     room.room_id, slot, target)
-            self._escape_bubble(room, target, p2[0], p2[1], flag=1)
-        else:
-            LOG.info("[room %d] op126 needle POP slot=%d -> enemy=%d", room.room_id, slot, target)
-            self._pop_trapped_player(room, target, killer=slot, px=p2[0], py=p2[1],
-                                     reason=f"pin-pop by slot {slot}")
+        LOG.debug("[room %d] op126 ghost contact slot=%d ghostSlot=%d",
+                  room.room_id, slot, ghost_slot)
 
     def _handle_player_action(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
         """C->S 113 -> re-packed S->C 144 (sub_4F267E), S->C 158 (real death).
@@ -2432,18 +3072,46 @@ class BnBServer:
                  -> validate owned pool scatter -> S->C 144 act=4 (ALL) + S->C 158 (ALL).
           act=6  last-team winner pose (sub_4EDF1F -> sub_44D9BC).
           act=11 shield absorbed flame hit (sub_4483E9); NOT trapped.
-          act=12 couple needle: [targetSlot, u32 msgId, ...] -> S->C case 12 reads u8 targetSlot on
-                 ALL (+ u32 msgId ONLY on the sender's own client, via sub_446195 -> LABEL_59).
-          act=14 skin needle self-pop: [skinIdx, flag].
-          act=13 escape bubble (vftable+204(v5,0)), 0B tail on S->C.
-          act=15 rescue coin self-revive: [remaining, typeId, v9, (u32 msgId, u8, str) if v9>0]
-                 -> S->C case 15 reads 0B on peers; ONLY on sender reads u8 v9 (+ u32 msgId if v9>0).
+          act=12 couple needle (sub_44E8A1, ItemAttr f2=45 / typeId 94): ALIVE UNTRAPPED sender
+                 rescues trapped same-team couple partner [targetSlot, u32 msgId] -> S->C case 12
+                 reads u8 targetSlot on ALL (+ u32 msgId ONLY on sender via sub_446195 -> LABEL_59).
+          act=14 skin needle self-pop (sub_449AAA, f2=46 / typeIds 95..105): TRAPPED sender already
+                 ran vtbl+204(self,1) locally; [skinIdx, flag] -> S->C case 14 to OTHERS.
+          act=13 escape bubble (vftable+204(v5,0)), 0B tail on S->C; requires trapped sender.
+          act=15 rescue coin (sub_44EB32, f2=47 / typeId 106): ALIVE UNTRAPPED sender in room
+                 f2002==14 with a couple partner; NOT self-revive! C->S tail =
+                 [remaining, typeId, v9, (u32 msgId, u8 localIdx, str) if v9>0] -> S->C case 15
+                 spawns CGORescueCoinEffect + sound 141 on ALL (0B tail on peers); ONLY on sender
+                 reads u8 v9 (+ u32 msgId if v9>0).
         """
         b0 = r.u8()
         act = b0 >> 4
         px, py = r.u16(), r.u16()
         slot = sess.slot
-        room.player_pos[slot] = (px, py)
+        if (b0 & 0x0F) != (slot & 0x0F):
+            LOG.warning("[room %d] op113 slot spoof hdr=%d actual=%d act=%d; dropped",
+                        room.room_id, b0 & 0x0F, slot, act)
+            return
+        if px >= GRID_COLS * 40 + 40 or py >= GRID_ROWS * 40 + 40:
+            LOG.debug("[room %d] op113 out-of-bounds pos=(%d,%d) slot=%d; dropped",
+                      room.room_id, px, py, slot)
+            return
+        # sub_44E8A1 (act=12) writes the TARGET's px/py into the base header, not the sender's!
+        if act != 12:
+            room.player_pos[slot] = (px, py)
+        catalog = self._load_item_catalog() if act in (0, 1, 3, 12, 14, 15) else None
+        self_needle_ids = (catalog.use_action_type_ids(bsim.USE_ACTION_SELF_NEEDLE,
+                                                       bsim.TOUCH_NEEDLE_TYPE_IDS)
+                           if catalog is not None else bsim.TOUCH_NEEDLE_TYPE_IDS)
+        cp_needle_ids = (catalog.use_action_type_ids(bsim.USE_ACTION_COUPLE_NEEDLE,
+                                                     {bsim.TYPE_ID_CP_NIDDLE})
+                         if catalog is not None else {bsim.TYPE_ID_CP_NIDDLE})
+        skin_needle_ids = (catalog.use_action_type_ids(bsim.USE_ACTION_SKIN_NEEDLE,
+                                                       bsim.SKIN_NEEDLE_TYPE_IDS)
+                           if catalog is not None else bsim.SKIN_NEEDLE_TYPE_IDS)
+        rescue_coin_ids = (catalog.use_action_type_ids(bsim.USE_ACTION_RESCUE_COIN,
+                                                       {bsim.TYPE_ID_RESCUE_COIN})
+                           if catalog is not None else {bsim.TYPE_ID_RESCUE_COIN})
 
         def write_base(w: bc.PacketWriter, _m: Session) -> None:
             w.u8(((act & 0x0F) << 4) | (slot & 0x0F)).u16(px).u16(py)
@@ -2451,40 +3119,56 @@ class BnBServer:
         if act == 1:
             tile_val, tick = r.u32(), r.u32()
             st = room.stats_for(slot)
-            old_mount = st.mount_type
-            st.mount_type = -1
-            LOG.info("[room %d] op113 act=1 ride-broken slot=%d mount=%d->-1 pos=(%d,%d) tick=%d",
-                     room.room_id, slot, old_mount, px, py, tick)
+            if slot in room.dead_slots or st.mount_type < 0:
+                return
+            changes = bsim.dismount_ride(st, catalog)
+            LOG.info("[room %d] op113 act=1 ride-broken slot=%d %s pos=(%d,%d) tick=%d",
+                     room.room_id, slot, changes, px, py, tick)
             self._room_send(room, 144, write_base, exclude_slot=slot)
             return
         if act == 2:
             _tile_val, tick = r.u32(), r.u32()
-            if slot not in room.dead_slots and not room.round_ending:
-                room.trapped_slots.add(slot)
-                self._schedule_bubble_timeout(room, slot)
+            if (slot in room.dead_slots or room.round_ending
+                    or slot in room.trapped_slots or room.stats_for(slot).mount_type >= 0):
+                LOG.debug("[room %d] op113 act=2 rejected: slot=%d dead/ending/trapped/mounted",
+                          room.room_id, slot)
+                return
+            room.trapped_slots.add(slot)
+            self._schedule_bubble_timeout(room, slot)
             LOG.info("[room %d] op113 act=2 TRAPPED slot=%d pos=(%d,%d) tick=%d trapped=%s",
                      room.room_id, slot, px, py, tick, sorted(room.trapped_slots))
             self._room_send(room, 144, write_base, exclude_slot=slot)
             return
         if act == 3:
             # Victim ALREADY ran vftable+204(self, flag) locally BEFORE sending C->S 113 act=3:
-            #   sub_4F3C7B (self needle): [self|0x30, px, py, 255, flag=1]
+            #   sub_4F3C7B (self needle, f2=23 -> ItemNiddle 86): [self|0x30, px, py, 255, flag=1]
             #   sub_4F3D22 (teammate touch): [self|0x30, px, py, rescuerSlot, flag=0]
             # So echo S->C 144 act=3 [self|0x30, px, py, flag] to OTHERS only.
             target = r.u8()
             flag = r.u8()
-            if slot in room.dead_slots or room.round_ending:
+            if slot in room.dead_slots or slot not in room.trapped_slots or room.round_ending:
+                LOG.debug("[room %d] op113 act=3 rejected: slot=%d not trapped (or dead/ending)",
+                          room.room_id, slot)
                 return
             if flag != 0:
-                consumed = bsim.consume_active(
-                    room.stats_for(slot), bsim.NEEDLE_TYPE_IDS - {bsim.TYPE_ID_CP_NIDDLE})
-                LOG.info("[room %d] op113 act=3 self-pin ESCAPE slot=%d flag=%d needleConsumed=%s",
-                         room.room_id, slot, flag, consumed)
+                if target != 255:
+                    LOG.debug("[room %d] op113 act=3 self-needle rejected: slot=%d target=%d != 255",
+                              room.room_id, slot, target)
+                    return
+                if not bsim.consume_active(room.stats_for(slot), self_needle_ids):
+                    st = room.stats_for(slot)
+                    LOG.debug("[room %d] op113 act=3 self-needle rejected: slot=%d active=%d x%d",
+                              room.room_id, slot, st.active_type, st.active_count)
+                    return
+                LOG.info("[room %d] op113 act=3 self-needle ESCAPE slot=%d flag=%d",
+                         room.room_id, slot, flag)
             else:
                 mate = room.members.get(target)
                 mp = room.player_pos.get(target)
                 ok_mate = (mate is not None and target != slot and target not in room.dead_slots
-                           and mate.team == sess.team and mp is not None
+                           and target not in room.trapped_slots
+                           and room.effective_team(target) == room.effective_team(slot)
+                           and mp is not None
                            and max(abs(mp[0] - px), abs(mp[1] - py)) <= 64)
                 LOG.info("[room %d] op113 act=3 teammate-rescue ESCAPE slot=%d by=%d validMate=%s",
                          room.room_id, slot, target, ok_mate)
@@ -2499,27 +3183,102 @@ class BnBServer:
             # Entries are {row, col, poolIdx} (sub_4E1424 writes row then col then poolIdx).
             target = r.u8()
             cnt = r.u8()
+            if cnt > 64 or r.remaining < cnt * 3:
+                LOG.warning("[room %d] op113 act=4 malformed cnt=%d rem=%d; dropped",
+                            room.room_id, cnt, r.remaining)
+                return
             entries = [(r.u8(), r.u8(), r.u8()) for _ in range(cnt)]
             if slot in room.dead_slots or room.round_ending:
                 return
-            killer = target if (target < 8 and target in room.members and target != slot) else None
+            killer: Optional[int] = None
+            if target != 255:
+                kp = room.player_pos.get(target)
+                if (target in room.members and target != slot
+                        and target not in room.dead_slots and target not in room.trapped_slots
+                        and slot in room.trapped_slots
+                        and room.effective_team(target) != room.effective_team(slot)
+                        and kp is not None and max(abs(kp[0] - px), abs(kp[1] - py)) <= 96):
+                    killer = target
+                else:
+                    # Ghost-contact instant death sends target=255; only a genuinely trapped
+                    # player may die from timeout, or an unmounted ghost-contact (sub_4F3D22).
+                    if slot in room.trapped_slots and target != 255:
+                        LOG.debug("[room %d] op113 act=4 killer %d invalid; treated as timeout",
+                                  room.room_id, target)
             self._pop_trapped_player(room, slot, killer=killer, px=px, py=py,
                                      client_drops=(target, entries),
                                      reason=("bubble-timeout/npc" if killer is None
                                              else f"popped by slot {killer}"))
             return
-        if act in (6, 11):
-            LOG.debug("[room %d] op113 act=%d (%s) slot=%d pos=(%d,%d)",
-                      room.room_id, act, "winner-pose" if act == 6 else "shield-hit",
-                      slot, px, py)
+        if act == 6:
+            if slot in room.dead_slots or slot in room.trapped_slots:
+                return
+            LOG.debug("[room %d] op113 act=6 winner-pose slot=%d pos=(%d,%d)",
+                      room.room_id, slot, px, py)
             self._room_send(room, 144, write_base, exclude_slot=slot)
-            if act == 6:
-                self._check_round_outcome(room, reason=f"slot {slot} winner pose")
+            self._check_round_outcome(room, reason=f"slot {slot} winner pose")
             return
-        if act in (0, 9):
+        if act == 11:
+            # sub_4483E9 / sub_44E498: shield absorbed one flame hit -> consume shield status.
+            st = room.stats_for(slot)
+            now = time.monotonic()
+            if slot in room.dead_slots or not st.has_status("shield", now):
+                LOG.debug("[room %d] op113 act=11 rejected: slot=%d has no active shield",
+                          room.room_id, slot)
+                return
+            st.clear_status("shield")
+            LOG.info("[room %d] op113 act=11 shield-hit consumed slot=%d pos=(%d,%d)",
+                     room.room_id, slot, px, py)
+            self._room_send(room, 144, write_base, exclude_slot=slot)
+            return
+        if act == 0:
+            # sub_44E498: [u8 activeUsed, u8 typeId, u8 cashUsed, (u32 msgId if cashUsed>0)].
+            # sub_586205 ran FIRST on the client (op120/123/107|0x40 already queued); here we
+            # validate consumption, mirror Potion/Shield effects, and grant deferred credits.
             t0, t1, t2 = r.u8(), r.u8(), r.u8()
-            if act == 0 and t2 > 0 and r.remaining >= 4:
-                r.u32()  # C->S sub_44E498 appends u32 msgId when i > 0; S->C case 0 reads only 3B
+            msg_id = 0
+            if t2 > 0 and r.remaining >= 4:
+                msg_id = r.u32()
+            st = room.stats_for(slot)
+            now = time.monotonic()
+            if slot in room.dead_slots or room.round_ending:
+                return
+            item = catalog.get(t1) if catalog is not None else None
+            use_action = item.fields[2] if item is not None else -1
+            pre_key = (slot, t1)
+            already_pre = room.pre_deducted.get(pre_key, 0.0) > now
+            if already_pre:
+                room.pre_deducted.pop(pre_key, None)
+            if t0 > 0:
+                if not already_pre and not bsim.consume_active(st, {t1}, count=t0):
+                    LOG.info("[room %d] op113 act=0 rejected: slot=%d lacks active type=%d "
+                             "(active=%d x%d)", room.room_id, slot, t1, st.active_type, st.active_count)
+                    return
+            if t2 > 0 and not already_pre:
+                have = st.cash_items.get(t1, 0)
+                if have >= t2:
+                    st.cash_items[t1] = have - t2
+                    if sess.profile is not None:
+                        sess.profile.cash_items[t1] = st.cash_items[t1]
+            if t0 == 0 and t2 == 0:
+                return  # pure echo without consumption
+            if use_action in (bsim.USE_ACTION_DART, bsim.USE_ACTION_REMOTE_BOMB):
+                room.grant_credit(slot, use_action, now)
+            elif use_action == bsim.USE_ACTION_POTION:
+                cured = bsim.cure_negative(st)
+                LOG.info("[room %d] op113 act=0 Potion slot=%d cured=%s",
+                         room.room_id, slot, cured)
+            elif use_action == bsim.USE_ACTION_SHIELD:
+                # sub_586205 f2=29 -> sub_44E498 sends act=0; sub_448372 (act=10) applies shield.
+                st.set_status("shield_pending", 600, now)
+                st.event_items["shield_ms"] = item.fields[3] if item is not None else 2000
+            LOG.debug("[room %d] op113 act=0 slot=%d used=(%d,%d,%d) f2=%d active=(%d,%d)",
+                      room.room_id, slot, t0, t1, t2, use_action, st.active_type, st.active_count)
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(t0).u8(t1).u8(t2)), exclude_slot=slot)
+            return
+        if act == 9:
+            t0, t1, t2 = r.u8(), r.u8(), r.u8()
             self._room_send(room, 144, lambda w, m: (
                 write_base(w, m), w.u8(t0).u8(t1).u8(t2)), exclude_slot=slot)
             return
@@ -2531,61 +3290,117 @@ class BnBServer:
                 [w.u8(s2).u16(x2).u16(y2) for s2, x2, y2 in entries5]), exclude_slot=slot)
             return
         if act == 12:
+            # sub_44E8A1: ALIVE UNTRAPPED sender (+50416==0, !sub_443C2E) rescues trapped same-team
+            # couple partner using ItemCpNiddle (f2=45, typeId 94). Does NOT escape sender locally;
+            # S->C case 12 runs vtbl+204(target,1) on ALL and reads u32 msgId ONLY on sender.
             target = r.u8()
             msg_id = r.u32() if r.remaining >= 4 else 0
-            if (target in room.members and target != slot and target in room.trapped_slots
-                    and room.members[target].team == sess.team):
-                consumed = bsim.consume_active(room.stats_for(slot), {bsim.TYPE_ID_CP_NIDDLE})
-                room.trapped_slots.discard(target)
-                room.cancel_bubble_timer(target)
-                LOG.info("[room %d] op113 act=12 CpNiddle slot=%d -> target=%d consumed=%s",
-                         room.room_id, slot, target, consumed)
-                # Send to ALL (incl. target so target runs vtbl+204(target, 1)); S->C case 12 reads
-                # u32 msgId ONLY when sub_446195(headerSlot) is true on the receiving machine.
-                self._room_send(room, 144, lambda w, m: (
-                    write_base(w, m), w.u8(target),
-                    w.u32(msg_id) if m.slot == slot else None))
-            else:
-                LOG.debug("[room %d] op113 act=12 rejected slot=%d target=%d",
+            if (slot in room.dead_slots or slot in room.trapped_slots or room.round_ending
+                    or target not in room.members or target == slot
+                    or target not in room.trapped_slots or target in room.dead_slots
+                    or room.effective_team(target) != room.effective_team(slot)):
+                LOG.debug("[room %d] op113 act=12 rejected slot=%d target=%d (state/team)",
                           room.room_id, slot, target)
+                return
+            if not bsim.consume_active(room.stats_for(slot), cp_needle_ids):
+                st = room.stats_for(slot)
+                LOG.debug("[room %d] op113 act=12 rejected: slot=%d no CpNiddle (active=%d x%d)",
+                          room.room_id, slot, st.active_type, st.active_count)
+                return
+            room.player_pos[target] = (px, py)
+            room.trapped_slots.discard(target)
+            room.cancel_bubble_timer(target)
+            LOG.info("[room %d] op113 act=12 CpNiddle RESCUE slot=%d -> target=%d",
+                     room.room_id, slot, target)
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(target),
+                w.u32(msg_id) if m.slot == slot else None))
             return
         if act == 14:
+            # sub_449AAA (f2=46, typeIds 95..105): TRAPPED sender already ran vtbl+204(self,1)
+            # locally before sending; forward [skinIdx, flag] to OTHERS only.
             skin_idx, flag = r.u8(), r.u8()
-            if slot not in room.dead_slots:
-                consumed = bsim.consume_active(room.stats_for(slot), bsim.NEEDLE_TYPE_IDS)
-                room.trapped_slots.discard(slot)
-                room.cancel_bubble_timer(slot)
-                LOG.info("[room %d] op113 act=14 skin-needle ESCAPE slot=%d skin=%d consumed=%s",
-                         room.room_id, slot, skin_idx, consumed)
-                self._room_send(room, 144, lambda w, m: (
-                    write_base(w, m), w.u8(skin_idx).u8(flag)), exclude_slot=slot)
-            return
-        if act == 15:
-            # RescueCoin self-revive: C->S tail = [u8 remaining(<=1), u8 itemType, u8 v9,
-            # if v9>0: u32 msgId, u8 localIdx, str text]. S->C 144 case 15 spawns CGORescueCoinEffect
-            # on ALL clients with 0B tail; ONLY the local sender additionally reads u8 v9 and,
-            # if v9!=0, u32 msgId (sub_5947A0 cash-item UI). Must NOT exclude sender or leak C->S 3B!
-            n7, item_type, v9 = r.u8(), r.u8(), r.u8()
-            msg_id = r.u32() if (v9 > 0 and r.remaining >= 4) else 0
-            was_dead = slot in room.dead_slots
-            bsim.consume_active(room.stats_for(slot), {bsim.TYPE_ID_RESCUE_COIN})
-            room.dead_slots.discard(slot)
+            if slot in room.dead_slots or slot not in room.trapped_slots or room.round_ending:
+                LOG.debug("[room %d] op113 act=14 rejected: slot=%d not trapped (or dead/ending)",
+                          room.room_id, slot)
+                return
+            if not bsim.consume_active(room.stats_for(slot), skin_needle_ids):
+                st = room.stats_for(slot)
+                LOG.debug("[room %d] op113 act=14 rejected: slot=%d no skin needle (active=%d x%d)",
+                          room.room_id, slot, st.active_type, st.active_count)
+                return
             room.trapped_slots.discard(slot)
             room.cancel_bubble_timer(slot)
-            LOG.info("[room %d] op113 act=15 RescueCoin REVIVE slot=%d wasDead=%s remaining=%d "
+            LOG.info("[room %d] op113 act=14 skin-needle ESCAPE slot=%d skin=%d flag=%d",
+                     room.room_id, slot, skin_idx, flag)
+            self._room_send(room, 144, lambda w, m: (
+                write_base(w, m), w.u8(skin_idx).u8(flag)), exclude_slot=slot)
+            return
+        if act == 15:
+            # sub_44EB32 (f2=47, ItemRescueCoin 106): ALIVE UNTRAPPED sender (!sub_443C2E) when
+            # ::j[2002]==14 (room.f2002) and a couple partner (j[612+4*k]) has anim==1.
+            # NOT self-revive! S->C case 15 spawns CGORescueCoinEffect(sender) + sound 141 on ALL
+            # (0B tail on peers); ONLY sender additionally reads u8 v9 (+ u32 msgId if v9>0).
+            # C->S tail = [u8 remaining(<=1), u8 itemType, u8 v9,
+            #              if v9>0: u32 msgId, u8 localIdx, str text] (trailing 2 fields not in S->C).
+            n7, item_type, v9 = r.u8(), r.u8(), r.u8()
+            msg_id = 0
+            if v9 > 0 and r.remaining >= 4:
+                msg_id = r.u32()
+                if r.remaining >= 1:
+                    local_idx = r.u8()  # sub_44EB32: 255 means NO trailing string
+                    if local_idx != 255 and r.remaining >= 2:
+                        try:
+                            r.string()
+                        except bc.PacketCodecError:
+                            pass
+            if (slot in room.dead_slots or slot in room.trapped_slots or room.round_ending
+                    or room.f2002 != 14):
+                LOG.debug("[room %d] op113 act=15 rejected: slot=%d f2002=%d (dead/trapped/ending)",
+                          room.room_id, slot, room.f2002)
+                return
+            if item_type not in rescue_coin_ids or not bsim.consume_active(
+                    room.stats_for(slot), rescue_coin_ids):
+                st = room.stats_for(slot)
+                LOG.debug("[room %d] op113 act=15 rejected: slot=%d itemType=%d active=%d x%d",
+                          room.room_id, slot, item_type, st.active_type, st.active_count)
+                return
+            LOG.info("[room %d] op113 act=15 RescueCoin EFFECT slot=%d remaining=%d "
                      "itemType=%d v9=%d msgId=%d",
-                     room.room_id, slot, was_dead, n7, item_type, v9, msg_id)
+                     room.room_id, slot, n7, item_type, v9, msg_id)
             self._room_send(room, 144, lambda w, m: (
                 write_base(w, m),
                 (w.u8(v9 & 0xFF), w.u32(msg_id) if v9 > 0 else None) if m.slot == slot else None))
             return
         if act == 13:
             # S->C case 13: vftable+204(v5, 0) -> escape bubble alive, 0B tail.
+            if slot in room.dead_slots or slot not in room.trapped_slots or room.round_ending:
+                LOG.debug("[room %d] op113 act=13 rejected: slot=%d not trapped (or dead/ending)",
+                          room.room_id, slot)
+                return
             room.trapped_slots.discard(slot)
             room.cancel_bubble_timer(slot)
             self._room_send(room, 144, write_base, exclude_slot=slot)
             return
-        if act in (7, 8, 10):
+        if act == 10:
+            # sub_448372: apply ItemShield after act=0 armed shield_pending (0B tail).
+            st = room.stats_for(slot)
+            now = time.monotonic()
+            if slot in room.dead_slots:
+                return
+            if st.has_status("shield_pending", now):
+                st.clear_status("shield_pending")
+                dur_ms = st.event_items.get("shield_ms", 2000)
+                st.set_status("shield", max(1, round((dur_ms / 1000.0) / bsim.STATUS_FRAME_SEC)), now)
+            elif not st.has_status("shield", now):
+                LOG.debug("[room %d] op113 act=10 rejected: slot=%d never used ItemShield",
+                          room.room_id, slot)
+                return
+            self._room_send(room, 144, write_base, exclude_slot=slot)
+            return
+        if act in (7, 8):
+            if slot in room.dead_slots:
+                return
             self._room_send(room, 144, write_base, exclude_slot=slot)
             return
         LOG.debug("[%s] op113 unhandled act=%d pos=(%d,%d) rem=%d (logged only)",
@@ -2653,22 +3468,50 @@ class BnBServer:
         from_member.send_packet(bc.PacketWriter(125, from_member.s2c_mode).u8(to_member.slot & 0xFF))
         return True
 
-    def _write_lobby_user_list(self, w: bc.PacketWriter) -> None:
-        """sub_5935DC lobby user list — shared by S->C 16 tail and S->C 78 (sub_4B990D):
-        u32 count + count * { u8 slot, u32 uid, str nick } (up to 12 entries)."""
-        occupants = [s for s in self.channel_sessions if s.logged_in and not s.closed][:12]
-        w.u32(len(occupants))
-        for idx, occ in enumerate(occupants):
-            w.u8(idx).u32(occ.uid).string(occ.nick)
+    def _mark_lobby_ready(self, sess: Session) -> None:
+        if not sess.logged_in or sess.closed or sess.room_id is not None:
+            return
+        sess.lobby_ready = True
+        sess.phase = "lobby"
+        if not sess.welcome_sent:
+            sess.welcome_sent = True
+            self.send_chat(sess, "//System",
+                           f"歡迎來到 {self.channel_title(sess.world, sess.channel)}，{sess.nick}！",
+                           gold=True)
 
-    def _build_lobby_user_list(self, sess: Session) -> bc.PacketWriter:
+    def _channel_users(self, sess: Session) -> List[Session]:
+        return sorted(
+            (s for s in self.channel_sessions
+             if s.logged_in and not s.closed
+             and s.world == sess.world and s.channel == sess.channel),
+            key=lambda s: s.uid)
+
+    def _write_lobby_user_list(self, w: bc.PacketWriter, sess: Session,
+                               start_idx: int = 0) -> None:
+        """sub_5935DC (via S->C 16 tail and S->C 78 sub_4B990D):
+        u32 count + count * { u8 pageSlot(0..11), u32 uid, str nick }.
+        The client vector is fixed at 12 entries x 28B; pageSlot MUST stay in 0..11."""
+        occupants = self._channel_users(sess)
+        start = max(0, start_idx)
+        page = (occupants[start:start + LOBBY_USER_PAGE_SIZE]
+                if start < len(occupants) else [])
+        w.u32(len(page))
+        for idx, occ in enumerate(page):
+            w.u8(idx % LOBBY_USER_PAGE_SIZE).u32(occ.uid).string(sanitize_chat_text(occ.nick, 32))
+
+    def _build_lobby_user_list(self, sess: Session, start_idx: int = 0) -> bc.PacketWriter:
         w = bc.PacketWriter(78, sess.s2c_mode)
-        self._write_lobby_user_list(w)
+        self._write_lobby_user_list(w, sess, start_idx=start_idx)
         return w
 
     def broadcast_lobby_user_list(self, exclude: Optional[Session] = None) -> None:
+        ref = exclude
         for s in list(self.channel_sessions):
-            if s is not exclude and s.logged_in and not s.closed and s.room_id is None:
+            # S->C 78 has NO handler in stage 10 (CSelectServerStage): only push to lobby_ready.
+            if (s is not exclude and s.logged_in and not s.closed
+                    and s.room_id is None and s.lobby_ready):
+                if ref is not None and (s.world, s.channel) != (ref.world, ref.channel):
+                    continue
                 s.send_packet(self._build_lobby_user_list(s))
 
     def send_lobby_enter_info(self, sess: Session) -> None:
@@ -2691,8 +3534,8 @@ class BnBServer:
         w.u32(fx_ver)                   # sub_594353 (fxstock.ini)
         w.u32(st_ver)                   # sub_59449A (stringtable.ini)
         w.u32(pm_ver)                   # sub_5943FB (packagemap.ini)
-        w.string(self.channel_name)     # sub_4411A7 channel title
-        self._write_lobby_user_list(w)  # sub_5935DC tail
+        w.string(self.channel_title(sess.world, sess.channel))  # sub_4411A7 channel title
+        self._write_lobby_user_list(w, sess)  # sub_5935DC tail
         sess.send_packet(w)
         sess.send_packet(bc.PacketWriter(13, sess.s2c_mode).u8(0))
 
@@ -2700,26 +3543,28 @@ class BnBServer:
     # Lobby room directory: S->C 82 (upsert), 85 (masked update), 86 (remove)
     # ------------------------------------------------------------------
 
-    def _room_by_no(self, room_no: int) -> Optional[Room]:
+    def _room_by_no(self, room_no: int, world: int = 1, channel: int = 0) -> Optional[Room]:
         for rm in self.rooms.values():
-            if rm.room_no == room_no:
+            if rm.room_no == room_no and rm.world == world and rm.channel == channel:
                 return rm
         return None
 
-    def _alloc_room_no(self) -> int:
-        used = {rm.room_no for rm in self.rooms.values()}
+    def _alloc_room_no(self, world: int = 1, channel: int = 0) -> int:
+        used = {rm.room_no for rm in self.rooms.values()
+                if rm.world == world and rm.channel == channel}
         n = 0
         while n in used:
             n += 1
         return n
 
-    def _lobby_viewers(self) -> List[Session]:
+    def _lobby_viewers(self, room: Optional[Room] = None) -> List[Session]:
         """Only sessions confirmed inside CLobbyStage (stage 11) have handlers for 82/85/86.
-        lobby_ready is set by C->S 40/64/80/296/301 (CLobbyStage::sub_4C99DC OnEnter) and cleared
+        lobby_ready is set by C->S 64/80/296/301 (CLobbyStage::sub_4C99DC OnEnter) and cleared
         on op 6 / op 78 so a just-departed player still in stage 12/13 is never targeted."""
         return [s for s in self.channel_sessions
                 if s.logged_in and not s.closed and s.lobby_ready
-                and s.room_id is None and s.phase == "lobby"]
+                and s.room_id is None and s.phase == "lobby"
+                and (room is None or (s.world, s.channel) == (room.world, room.channel))]
 
     @staticmethod
     def _build_room_upsert(sess: Session, room: Room) -> bc.PacketWriter:
@@ -2741,11 +3586,15 @@ class BnBServer:
         )
 
     def broadcast_lobby_room_upsert(self, room: Room) -> None:
-        for viewer in self._lobby_viewers():
+        for viewer in self._lobby_viewers(room):
             viewer.send_packet(self._build_room_upsert(viewer, room))
 
-    def send_lobby_room_page(self, sess: Session, start_room_no: int = 0, page_size: int = 50) -> None:
-        rooms = sorted(self.rooms.values(), key=lambda rm: rm.room_no)
+    def send_lobby_room_page(self, sess: Session, start_room_no: int = 0,
+                             page_size: int = LOBBY_ROOM_PAGE_SIZE) -> None:
+        rooms = sorted(
+            (rm for rm in self.rooms.values()
+             if rm.world == sess.world and rm.channel == sess.channel),
+            key=lambda rm: rm.room_no)
         for room in rooms:
             if start_room_no <= room.room_no < start_room_no + page_size:
                 sess.send_packet(self._build_room_upsert(sess, room))
@@ -2755,7 +3604,7 @@ class BnBServer:
         0x01 u8 inGame | 0x02 u16 mapId,u32 group | 0x04 u8 mode | 0x08 u8 f2002 |
         0x20 u8 hasPwd | 0x10 str title | 0x40 u8 f39 | 0x80 str title,u8 hasPwd,u8 curPlayers,u8 f21
         (Note: 0x20 is serialized BEFORE 0x10; player count only travels in the 0x80 block.)"""
-        for viewer in self._lobby_viewers():
+        for viewer in self._lobby_viewers(room):
             w = bc.PacketWriter(85, viewer.s2c_mode).u16(room.room_no).u32(room.room_id).u8(mask & 0xFF)
             if mask & 0x01:
                 w.u8(1 if room.started else 0)
@@ -2775,9 +3624,10 @@ class BnBServer:
                 w.string(room.title).u8(1 if room.password else 0).u8(len(room.members) & 0xFF).u8(0)
             viewer.send_packet(w)
 
-    def broadcast_lobby_room_remove(self, room_no: int, room_id: int) -> None:
+    def broadcast_lobby_room_remove(self, room_no: int, room_id: int,
+                                    room: Optional[Room] = None) -> None:
         """S->C 86 (sub_4C2722 -> sub_4C20E9): u16 roomNo, u32 roomId -> clears inUse when matched."""
-        for viewer in self._lobby_viewers():
+        for viewer in self._lobby_viewers(room):
             viewer.send_packet(bc.PacketWriter(86, viewer.s2c_mode).u16(room_no).u32(room_id))
 
     @staticmethod
@@ -2800,7 +3650,8 @@ class BnBServer:
     @staticmethod
     def slot_bits(member: Session, room: Room) -> bytes:
         """3-byte bitfield read by sub_4D9D08 / sub_4CCE53 / sub_4D9F8A:
-        byte0 bit0 = ready, bit2 = chief; byte1 & 0x3F = charId; byte2 & 0x1F = color/team."""
+        byte0 bit0 = ready, bit2 = chief; byte1 & 0x3F = charId; byte2 & 0x1F = color/team
+        (team maps: [0, team_count); FFA maps: outfit color 0..7 per sub_4D4434, NOT team)."""
         b0 = (1 if member.ready else 0) | (0x04 if member.uid == room.chief_uid else 0)
         b1 = member.char_id & 0x3F
         b2 = member.team & 0x1F
@@ -2809,17 +3660,18 @@ class BnBServer:
     @staticmethod
     def _write_cuser_summary(w: bc.PacketWriter, member: Session) -> None:
         """CUser wire summary read by sub_4A42E8(this, uid, pkt) — shared by S->C 102 and 113."""
-        w.string(member.nick)      # +8  nick
-        w.u8(1)                    # +36 grade/level
+        prof = member.profile
+        w.string(sanitize_chat_text(member.nick, 32))  # +8  nick
+        w.u8(max(1, min(255, prof.grade if prof is not None else 1)))  # +36 grade/level
         w.u8(0)                    # +48
-        w.u32(1000)                # +60 exp
+        w.u32(max(0, prof.exp if prof is not None else 1000) & 0xFFFFFFFF)  # +60 exp
         w.u16(0)                   # +84
-        w.u32(500)                 # +96 lucci
+        w.u32(max(0, prof.lucci if prof is not None else 500) & 0xFFFFFFFF)  # +96 lucci
         w.u32(0)                   # +120
         w.u32(0)                   # +108
         w.u32(0)                   # +72 (obfuscated scalar via sub_444C00)
         w.u8(0)                    # +144
-        w.u16(0)                   # discarded u16 (win)
+        w.u16((prof.wins if prof is not None else 0) & 0xFFFF)  # discarded u16 (win)
         w.u16(0)                   # +192
         w.u16(0)                   # +204
         w.u16(0)                   # +216
@@ -2863,11 +3715,30 @@ class BnBServer:
         )
 
     def send_prepare_state(self, sess: Session, room: Room) -> None:
+        """Full 8-slot CPrepareStage refresh.
+
+        S->C 153 (sub_4F2D1A) destroys ALL 8 CUser objects and only reads raw[3] for slots 0..2,
+        leaving slots 3..7 with char/team=-1 and null CUsers. Rebuild every occupied slot via
+        S->C 102, explicitly clear every empty slot via S->C 103, then re-assert chief via 104."""
+    def send_prepare_state(self, sess: Session, room: Room,
+                           clear_empty: bool = False) -> None:
         self.send_room_info(sess, room)
         for member in room.members.values():
             self.send_prepare_member(sess, member, room)
         for member in room.members.values():
             self.send_member_flags(sess, member, room)
+        if clear_empty:
+            # Post-153 only: slots 3..7 were wiped by sub_4F2D1A without CUser rebuild.
+            for s in range(room.max_slots):
+                if s not in room.members:
+                    sess.send_packet(
+                        bc.PacketWriter(103, sess.s2c_mode)
+                        .u8(0xFF).u32(0).u8(0).u16(0).u8(0x80 | (s & 0x0F))
+                    )
+            chief = room.members.get(room.chief_slot())
+            if chief is not None:
+                self.send_member_flags(sess, chief, room)
+            sess.send_packet(bc.PacketWriter(109, sess.s2c_mode).u16(room.map_id).u32(room.group))
 
     # ------------------------------------------------------------------
     # Prepare -> Game start chain (stage 12 -> stage 13)
@@ -2883,17 +3754,43 @@ class BnBServer:
         if room.chief_uid != sess.uid:
             sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(2))
             return False
-        if len(room.members) < 2 and not (self.allow_solo or allow_small):
-            # code 3 = SmallPlayerNo (sub_4D47D5)
-            LOG.info("[room %d] start rejected: SmallPlayerNo (%d member)", room.room_id, len(room.members))
-            sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(3))
+
+        def reject(code: int, why: str) -> bool:
+            LOG.info("[room %d] start rejected code=%d (%s)", room.room_id, code, why)
+            sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(code))
             return False
+
+        # sub_4D47D5 error codes: 1 CantDecideMap, 2 AllMustReady, 3 SmallPlayerNo,
+        # 4 SmallMapPlayer, 5 SmallTeamNo, 6 TeamDoesntMatch, 7 PremiumOnly.
+        md = self._load_room_map(room)
+        if md is None:
+            return reject(1, f"CantDecideMap map={room.map_id} ({room.map_name})")
+        room.map_data = md
+        room.team_mode = md.is_team_map
         not_ready = [m.nick for m in room.members.values() if m.uid != room.chief_uid and not m.ready]
         if not_ready:
-            # code 2 = AllMustReady (sub_4D47D5)
-            LOG.info("[room %d] start rejected: AllMustReady (not ready: %s)", room.room_id, not_ready)
-            sess.send_packet(bc.PacketWriter(112, sess.s2c_mode).u8(2))
-            return False
+            return reject(2, f"AllMustReady (not ready: {not_ready})")
+        if len(room.members) < 2 and not (self.allow_solo or allow_small):
+            return reject(3, f"SmallPlayerNo ({len(room.members)} member)")
+        # Limited map types (map_mode not in {1,5,6,7}) require <= half of max_players occupied.
+        if md.map_mode not in (1, 5, 6, 7) and not md.is_team_map and 2 * len(room.members) > md.max_players:
+            return reject(4, f"SmallMapPlayer ({len(room.members)} > {md.max_players}//2)")
+        if len(room.members) > md.max_players:
+            return reject(4, f"SmallMapPlayer ({len(room.members)} > {md.max_players})")
+        if md.is_team_map:
+            nteams = md.team_count
+            team_counts = [0] * nteams
+            for m in room.members.values():
+                if not (0 <= m.team < nteams):
+                    return reject(6, f"TeamDoesntMatch (slot={m.slot} team={m.team} nteams={nteams})")
+                team_counts[m.team] += 1
+            if sum(1 for c in team_counts if c > 0) < 2 and not (self.allow_solo or allow_small):
+                return reject(5, f"SmallTeamNo ({team_counts})")
+            if allow_small and len(set(team_counts)) > 1 and sum(1 for c in team_counts if c > 0) < 2:
+                return reject(5, f"SmallTeamNo ({team_counts})")
+        for m in room.members.values():
+            if self._resolve_char_id(m.char_id) is None:
+                m.char_id = 0
         self.start_game(room)
         return True
 
@@ -2903,7 +3800,9 @@ class BnBServer:
         if len(room.members) < 2 and not self.allow_solo:
             return
         if all(m.uid == room.chief_uid or m.ready for m in room.members.values()):
-            self.start_game(room)
+            chief = room.members.get(room.chief_slot())
+            if chief is not None and chief.uid == room.chief_uid:
+                self.request_game_start(chief)
 
     def start_game(self, room: Room) -> None:
         """S->C 109 (map info) -> S->C 113 (Game_LoadMap, sets nextStage=13).
@@ -2916,8 +3815,11 @@ class BnBServer:
             return
         room.started = True
         room.round_started = False
-        LOG.info("[room %d] starting game on map %d (%s) with %d players",
-                 room.room_id, room.map_id, room.map_name, len(room.members))
+        room.cancel_round_handles()
+        # Fresh LCG seed EVERY round (never reuse across rematches in the same room).
+        room.item_seed = self._item_rng.getrandbits(32) or 1
+        LOG.info("[room %d] starting game on map %d (%s) with %d players seed=%#010x",
+                 room.room_id, room.map_id, room.map_name, len(room.members), room.item_seed)
         if self.udp_transport is not None:
             proto = self.udp_transport.get_protocol()
             if isinstance(proto, MtudpRelayProtocol):
@@ -2936,6 +3838,9 @@ class BnBServer:
         try:
             loop = asyncio.get_running_loop()
             loop.call_later(self.load_request_delay, self._flush_load_requests, room.room_id)
+            if self.load_timeout > 0:
+                room.load_deadline_handle = loop.call_later(
+                    self.load_timeout, self._on_load_deadline, room.room_id)
         except RuntimeError:
             self._flush_load_requests(room.room_id)
 
@@ -2947,6 +3852,58 @@ class BnBServer:
             if not member.load_req_sent and not member.closed:
                 member.load_req_sent = True
                 member.send_packet(bc.PacketWriter(182, member.s2c_mode))
+
+    def _on_load_deadline(self, room_id: int) -> None:
+        """Drop members stuck in game_loading (no op145/op150 within load_timeout) so the rest
+        of the room is never deadlocked forever waiting for a frozen or crashed client."""
+        room = self.rooms.get(room_id)
+        if room is None:
+            return
+        room.load_deadline_handle = None
+        if not room.started or room.round_started:
+            return
+        stuck = [m for m in list(room.members.values()) if not m.load_ack or m.closed]
+        if not stuck:
+            if all(m.load_ack for m in room.members.values()):
+                self.send_round_start(room)
+            return
+        LOG.warning("[room %d] load deadline (%.1fs): dropping slots=%s",
+                    room.room_id, self.load_timeout, [m.slot for m in stuck])
+        for m in stuck:
+            self.leave_room(m, broadcast=True)
+            m.closed = True
+            m.writer.close()
+        if room.room_id in self.rooms and room.started and not room.round_started:
+            if room.members and all(m.load_ack for m in room.members.values()):
+                self.send_round_start(room)
+            elif not self.allow_solo and len(room.members) < 2:
+                self.end_round(room, reason="load_timeout_insufficient_players")
+
+    def _on_status_tick(self, room_id: int) -> None:
+        room = self.rooms.get(room_id)
+        if room is None or not room.started or not room.round_started:
+            return
+        room.tick_handle = None
+        now = time.monotonic()
+        for st in room.player_stats.values():
+            bsim.expire_status(st, now)
+        room.prune_dead_bombs()
+        for key, exp in list(room.active_credits.items()):
+            if exp <= now:
+                room.active_credits.pop(key, None)
+        for key, exp in list(room.pre_deducted.items()):
+            if exp <= now:
+                room.pre_deducted.pop(key, None)
+        if room.bombs and len(room.bombs) > 1024:
+            room.predicted_bombs = {
+                sk: k for sk, k in room.predicted_bombs.items() if k in room.bombs
+            }
+        if not room.round_ending:
+            try:
+                loop = asyncio.get_running_loop()
+                room.tick_handle = loop.call_later(STATUS_TICK_SEC, self._on_status_tick, room_id)
+            except RuntimeError:
+                pass
 
     def send_game_load_map(self, sess: Session, room: Room) -> None:
         """S->C 113 (CPrepareStage::sub_4D9F8A), TW Feat(15)=T, standard channel mode 43..71."""
@@ -2983,10 +3940,14 @@ class BnBServer:
         md = self._load_room_map(room)
         nspawn = len(md.spawns) if (md is not None and md.spawns) else 8
         for s in range(8):
-            if s in room.members:
-                # 3rd u8 -> sub_4D1F55 (f489 spawn index into map+128 + 8*idx in sub_4F5263).
-                # Maps like Village00 define only 4 spawns for 8 slots (4..7 share corners).
-                w.u8(s).u8(s).u8(s % nspawn).u8(s).u8(0).u32(0)
+            member = room.members.get(s)
+            if member is not None:
+                # 9B tuple (sub_4D2A35 -> sub_4D1F8F/4D1F55/4D1F72 -> sub_4F5263):
+                #   b0 slot | b1 spawnIdx (f561 -> map+128+8*idx; MUST be < nspawn even for s>=4)
+                #   b2 charId (f489 != -1 means occupied; indexes BomberAttr 408*charId)
+                #   b3 team   (f525 -> CGOBomber+92, teammate rescue vs enemy pop in sub_4F3D22)
+                #   b4 unused | u32 userVal (0)
+                w.u8(s).u8(s % nspawn).u8(member.char_id & 0xFF).u8(room.effective_team(s) & 0xFF).u8(0).u32(0)
             else:
                 w.u8(s).u8(0xFF).u8(0xFF).u8(0xFF).u8(0).u32(0xFFFFFFFF)
         # 4) ESFN script stream (esfn.ssd -> sub_5CA65A), then switch to stage 13.
@@ -3012,7 +3973,7 @@ class BnBServer:
         room.reset_round_state(md, item_seed=item_seed, catalog=self._load_item_catalog(),
                                bombers=self._load_bomber_catalog())
         room.had_multiple_players = len(room.members) >= 2
-        room.initial_teams = {m.team for m in room.members.values()}
+        room.initial_teams = {room.effective_team(s) for s in room.members}
         for s, _m in room.members.items():
             if md is not None:
                 sp = md.spawn_for_slot(s)
@@ -3029,7 +3990,7 @@ class BnBServer:
         # Candidate IPs in the 10-slot loop go straight to sub_693B50 (no htonl in sub_5ECD63),
         # so they are network-order u32 (0x7F000001 for 127.0.0.1), unlike relayIpLE above.
         cand_ip_net = struct.unpack(">I", socket.inet_aton(self.redirect_ip))[0] if relay_port else 0
-        clock_seed = 0x5EED0000 | (room.room_id & 0xFFFF)
+        clock_seed = (self._item_rng.getrandbits(30) | 0x10000000) & 0xFFFFFFFF
         LOG.info("[room %d] all players loaded -> S->C 135 Game_RoundStart (relay=%s:%d)",
                  room.room_id, self.redirect_ip, relay_port)
         for member in room.members.values():
@@ -3060,6 +4021,9 @@ class BnBServer:
             # result animation before the server forces the return to prepare (S->C 153).
             room.round_deadline_handle = loop.call_later(
                 self.round_seconds + 5.0, self._on_round_deadline, room.room_id)
+            if room.tick_handle is not None:
+                room.tick_handle.cancel()
+            room.tick_handle = loop.call_later(STATUS_TICK_SEC, self._on_status_tick, room.room_id)
         except RuntimeError:
             pass
 
@@ -3077,12 +4041,9 @@ class BnBServer:
         if not room.started:
             return
         LOG.info("[room %d] end_round reason=%s members=%d", room.room_id, reason, len(room.members))
-        if room.round_deadline_handle is not None:
-            room.round_deadline_handle.cancel()
-            room.round_deadline_handle = None
-        if room.round_end_handle is not None:
-            room.round_end_handle.cancel()
-            room.round_end_handle = None
+        room.cancel_round_handles()
+        room.cancel_bomb_timers()
+        room.cancel_bubble_timers()
         room.started = False
         room.round_started = False
         room.relay_links.clear()
@@ -3109,10 +4070,11 @@ class BnBServer:
             member.send_packet(w)
         self.broadcast_lobby_room_update(room, mask=0x01 | 0x80)
         for member in room.members.values():
-            self._schedule_prepare_sync(member)
+            self._schedule_prepare_sync(member, clear_empty=True)
 
-    def _schedule_prepare_sync(self, sess: Session) -> None:
+    def _schedule_prepare_sync(self, sess: Session, clear_empty: bool = False) -> None:
         sess.need_prepare_sync = True
+        sess.clear_empty_slots = clear_empty
         try:
             loop = asyncio.get_running_loop()
             loop.call_later(self.load_request_delay, self._flush_prepare_sync, sess)
@@ -3125,10 +4087,13 @@ class BnBServer:
         room = self.rooms.get(sess.room_id)
         if room is None or room.started:
             sess.need_prepare_sync = False
+            sess.clear_empty_slots = False
             return
         sess.need_prepare_sync = False
+        clear_empty = sess.clear_empty_slots
+        sess.clear_empty_slots = False
         sess.phase = "prepare_room"
-        self.send_prepare_state(sess, room)
+        self.send_prepare_state(sess, room, clear_empty=clear_empty)
 
     def create_room(self, sess: Session, char_id: int = 0, flags: int = 0,
                     title: Optional[str] = None, password: str = "",
@@ -3136,14 +4101,18 @@ class BnBServer:
         self.leave_room(sess, broadcast=True)
         room_id = self.next_room_id
         self.next_room_id += 1
-        room_no = self._alloc_room_no()
-        sess.char_id = char_id & 0x3F if char_id != 12 else 0
+        room_no = self._alloc_room_no(sess.world, sess.channel)
+        resolved_char = self._resolve_char_id(char_id)
+        sess.char_id = resolved_char if resolved_char is not None else 0
         room = Room(
             room_id=room_id, room_no=room_no,
             title=title if title else f"{sess.nick} 的房間",
             chief_uid=sess.uid, password=password, mode=flags & 0xFF, f2002=f2002 & 0xFF,
             group=group, map_id=self.default_map_id, map_name=self.default_map_name,
+            world=sess.world, channel=sess.channel,
         )
+        room.map_data = self._load_room_map(room)
+        room.team_mode = bool(room.map_data is not None and room.map_data.is_team_map)
         room.members[0] = sess
         sess.room_id = room_id
         sess.slot = 0
@@ -3168,22 +4137,27 @@ class BnBServer:
 
     def join_room(self, sess: Session, room_id: int, room_no: int = 0, password: str = "") -> bool:
         room = self.rooms.get(room_id)
-        if room is None or room.started:
+        if (room is None or room.started
+                or (room.world, room.channel) != (sess.world, sess.channel)):
             # S->C 80 (sub_4C77C2): 1=WrongPassword, 2=CantJoinRoom; nonzero codes carry no payload
             sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))  # CantJoinRoom / in-game
             return False
+        if room.map_data is None:
+            room.map_data = self._load_room_map(room)
+            room.team_mode = bool(room.map_data is not None and room.map_data.is_team_map)
         slot = room.free_slot()
-        if slot < 0:
-            sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))
+        if slot < 0 or len(room.members) >= room.max_players():
+            sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(2))  # CantJoinRoom (full/cap)
             return False
         if room.password and password != room.password:
             sess.send_packet(bc.PacketWriter(80, sess.s2c_mode).u8(1))  # WrongPassword
             return False
         self.leave_room(sess, broadcast=True)
+        nteams = room.map_data.team_count if room.map_data is not None else 8
         room.members[slot] = sess
         sess.room_id = room_id
         sess.slot = slot
-        sess.team = slot
+        sess.team = (slot % nteams) if nteams > 1 else (slot & 0x07)
         sess.ready = False
         sess.lobby_ready = False
         sess.load_req_sent = False
@@ -3236,18 +4210,37 @@ class BnBServer:
         room.cancel_bubble_timer(old_slot)
         room.trapped_slots.discard(old_slot)
         room.dead_slots.discard(old_slot)
+        # Release the departing slot's bombs, pool ownership, predictions and rate-limit keys
+        # so a mid-game leave never leaks live-bomb quota or item-pool slots for the round.
+        for k, b in list(room.bombs.items()):
+            if b.owner_slot == old_slot:
+                self._cancel_bomb_fuse(b)
+                b.alive = False
+                b.exploded_at = time.monotonic()
+                room.bombs.pop(k, None)
+        room.predicted_bombs = {
+            (s2, bid): k for (s2, bid), k in room.predicted_bombs.items() if s2 != old_slot
+        }
+        for iid, owner in list(room.picked_owner.items()):
+            if owner == old_slot:
+                room.picked_owner.pop(iid, None)
+                room.picked_items.discard(iid)
+        room.active_credits = {
+            k: v for k, v in room.active_credits.items() if k[0] != old_slot
+        }
+        room.pre_deducted = {
+            k: v for k, v in room.pre_deducted.items() if k[0] != old_slot
+        }
+        room.last_dart_at.pop(old_slot, None)
+        room.last_push_at.pop(old_slot, None)
+        room.greendevil_allow.pop(old_slot, None)
         if not room.members:
-            if room.round_deadline_handle is not None:
-                room.round_deadline_handle.cancel()
-                room.round_deadline_handle = None
-            if room.round_end_handle is not None:
-                room.round_end_handle.cancel()
-                room.round_end_handle = None
+            room.cancel_round_handles()
             room.cancel_bomb_timers()
             room.cancel_bubble_timers()
             self.rooms.pop(old_room_id, None)
             LOG.info("room %d closed (empty)", old_room_id)
-            self.broadcast_lobby_room_remove(room.room_no, old_room_id)
+            self.broadcast_lobby_room_remove(room.room_no, old_room_id, room=room)
             return
         chief_changed = room.chief_uid == sess.uid
         if chief_changed:
@@ -3255,8 +4248,9 @@ class BnBServer:
             room.members[room.chief_slot()].ready = False
         if room.started:
             # In CGameStage (stage 13) ops 103/104 have different meanings — never send the
-            # prepare-stage leave packets mid-game. S->C 157 (sub_4ECEF0, u8 slot) marks the
-            # character disconnected (state 17) and clears its UDP peer mapping (this+3*v7+16058=-1).
+            # prepare-stage leave packets mid-game. S->C 157 (sub_4ECEF0, u8 ghostSlot) sets the
+            # "Game/Ghost" pool slot to fade-out anim 17 and, when !sub_4567CE(ghost), clears the
+            # owner's UDP peer mapping (this + 3*ghost[26] + 16058 = -1).
             if broadcast:
                 for member in room.members.values():
                     member.send_packet(bc.PacketWriter(157, member.s2c_mode).u8(old_slot & 0xFF))
@@ -3297,23 +4291,30 @@ class BnBServer:
         room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
         if room is not None:
             return list(room.members.values())
-        return [s for s in self.channel_sessions if s.room_id is None]
+        return [s for s in self.channel_sessions
+                if s.room_id is None and not s.closed and s.lobby_ready
+                and s.world == sess.world and s.channel == sess.channel]
 
-    def _find_channel_user(self, nick_or_acct: str) -> Optional[Session]:
+    def _find_channel_user(self, requester: Session, nick_or_acct: str) -> Optional[Session]:
+        """Same-(world, channel) lookup only: op20 failure is S->C 24 NotInSameChannel."""
         for s in self.channel_sessions:
-            if s.nick == nick_or_acct or nick_or_acct in s.accounts:
+            if (s.logged_in and not s.closed
+                    and s.world == requester.world and s.channel == requester.channel
+                    and (s.nick == nick_or_acct or nick_or_acct in s.accounts)):
                 return s
         return None
 
     @staticmethod
     def _log_unhandled(sess: Session, op: int, r: bc.PacketReader, pkt: bc.DecodedPacket) -> None:
         info = OPCODES.get(str(op))
+        preview = pkt.payload[:32].hex()
         if info:
             names = [e["name"] for e in info.get("c2s", [])] + [e["name"] for e in info.get("s2c", [])]
-            LOG.info("[%s/%s] op %d known in DB as %s (raw payload=%s)",
-                     sess.peer, sess.role, op, names, pkt.payload.hex())
+            LOG.debug("[%s/%s] op %d known in DB as %s (%dB, head=%s)",
+                      sess.peer, sess.role, op, names, len(pkt.payload), preview)
         else:
-            LOG.info("[%s/%s] unhandled op %d payload=%s", sess.peer, sess.role, op, pkt.payload.hex())
+            LOG.warning("[%s/%s] unhandled op %d (%dB, head=%s)",
+                        sess.peer, sess.role, op, len(pkt.payload), preview)
 
 
 class ProtocolTestClient:
@@ -3330,7 +4331,7 @@ class ProtocolTestClient:
 
     PUSH_OPS = frozenset({78, 82, 85, 86})
     STAGE_FORBIDDEN = {
-        10: frozenset({78, 82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 125, 135, 136, 153, 157, 182}),
+        10: frozenset({21, 24, 78, 82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 125, 135, 136, 153, 157, 182}),
         11: frozenset({93, 102, 103, 104, 105, 106, 107, 109, 112, 113, 125, 135, 136, 153, 157, 182}),
         12: frozenset({82, 85, 86, 125, 135, 136, 153, 157, 182, 190}),
         13: frozenset({82, 85, 86, 93, 102, 103, 104, 105, 106, 107, 113}),
@@ -3578,7 +4579,8 @@ class UdpTestClient:
 
 
 async def client_login_and_redirect(host: str, login_port: int, account: str,
-                                    expect_ip: str = "127.0.0.1") -> Tuple[ProtocolTestClient, dict]:
+                                    expect_ip: str = "127.0.0.1",
+                                    world: int = 1, channel: int = 0) -> Tuple[ProtocolTestClient, dict]:
     """Drive one client through Stage A -> B -> op31/11 -> op4/10/12 -> op9 -> op5 -> op7."""
     c = ProtocolTestClient()
     await c.connect(host, login_port)
@@ -3644,7 +4646,7 @@ async def client_login_and_redirect(host: str, login_port: int, account: str,
     assert r12b.remaining == 0
 
     # C->S 5 Channel_Select -> S->C 7 redirect
-    c.send(bc.PacketWriter(5, 2).u8(1).u32(0))
+    c.send(bc.PacketWriter(5, 2).u8(world).u32(channel))
     p7, r7 = await c.expect(7)
     code = r7.u8()
     assert code not in REDIRECT_ERRORS
@@ -3687,9 +4689,11 @@ async def client_enter_lobby(host: str, game_port: int, auth: dict) -> ProtocolT
     slots = [(r16.u8(), r16.u32(), r16.string()) for _ in range(n_slots)]
     assert r16.remaining == 0
     me = [s for s in slots if s[2] == auth["nick"]]
-    assert 1 <= n_slots <= 12 and me, f"self nick {auth['nick']} missing from S->C 16: {slots}"
-    assert me[0][1] == auth["uid"], (
-        f"UID changed across redirect! login S->C 4 uid={auth['uid']} but channel has {me[0][1]}")
+    assert 1 <= n_slots <= 12, f"S->C 16 page must carry 1..12 entries, got {n_slots}"
+    # With >12 channel occupants, page 0 holds the oldest 12 UIDs; self is pulled via C->S 80 paging.
+    if me:
+        assert me[0][1] == auth["uid"], (
+            f"UID changed across redirect! login S->C 4 uid={auth['uid']} but channel has {me[0][1]}")
     # S->C 13 (vtbl+192, TW Feat(22)=T -> u8 tabFlags) is what actually enters stage 11!
     _, r13 = await g.expect(13)
     assert (r13.u8(), r13.remaining) == (0, 0)
@@ -3698,6 +4702,17 @@ async def client_enter_lobby(host: str, game_port: int, auth: dict) -> ProtocolT
     g.send(bc.PacketWriter(64, 2).u16(0))
     g.send(bc.PacketWriter(80, 2).u16(0))
     g.send(bc.PacketWriter(301, 2))
+    # Deferred welcome S->C 21 arrives ONLY after lobby_ready (never in stage 10).
+    while True:
+        p = await g.read_s()
+        if p.opcode == 21:
+            rw = bc.PacketReader(p.payload, g.s2c_mode)
+            assert rw.string() == "//System", "first post-lobby S->C 21 must be //System welcome"
+            assert auth["nick"] in rw.string()
+            assert rw.u8() == 1 and rw.remaining == 0
+            break
+        assert p.opcode in g.PUSH_OPS, f"unexpected S->C {p.opcode} before lobby welcome"
+        g.pushes.setdefault(p.opcode, []).append(p)
     auth["versions"] = (fx_ver, st_ver, pm_ver)
     auth["channel_name"] = ch_name
     return g
@@ -3711,7 +4726,7 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
     game_port = server.redirect_port
     try:
         async with login_srv, game_srv:
-            # 1. Error redirect injection (world=99 -> ErrCannotConnect, payload = 1 byte only)
+            # 1. Unknown world -> ErrCannotConnect (code 0, 1B only); unticketed op6 -> closed.
             c_err = ProtocolTestClient()
             await c_err.connect(host, login_port)
             c_err.send(bc.PacketWriter(0, 2).u32(1).u32(2).u32(3).u32(4))
@@ -3720,10 +4735,19 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             c_err.send(bc.PacketWriter(11, 2).encstring("GI=1;e", 0x11223344)
                        .encstring("erruser", 0xAABBCCDD).raw(b"\x00" * 16).u32(0))
             await c_err.expect(4); await c_err.expect(10); await c_err.expect(12)
-            c_err.send(bc.PacketWriter(5, 2).u8(99).u32(0))
+            c_err.send(bc.PacketWriter(5, 2).u8(42).u32(0))
             _, r7e = await c_err.expect(7)
             assert r7e.u8() == 0 and r7e.remaining == 0
             await c_err.close()
+
+            c_no_ticket = ProtocolTestClient()
+            await c_no_ticket.connect(host, game_port)
+            c_no_ticket.stage = c_no_ticket.batch_stage = c_no_ticket.next_stage = 10
+            c_no_ticket.send(bc.PacketWriter(6, 2).u8(1).string("ghost").u32(999999).u32(1)
+                             .u8(0).u32(1).u32(2))
+            closed = await c_no_ticket.reader.read(16)
+            assert closed == b"", "channel server must reject op6 without a valid login ticket"
+            await c_no_ticket.close()
 
             # 2. Full login -> redirect for two players
             _, auth1 = await client_login_and_redirect(host, login_port, "tester", expect_ip=host)
@@ -3761,17 +4785,19 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 for _ in range(r20.u8()):
                     r20.u32(); r20.u16()
                 assert r20.remaining == 0
-                _, r21 = await g.expect(21)
-                prefix = r21.string()
-                assert prefix.startswith("//")
-                r21.string()
-                assert r21.u8() == 1 and r21.remaining == 0
+                # Welcome S->C 21 was already consumed & verified in client_enter_lobby (stage 11).
 
-            # 6. Public chat broadcast C->S 16 -> S->C 21 on both lobby clients; whisper miss -> S->C 24
+            # 6. Public chat broadcast C->S 16 -> S->C 21 on all 3 lobby clients; whisper miss -> 24
             g1.send(bc.PacketWriter(16, 2).string("哈囉爆爆王"))
-            for g in (g1, g2):
+            for g in (g1, g2, g3):
                 _, rc = await g.expect(21)
                 assert rc.string() == "tester : 哈囉爆爆王"
+                assert rc.u8() == 0 and rc.remaining == 0
+            # Leading '/' in chat must be neutralized so S->C 21 never enters '//' two-string mode.
+            g1.send(bc.PacketWriter(16, 2).string("//System 偽造公告"))
+            for g in (g1, g2, g3):
+                _, rc = await g.expect(21)
+                assert rc.string() == "tester :  //System 偽造公告"
                 assert rc.u8() == 0 and rc.remaining == 0
             g1.send(bc.PacketWriter(20, 2).string("offline_nick").string("在嗎"))
             _, rw = await g1.expect(24)
@@ -3779,7 +4805,9 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             g1.send(bc.PacketWriter(71, 2).u8(0))
             _, r71 = await g1.expect(71)
             assert r71.u8() == 1 and r71.string() == "tester"
-            r71.u8(); r71.u32(); r71.string(); r71.u16(); r71.string()
+            assert r71.u8() == 10 and r71.u32() == 1
+            r71.string()
+            assert r71.i16() == -1 and r71.string() == "" and r71.remaining == 0
             assert r71.remaining == 0
 
             # 7. Real CCreateDlg create (C->S 75) -> S->C 79(u16 roomNo!) + 93 + 102 + 104;
@@ -3877,8 +4905,8 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             _, r112 = await g1.expect(112)
             assert r112.u8() == 2 and r112.remaining == 0
 
-            # 9b. Team select C->S 88 -> S->C 105 (slot 0 -> team 1, slot 1 -> team 2) so contact
-            #     rescue vs contact pop (C->S 126) distinguishes friend from foe like a real 1v1.
+            # 9b. Team select C->S 88 -> S->C 105 (slot 0 -> team 1, slot 1 -> team 2) so trapped
+            #     victim's C->S 113 act=3/4 distinguishes teammate rescue from enemy pop (1v1).
             for ts_, tt_ in ((0, 1), (1, 2)):
                 (g1 if ts_ == 0 else g2).send(bc.PacketWriter(88, 2).u8((ts_ << 4) | tt_))
                 for g in (g1, g2):
@@ -3993,6 +5021,12 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert len(room_obj.static_cells) == 95 and not room_obj.ground_objects
             assert room_obj.player_pos[1] == (40, 479) and set(room_obj.player_pos) == {0, 1}
             assert (room_obj.stats_for(0).bombs, room_obj.stats_for(0).power) == (1, 1)
+            # Move slot 0 to cell (1,2) = px(80,79) first: op107 checks proximity to player_pos.
+            g1.send(bc.PacketWriter(113, 2).u8(0x90).u16(80).u16(79).u8(0).u8(0).u8(0))
+            _, r_mv0 = await g2.expect(144)
+            assert r_mv0.u8() == 0x90
+            # Far-away placement from slot 1's (11,1) is rejected silently.
+            g2.send(bc.PacketWriter(107, 2).u8(1).u32(0x9999).u8(1).u8(2).u8(0).u8(0x01))
             g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1234).u8(1).u8(2).u8(0).u8(0x02))
             for g in (g1, g2):
                 _, r138 = await g.expect(138)
@@ -4003,11 +5037,20 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1235).u8(0).u8(0).u8(0).u8(0x02))
             g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1236).u8(6).u8(7).u8(0).u8(0x02))
             g1.send(bc.PacketWriter(110, 2).u8(7).u8(2).u8(2).u8(2).u8(3).u8(0))
-            g1.send(bc.PacketWriter(120, 2).u8(0).u16(520).u16(479).u8(1).u16(40))
+            # Dart requires an immediate 113 act=0 credit before the 200ms-flushed C->S 120.
+            g1.send(bc.PacketWriter(120, 2).u8(0).u16(80).u16(79).u8(1).u16(40))  # no credit -> drop
+            st0 = room_obj.stats_for(0)
+            st0.active_type, st0.active_count = bsim.TYPE_ID_DART, 1
+            g1.send(bc.PacketWriter(113, 2).u8(0x00).u16(80).u16(79)
+                    .u8(1).u8(bsim.TYPE_ID_DART).u8(0))
+            _, r_use = await g2.expect(144)
+            assert (r_use.u8(), r_use.u16(), r_use.u16()) == (0x00, 80, 79)
+            assert (r_use.u8(), r_use.u8(), r_use.u8(), r_use.remaining) == (1, bsim.TYPE_ID_DART, 0, 0)
+            g1.send(bc.PacketWriter(120, 2).u8(0).u16(80).u16(79).u8(1).u16(40))
             _, r145 = await g2.expect(145)
             assert (r145.u8(), r145.u16(), r145.u16(), r145.u8(), r145.u16(), r145.remaining) == (
-                0, 520, 479, 1, 40, 0)
-            assert room_obj.live_bomb_count(0) == 1
+                0, 80, 79, 1, 40, 0)
+            assert room_obj.live_bomb_count(0) == 1 and room_obj.live_bomb_count(1) == 0
             g1.send(bc.PacketWriter(109, 2).u16(1).u8(1).u8(2).u16(0))
             for g in (g1, g2):
                 _, r137 = await g.expect(137)
@@ -4020,9 +5063,9 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             #       pre-assigned drop via 111; duplicate 111 from slot 1 gets nothing.
             assert lm["item_seed"] == room_obj.item_seed and len(room_obj.boxes) == 70
             assert room_obj.spawn_item(125, 1, 1, 1) is not None
-            g1.send(bc.PacketWriter(113, 2).u8(0xB0).u16(40).u16(79))
+            g1.send(bc.PacketWriter(113, 2).u8(0x80).u16(40).u16(79))
             _, r_mv = await g2.expect(144)
-            assert (r_mv.u8(), r_mv.u16(), r_mv.u16(), r_mv.remaining) == (0xB0, 40, 79, 0)
+            assert (r_mv.u8(), r_mv.u16(), r_mv.u16(), r_mv.remaining) == (0x80, 40, 79, 0)
             g1.send(bc.PacketWriter(111, 2).u8(0).u8(125).u8(1))
             for g in (g1, g2):
                 _, r141f = await g.expect(141)
@@ -4042,6 +5085,8 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                     break
             assert drop_target is not None, "Village00 must expose an item-bearing box next to a floor cell"
             br_, bc_, ar_, ac_, iid_, tid_ = drop_target
+            g1.send(bc.PacketWriter(113, 2).u8(0x80).u16(40 * ac_).u16(40 * ar_ + 39))
+            await g2.expect(144)
             g1.send(bc.PacketWriter(107, 2).u8(0).u32(0x1237).u8(ar_).u8(ac_).u8(0).u8(0x01))
             for g in (g1, g2):
                 _, r138d = await g.expect(138)
@@ -4054,7 +5099,7 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 _, r137d = await g.expect(137)
                 assert (r137d.u8(), r137d.u16(), r137d.u8(), r137d.remaining) == (1, 2, 1, 0)
             assert (br_, bc_) not in room_obj.boxes and room_obj.item_cells[(br_, bc_)] == iid_
-            g1.send(bc.PacketWriter(113, 2).u8(0xB0).u16(40 * ac_).u16(40 * ar_ + 39))
+            g1.send(bc.PacketWriter(113, 2).u8(0x80).u16(40 * ac_).u16(40 * ar_ + 39))
             await g2.expect(144)
             g1.send(bc.PacketWriter(111, 2).u8(0).u8(iid_).u8(tid_))
             cat0 = server._load_item_catalog()
@@ -4063,39 +5108,78 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 _, r141p = await g.expect(141)
                 assert (r141p.u8(), r141p.u8(), r141p.u8()) == (0, iid_, tid_)
                 if extra2_:
-                    assert (r141p.u8(), r141p.u8()) == (0, 0)
+                    assert (r141p.u8(), r141p.u8()) == (1, 0)  # lucci_multiplier=1, pcroom=0
                 assert r141p.remaining == 0
             g2.send(bc.PacketWriter(111, 2).u8(1).u8(iid_).u8(tid_))  # duplicate -> stripped
+            st0 = room_obj.stats_for(0)
+            st0.active_type, st0.active_count = bsim.TYPE_ID_DART, 1
+            g1.send(bc.PacketWriter(113, 2).u8(0x00).u16(40 * ac_).u16(40 * ar_ + 39)
+                    .u8(1).u8(bsim.TYPE_ID_DART).u8(0))
+            await g2.expect(144)
             g1.send(bc.PacketWriter(120, 2).u8(0).u16(520).u16(479).u8(1).u16(40))
             _, r145b = await g2.expect(145)
             assert r145b.u8() == 0 and r145b.remaining == 7
             assert iid_ in room_obj.picked_items and room_obj.picked_owner[iid_] == 0
 
             # 13c3. GreenDevil carried-item scatter: C->S 142 [slot, poolIdx, row, col] -> S->C 181
-            #       to ALL; Fire(125) leaves slot 0's loadout (power 2 -> 1) and reappears on floor.
+            #       to ALL; sub_586C9A releases pool ownership ONLY — power stays unchanged!
             src_ = next((rr, cc) for rr in range(13) for cc in range(15)
                         if not room_obj.is_solid(rr, cc) and (rr, cc) not in room_obj.item_cells
                         and (rr, cc) not in ((ar_, ac_), (11, 1)) and room_obj.bomb_at(rr, cc) is None)
             p_before_ = room_obj.stats_for(0).power
+            # Without GreenDevil (eff=12) pickup, op142 is rejected; grant window then retry.
+            g1.send(bc.PacketWriter(142, 2).u8(0).u8(125).u8(src_[0]).u8(src_[1]))
+            g1.send(bc.PacketWriter(16, 2).string("scatter-gate"))
+            for g in (g1, g2):
+                _, r_gate = await g.expect(21)
+                assert "scatter-gate" in r_gate.string()
+            assert 125 in room_obj.picked_items
+            room_obj.greendevil_allow[0] = time.monotonic() + 5.0
             g1.send(bc.PacketWriter(142, 2).u8(0).u8(125).u8(src_[0]).u8(src_[1]))
             for g in (g1, g2):
                 _, r181 = await g.expect(181)
                 assert (r181.u8(), r181.u8(), r181.u8(), r181.u8(), r181.remaining) == (
                     0, 125, src_[0], src_[1], 0)
-            assert room_obj.stats_for(0).power == p_before_ - 1 and room_obj.item_cells[src_] == 125
+            assert room_obj.stats_for(0).power == p_before_ and room_obj.item_cells[src_] == 125
 
-            # 13d. Bubble lifecycle: act=2 traps, act=3 self-pin ESCAPES ALIVE (no round end);
-            #      then g2 traps again and g1 (enemy) walks adjacent -> VICTIM g2 reports contact
-            #      pop via C->S 113 act=4 (killer=0; proposes solid (0,0) for its owned drop so
-            #      server relocates it) -> ALL get 144 act=4 + S->C 158 real death -> delayed 153.
+            # 13d. Bubble lifecycle (all via real wire packets):
+            #      1) g2 picks up ItemNiddle(86) on (11,1); act=3 while NOT trapped is rejected
+            #         and does NOT consume the needle.
+            #      2) g1 (no needle) traps via act=2; act=3 flag=1 without needle is rejected;
+            #         act=13 escapes with 0B tail.
+            #      3) g2 traps via act=2; act=3 flag=1 consumes Needle 86 -> ESCAPES ALIVE.
+            #      4) g2 picks up Fire(1), traps again, enemy g1 walks adjacent -> VICTIM g2
+            #         reports act=4 (proposes solid (0,0) -> server relocates) -> 144 act=4 + 158
+            #         real death -> delayed 153.
             server.load_request_delay = 0.05
             server.round_end_delay = 0.05
-            g2.send(bc.PacketWriter(113, 2).u8(0x21).u16(40).u16(479).u32(0).u32(100))
+            assert room_obj.spawn_item(131, 86, 11, 1) is not None
+            g2.send(bc.PacketWriter(111, 2).u8(1).u8(131).u8(86))
+            for g in (g1, g2):
+                await g.expect(141)
+            assert (room_obj.stats_for(1).active_type, room_obj.stats_for(1).active_count) == (86, 1)
+            g2.send(bc.PacketWriter(113, 2).u8(0x31).u16(40).u16(479).u8(255).u8(1))
+            g1.send(bc.PacketWriter(113, 2).u8(0x20).u16(40).u16(39).u32(0).u32(100))
+            _, r_t = await g2.expect(144)
+            assert (r_t.u8(), r_t.u16(), r_t.u16(), r_t.remaining) == (0x20, 40, 39, 0)
+            assert room_obj.stats_for(1).active_count == 1  # untrapped act=3 did not consume!
+            g1.send(bc.PacketWriter(113, 2).u8(0x30).u16(40).u16(39).u8(255).u8(1))
+            g1.send(bc.PacketWriter(16, 2).string("no-needle-rejected"))
+            for g in (g1, g2):
+                _, rbar = await g.expect(21)
+                assert "no-needle-rejected" in rbar.string()
+            assert 0 in room_obj.trapped_slots  # still trapped without a needle!
+            g1.send(bc.PacketWriter(113, 2).u8(0xD0).u16(40).u16(39))
+            _, r13_ = await g2.expect(144)
+            assert (r13_.u8(), r13_.u16(), r13_.u16(), r13_.remaining) == (0xD0, 40, 39, 0)
+            assert not room_obj.trapped_slots
+            g2.send(bc.PacketWriter(113, 2).u8(0x21).u16(40).u16(479).u32(0).u32(120))
             _, r_t = await g1.expect(144)
             assert (r_t.u8(), r_t.u16(), r_t.u16(), r_t.remaining) == (0x21, 40, 479, 0)
             g2.send(bc.PacketWriter(113, 2).u8(0x31).u16(40).u16(479).u8(255).u8(1))
             _, r144 = await g1.expect(144)
             assert (r144.u8(), r144.u16(), r144.u16(), r144.u8(), r144.remaining) == (0x31, 40, 479, 1, 0)
+            assert room_obj.stats_for(1).active_count == 0
             assert not room_obj.dead_slots and not room_obj.round_ending
 
             # Give victim g2 one droppable item (Fire 125 on its cell) to prove act=4 relocation.
@@ -4105,7 +5189,7 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 await g.expect(141)
             g2.send(bc.PacketWriter(113, 2).u8(0x21).u16(40).u16(479).u32(0).u32(150))
             await g1.expect(144)
-            g1.send(bc.PacketWriter(113, 2).u8(0xB0).u16(60).u16(479))
+            g1.send(bc.PacketWriter(113, 2).u8(0x80).u16(60).u16(479))
             await g2.expect(144)
             g2.send(bc.PacketWriter(113, 2).u8(0x41).u16(40).u16(479).u8(0).u8(1).u8(0).u8(0).u8(130))
             relocated = None
@@ -4135,6 +5219,13 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                     await g.expect(102)
                 for _ in range(2):
                     await g.expect(104)
+                for s_empty in range(2, 8):  # post-153 wipe: slots 2..7 explicitly cleared
+                    _, r_clr = await g.expect(103)
+                    r_clr.u8(); r_clr.u32(); r_clr.u8(); r_clr.u16()
+                    assert r_clr.u8() == (0x80 | s_empty) and r_clr.remaining == 0
+                _, r_chief = await g.expect(104)
+                assert (r_chief.u8(), r_chief.raw(3)[0] & 0x04, r_chief.u8()) == (0, 0x04, 0)
+                await g.expect(109)
             assert not room_obj.started and not room_obj.round_ending and room_obj.map_data is None
 
             # 13e. Second round start after auto-settle resets map/bombs/positions cleanly.
@@ -4162,6 +5253,7 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert (r85s2.u16(), r85s2.u32(), r85s2.u8(), r85s2.u8()) == (room_no, room_id, 1, 1)
             assert room_obj.round_started and room_obj.next_bomb_key == 1 and not room_obj.dead_slots
             assert lm2 is not None and lm2["item_seed"] == room_obj.item_seed
+            assert lm2["item_seed"] != lm["item_seed"], "each round MUST reseed the box-drop LCG"
             assert len(room_obj.boxes) == 70 and not room_obj.items and not room_obj.picked_items
             server.load_request_delay = 0.05
 
@@ -4188,6 +5280,12 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             assert (r85e.u8(), r85e.string(), r85e.u8(), r85e.u8(), r85e.u8()) == (0, "tester 的房間", 0, 1, 0)
             # Deferred prepare sync arrives only AFTER g1 has switched to stage 12.
             await g1.expect(93); await g1.expect(102); await g1.expect(104)
+            for s_empty in range(1, 8):
+                _, r_clr = await g1.expect(103)
+                r_clr.raw(8)
+                assert r_clr.u8() == (0x80 | s_empty) and r_clr.remaining == 0
+            await g1.expect(104)  # chief re-assert
+            await g1.expect(109)
             assert g1.stage == 12 and not server.rooms[room_id].started
 
             # 15. Chief leaves prepare room via C->S 78 -> S->C 78; empty room emits S->C 86 remove.
@@ -4239,7 +5337,7 @@ def main() -> None:
     ap.add_argument("--fuse-fallback", type=float, default=3.5,
                     help="seconds before server detonates a bomb if no C->S 109 arrives (0 = disable)")
     ap.add_argument("--bubble-timeout", type=float, default=7.5,
-                    help="seconds before server pops a trapped bubble if no C->S 113 act=4 / 126 arrives (0 = disable)")
+                    help="seconds before server pops a trapped bubble if no C->S 113 act=3/4/13/14 arrives (0 = disable)")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:

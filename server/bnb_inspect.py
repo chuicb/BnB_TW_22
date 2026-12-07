@@ -469,11 +469,15 @@ class PayloadDecoder:
                 for nm in ("fxstockVer", "stringtableVer", "packagemapVer"):
                     v = r.u32(); add(nm, "u32", f"0x{v:08X}", v)
                 add("channelName", "str", r.string())
-                n = r.u32(); add("slotCount", "u32", n)
-                if n > 12:
+                n = r.u32()
+                add("slotCount", "u32",
+                    f"{n} (OOB >12: overruns fixed 12x28B vector!)" if n > 12 else n, n)
+                if n > 64:
                     return None
                 for i in range(n):
-                    add(f"slot[{i}].idx", "u8", r.u8())
+                    ps = r.u8()
+                    add(f"slot[{i}].pageSlot", "u8",
+                        f"{ps} (OOB >=12: 28*{ps} write overrun!)" if ps >= 12 else ps, ps)
                     add(f"slot[{i}].uid", "u32", r.u32())
                     add(f"slot[{i}].nick", "str", r.string())
                 return self._finish("Lobby_EnterInfo (sub_4BB82A; stays stage 10 until S->C 13)", out, r, payload)
@@ -484,15 +488,28 @@ class PayloadDecoder:
                 return self._finish("Lobby_StageSwitch11 (vtbl+192 -> sub_4B96B1/56A9DA)", out, r, payload)
 
             if direction == "s2c" and op == 78:
-                # CLobbyStage user list (sub_5935DC): same tail as S->C 16
-                n = r.u32(); add("userCount", "u32", n)
-                if n > 12:
+                # CLobbyStage user list (sub_5935DC): same tail as S->C 16; fixed 12x28B vector.
+                n = r.u32()
+                add("userCount", "u32",
+                    f"{n} (OOB >12: overruns fixed 12x28B vector!)" if n > 12 else n, n)
+                if n > 64:
                     return None
                 for i in range(n):
-                    add(f"user[{i}].slot", "u8", r.u8())
+                    ps = r.u8()
+                    add(f"user[{i}].pageSlot", "u8",
+                        f"{ps} (OOB >=12: 28*{ps} write overrun!)" if ps >= 12 else ps, ps)
                     add(f"user[{i}].uid", "u32", r.u32())
                     add(f"user[{i}].nick", "str", r.string())
-                return self._finish("Lobby_UserList (sub_5935DC)", out, r, payload)
+                return self._finish("Lobby_UserList (sub_5935DC; <=12 entries, pageSlot 0..11)", out, r, payload)
+
+            if direction == "s2c" and op == 20:
+                n = r.u8(); add("count", "u8", f"{n} (only i<10 stored)" if n > 10 else n, n)
+                if n > 64:
+                    return None
+                for i in range(n):
+                    add(f"rank[{i}].score", "u32", r.u32())
+                    add(f"rank[{i}].id", "u16", r.u16())
+                return self._finish("Ranking_TopN (sub_4B9D2B; stage-10 C->S 40 reply)", out, r, payload)
 
             if direction == "s2c" and op in (193, 200, 210):
                 raw = r.smartstream()
@@ -575,9 +592,14 @@ class PayloadDecoder:
                 return self._finish("Lobby_RoomRemove (sub_4C2722 -> sub_4C20E9: clears inUse iff roomId matches)", out, r, payload)
 
             if direction == "s2c" and op in (80, 81):
-                add("code", "u8", r.u8())
-                nm = "Room_JoinResult (sub_4C77C2)" if op == 80 else "Room_EnterCheckResult"
-                return self._finish(nm, out, r, payload)
+                code = r.u8()
+                if op == 80:
+                    jerrs = {0: "OK->stage12", 1: "WrongPassword",
+                             2: "CantJoinRoom(full/started/cross-channel)"}
+                    add("code", "u8", f"{code} ({jerrs[code]})" if code in jerrs else code, code)
+                    return self._finish("Room_JoinResult (sub_4C77C2; also C->S 67 fail)", out, r, payload)
+                add("code", "u8", code)
+                return self._finish("Room_EnterCheckResult", out, r, payload)
 
             if direction == "s2c" and op == 93:
                 add("title", "str", r.string())
@@ -663,16 +685,27 @@ class PayloadDecoder:
                 add("mapGroup", "u32", r.u32())
                 return self._finish("Room_CreateDialog (CCreateDlg -> sub_4CD379)", out, r, payload)
 
+            if direction == "c2s" and op == 67:
+                add("roomNo", "u16", r.u16())
+                add("roomId", "u32", r.u32())
+                return self._finish("Lobby_QuickJoin (CLobbyStage::sub_4C50C4 -> S->C 80)", out, r, payload)
+
             if direction == "c2s" and op == 76:
                 add("roomNo", "u16", r.u16())
                 add("roomId", "u32", r.u32())
+                if r.remaining == 0:
+                    return self._finish("Lobby_JoinRoom (sub_4C4D93 passwordless -> S->C 80)", out, r, payload)
+                if r.remaining == 1:
+                    add("mode128Flag", "u8", r.u8())
+                    return self._finish("Lobby_JoinRoom (sub_4C4D93 passwordless, mode==128)", out, r, payload)
+                # CSessionPasswdDlg needs >=2B str length + 1B nAcc (+ nAcc bytes).
                 pwd = r.string(); add("password", "str", "*" * len(pwd) if pwd else "")
                 n = r.u8(); add("nAcc", "u8", n)
                 if n > 2 or r.remaining < n:
                     return None
                 for i in range(n):
                     add(f"acc[{i}].charOr12", "u8", r.u8())
-                return self._finish("Lobby_JoinRoom (sub_4C4D93; CSessionPasswdDlg)", out, r, payload)
+                return self._finish("Lobby_JoinRoom (CSessionPasswdDlg sub_4C7D37 -> S->C 80)", out, r, payload)
 
             if direction == "c2s" and op == 81:
                 n = r.u8(); add("nPlayers", "u8", n)
@@ -756,10 +789,12 @@ class PayloadDecoder:
                 return self._finish(nm, out, r, payload)
 
             if direction == "c2s" and op == 126:
-                add("targetSlot", "u8", r.u8())
+                add("ghostSlot", "u8", r.u8())
                 return self._finish(
-                    "Game_NeedleUseOnBubble (sub_4F3D22 non-trapped branch: u8 targetSlot, 255=whiff; "
-                    "consumes 1 needle -> S->C 144 act=3 flag=1 rescue / act=4+158 pop; self-pin is 113 act=3)",
+                    "Game_GhostContact (sub_4F3D22 @0x4F3F4F: untrapped player overlaps "
+                    "this_6[16095]+8+2500*ghostSlot ('Game/Ghost' pool from S->C 156/157, "
+                    "anim!=0&&!=17) by >=400px^2; one-way C->S, NO S->C 126 in CGameStage; "
+                    "client then breaks ride + sends 113 act=2, or (no ride) dies via 113 act=4)",
                     out, r, payload)
 
             if direction == "c2s" and op == 113:
@@ -783,7 +818,10 @@ class PayloadDecoder:
                         add(f"items[{i}].col", "u8", r.u8())
                         add(f"items[{i}].instId", "u8", r.u8())
                 elif act == 0:
-                    add("b", "u8", r.u8()); add("a", "u8", r.u8()); add("flag", "u8", r.u8())
+                    add("activeUsed", "u8", r.u8()); add("typeId", "u8", r.u8())
+                    cash = r.u8(); add("cashUsed", "u8", cash)
+                    if cash > 0 and r.remaining >= 4:
+                        add("msgId", "u32", r.u32())
                 elif act == 5:
                     cnt = r.u8(); add("count", "u8", cnt)
                     for i in range(cnt):
@@ -793,6 +831,20 @@ class PayloadDecoder:
                 elif act == 9:
                     add("row", "u8", r.u8()); add("col", "u8", r.u8())
                     pk = r.u8(); add("packed", "u8", f"hi={pk >> 4},lo={pk & 0xF}", pk)
+                elif act == 12:
+                    add("targetSlot", "u8", r.u8())
+                    add("msgId", "u32", r.u32())
+                elif act == 14:
+                    add("skinIdx", "u8", r.u8()); add("flag", "u8", r.u8())
+                elif act == 15:
+                    add("remaining", "u8", r.u8())
+                    add("itemType", "u8", r.u8())
+                    v9 = r.u8(); add("v9", "u8", v9)
+                    if v9 > 0:
+                        add("msgId", "u32", r.u32())
+                        lidx = r.u8(); add("localIdx", "u8", lidx)
+                        if lidx != 255:
+                            add("text", "str", r.string())
                 elif act not in (2, 6, 7, 8, 10, 11, 13):
                     return None
                 return self._finish(
@@ -807,13 +859,30 @@ class PayloadDecoder:
                 add("bombType", "u8", r.u8())
                 fl = r.u8()
                 add("power", "u8", fl & 0x0F)
-                add("flags", "u8", f"0x{fl:02X} (b5=kick/throw,b6=BombSprite,b7)", fl)
+                add("flags", "u8", f"0x{fl:02X} (0x20=punchThrow,0x40=remote/special,0x80=pierce)", fl)
                 if fl & 0x20:
                     add("row2", "u8", r.u8())
                     add("col2", "u8", r.u8())
                     add("moveVal", "u8", r.u8())
                     add("extra10", "u16", r.u16())
                 return self._finish("Game_BombPlace (sub_4E8AEF -> S->C 138 with server bombKey)", out, r, payload)
+
+            if direction == "c2s" and op == 123:
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
+                sd = r.u8()
+                dirs = {0: "L", 1: "U", 2: "R", 3: "D"}
+                add("slot", "u8(hi)", sd >> 4)
+                add("dir", "u8(lo)", f"{sd & 0xF} ({dirs.get(sd & 0xF, 'INVALID>=4')})", sd & 0xF)
+                return self._finish(
+                    "Game_DrillBox (sub_44B65D, ItemDrill 118 f2=27 -> S->C 154 ALL incl. sender; NO S->C 123!)",
+                    out, r, payload)
+
+            if direction == "c2s" and op == 125:
+                vals = [r.u8() for _ in range(4)]
+                for i, v in enumerate(vals):
+                    add(f"v{i}", "u8", v)
+                return self._finish("Game_BoxBreakDiag (sub_4E8E54 4B variant; dedup/log only)", out, r, payload)
 
             if direction == "c2s" and op == 108:
                 b0 = r.u8()
@@ -828,8 +897,8 @@ class PayloadDecoder:
                 add("bombKey", "u16", r.u16())
                 add("row", "u8", r.u8())
                 add("col", "u8", r.u8())
-                add("delayTicks", "u16", r.u16())
-                return self._finish("Game_BombHitOrStuck (sub_443339; delay==0 -> S->C 137 kind=1)", out, r, payload)
+                add("delayMs", "u16", r.u16())
+                return self._finish("Game_BombHitOrStuck (sub_443339 / dart prediction, delayMs; 0 -> S->C 137 kind=1)", out, r, payload)
 
             if direction == "c2s" and op == 110:
                 add("objKey", "u8", r.u8())
@@ -850,9 +919,9 @@ class PayloadDecoder:
 
             if direction == "c2s" and op == 112:
                 add("slot", "u8", r.u8())
-                add("col", "u8", r.u8())
                 add("row", "u8", r.u8())
-                return self._finish("Game_BombKickTouch (sub_4E8C5B; col BEFORE row)", out, r, payload)
+                add("col", "u8", r.u8())
+                return self._finish("Game_BombKickTouch (sub_4E8C5B: this+49516 row BEFORE this+49520 col)", out, r, payload)
 
             if direction == "c2s" and op == 120:
                 add("zero", "u8", r.u8())
@@ -982,9 +1051,14 @@ class PayloadDecoder:
                 add("slot", "u8", r.u8())
                 add("instId", "u8", r.u8())  # == CItemSpotOwner pool index
                 add("typeId", "u8", r.u8())
-                if r.remaining:
+                if r.remaining == 2:
+                    mult = r.u8()
+                    add("multiplier", "u8",
+                        f"{mult} (ZERO -> Lucci x0! use 1)" if mult == 0 else mult, mult)
+                    add("pcroomFlag", "u8", r.u8())
+                elif r.remaining:
                     add("attrTail", f"raw[{r.remaining}]",
-                        f"{r.raw(r.remaining).hex()} (sub_5879E3 reads +2B when CItemAttr f2 in 97/99)")
+                        f"{r.raw(r.remaining).hex()} (sub_5879E3 reads +2B (mult,pcroom) when f1==0 & f2 in 97/99)")
                 return self._finish("Game_ItemPickedUp (sub_4ECAAA -> sub_5879E3/sub_587F30)", out, r, payload)
 
             if direction == "s2c" and op == 142:
@@ -1057,19 +1131,31 @@ class PayloadDecoder:
                 return self._finish("Game_ItemBatchDrop (sub_4F24A6; cell order instId,col,row)", out, r, payload)
 
             if direction == "s2c" and op == 154:
-                add("a", "u8", r.u8())
-                add("b", "u8", r.u8())
+                add("row", "u8", r.u8())
+                add("col", "u8", r.u8())
                 sv = r.u8()
-                add("slot", "u8", sv >> 4); add("val", "u8", sv & 0x0F)
-                return self._finish("Game_TileValue3 (sub_4ECD11)", out, r, payload)
+                d = sv & 0x0F
+                dirs = {0: "L", 1: "U", 2: "R", 3: "D"}
+                add("slot", "u8(hi)", sv >> 4)
+                add("dir", "u8(lo)", f"{d} ({dirs.get(d, '?')}, player anim {d + 35})", d)
+                return self._finish(
+                    "Game_DrillBoxAck (sub_4ECD11; reply to C->S 123: sub_45DA62 box dmg/break + itemSeed drop)",
+                    out, r, payload)
 
             if direction == "s2c" and op == 156:
-                add("v3", "u8", r.u8())
+                add("ghostSlot", "u8", r.u8())
                 tf = r.u8()
-                add("teamFlags", "u8", f"0x{tf:02X} (b7=hasPos)", tf)
+                add("slotFlags", "u8", f"0x{tf:02X} (low4=ownerSlot, b7=spawn)", tf)
                 if tf & 0x80:
-                    add("x", "u8", r.u8()); add("y", "u8", r.u8())
-                return self._finish("Game_TeamFlagSync (sub_4ECDDB)", out, r, payload)
+                    add("row", "u8", r.u8()); add("col", "u8", r.u8())
+                return self._finish("Game_GhostSlotSync (sub_4ECDDB -> sub_456811 'Game/Ghost')", out, r, payload)
+
+            if direction == "s2c" and op == 157:
+                add("ghostSlot", "u8", r.u8())
+                return self._finish(
+                    "Game_GhostSlotEnd (sub_4ECEF0: ghost[ghostSlot] vtbl+88(anim=17), sfx 35; "
+                    "if !sub_4567CE clear UDP peer map this+3*ghost.ownerSlot+16058 = -1)",
+                    out, r, payload)
 
             if direction == "s2c" and op == 165:
                 add("slot", "u8", r.u8())
@@ -1247,9 +1333,11 @@ class PayloadDecoder:
                 if nspawn > 64:
                     return None
                 for j in range(nspawn):
-                    sl, f561, f489, f525, disc, val = r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u32()
+                    sl, spawn_idx, char_id, team, disc, val = (
+                        r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u32())
                     add(f"spawn[{j}]", "9B",
-                        f"slot={sl} f561={f561} f489={f489} f525={f525} val={val:#x}", sl)
+                        f"slot={sl} spawnIdx(f561)={spawn_idx} charId(f489)={char_id} "
+                        f"team(f525)={team} val={val:#x}", sl)
                 has_esfn = r.u8(); add("hasEsfn", "u8", has_esfn)
                 if has_esfn:
                     raw = r.smartstream()
@@ -1345,6 +1433,15 @@ class PayloadDecoder:
 # 2. Stream frame decoder (state machine + optional mid-stream resync)
 # ===========================================================================
 
+def _safe_peek_length(buf: bytes, mode: int, is_connect: bool = False) -> Optional[int]:
+    """peek_frame_length now raises PacketCodecError on impossible lengths (>1 MiB / < op_len).
+    Stream re-synchronization treats those as 'not a frame header here' instead of crashing."""
+    try:
+        return bc.peek_frame_length(buf, mode, is_connect=is_connect)
+    except bc.PacketCodecError:
+        return None
+
+
 @dataclass
 class DirectionStream:
     direction: str                       # 'c2s' | 's2c'
@@ -1420,7 +1517,7 @@ class SessionInspector:
             return None
         # 1. Preferred (mode, framing): if header declares a plausible frame that has not fully
         #    arrived yet, WAIT for more bytes instead of misparsing a prefix as another mode.
-        pref_total = bc.peek_frame_length(bytes(st.buf), st.mode, st.is_connect)
+        pref_total = _safe_peek_length(bytes(st.buf), st.mode, st.is_connect)
         if pref_total is not None and pref_total <= 0x1FFFE and pref_total > len(st.buf):
             if not st.auto_mode or st.frame_count > 0 or st.direction == "s2c":
                 return None
@@ -1438,7 +1535,7 @@ class SessionInspector:
 
         for conn in conns:
             for m in modes:
-                total = bc.peek_frame_length(bytes(st.buf), m, conn)
+                total = _safe_peek_length(bytes(st.buf), m, conn)
                 if total is None or total > len(st.buf) or total > 0x1FFFE:
                     continue
                 frame = bytes(st.buf[:total])
@@ -1589,20 +1686,38 @@ class CapturedSegment:
     payload: bytes
 
 
+def _raw_eth_type(pkt: bytes) -> Optional[int]:
+    if not pkt:
+        return None
+    ver = pkt[0] >> 4
+    if ver == 4:
+        return 0x0800
+    if ver == 6:
+        return 0x86DD
+    return None
+
+
 def _parse_link_packet(linktype: int, pkt: bytes) -> Optional[Tuple[int, bytes]]:
-    if linktype == 1:  # Ethernet
+    if linktype == 1:  # Ethernet (incl. 802.1Q / QinQ VLAN tags)
         if len(pkt) < 14:
             return None
         eth_type = struct.unpack_from(">H", pkt, 12)[0]
         off = 14
-        while eth_type in (0x8100, 0x88A8, 0x9100) and len(pkt) >= off + 4:
+        tags = 0
+        while eth_type in (0x8100, 0x88A8, 0x9100) and len(pkt) >= off + 4 and tags < 4:
             eth_type = struct.unpack_from(">H", pkt, off + 2)[0]
             off += 4
-        if eth_type != 0x0800:
+            tags += 1
+        if eth_type not in (0x0800, 0x86DD):
             return None
         return eth_type, pkt[off:]
-    if linktype == 101:  # RAW IP
+    if linktype in (12, 101):  # DLT_RAW (OpenBSD=12 / tcpdump LINKTYPE_RAW=101): sniff IP version
+        et = _raw_eth_type(pkt)
+        return (et, pkt) if et is not None else None
+    if linktype == 228:  # LINKTYPE_IPV4
         return 0x0800, pkt
+    if linktype == 229:  # LINKTYPE_IPV6
+        return 0x86DD, pkt
     if linktype == 113:  # Linux SLL
         if len(pkt) < 16:
             return None
@@ -1611,31 +1726,21 @@ def _parse_link_packet(linktype: int, pkt: bytes) -> Optional[Tuple[int, bytes]]
         if len(pkt) < 20:
             return None
         return struct.unpack_from(">H", pkt, 0)[0], pkt[20:]
-    if linktype in (0, 108):  # BSD NULL / LOOP
+    if linktype in (0, 108):  # BSD NULL (host-endian AF) / LOOP (BE AF)
         if len(pkt) < 4:
             return None
-        return 0x0800, pkt[4:]
+        fam_le, fam_be = struct.unpack_from("<I", pkt, 0)[0], struct.unpack_from(">I", pkt, 0)[0]
+        fams = {fam_le, fam_be} if linktype == 0 else {fam_be}
+        if 2 in fams:
+            return 0x0800, pkt[4:]
+        if fams & {10, 24, 28, 30}:  # AF_INET6 across Linux/BSD/Darwin
+            return 0x86DD, pkt[4:]
+        et = _raw_eth_type(pkt[4:])
+        return (et, pkt[4:]) if et is not None else None
     return None
 
 
-def _parse_inet(eth_type: int, data: bytes, ts: float) -> Optional[CapturedSegment]:
-    if eth_type != 0x0800 or len(data) < 20:
-        return None
-    ver_ihl = data[0]
-    if (ver_ihl >> 4) != 4:
-        return None
-    ihl = (ver_ihl & 0xF) * 4
-    if len(data) < ihl:
-        return None
-    total_len = struct.unpack_from(">H", data, 2)[0]
-    frag = struct.unpack_from(">H", data, 6)[0]
-    if frag & 0x1FFF:  # non-first fragment: skip
-        return None
-    proto = data[9]
-    src = socket.inet_ntoa(data[12:16])
-    dst = socket.inet_ntoa(data[16:20])
-    end = min(len(data), total_len) if total_len >= ihl else len(data)
-    l4 = data[ihl:end]
+def _parse_l4(proto: int, l4: bytes, ts: float, src: str, dst: str) -> Optional[CapturedSegment]:
     if proto == 6 and len(l4) >= 20:
         sport, dport, seq = struct.unpack_from(">HHI", l4, 0)
         doff = (l4[12] >> 4) * 4
@@ -1647,6 +1752,63 @@ def _parse_inet(eth_type: int, data: bytes, ts: float) -> Optional[CapturedSegme
         sport, dport, ulen = struct.unpack_from(">HHH", l4, 0)
         payload = l4[8:min(len(l4), ulen)] if ulen >= 8 else l4[8:]
         return CapturedSegment(ts, src, sport, dst, dport, proto, 0, 0, payload)
+    return None
+
+
+def _parse_inet(eth_type: int, data: bytes, ts: float) -> Optional[CapturedSegment]:
+    if not data:
+        return None
+    ver = data[0] >> 4
+    if (eth_type == 0x0800 or (eth_type not in (0x0800, 0x86DD) and ver == 4)) and ver == 4:
+        if len(data) < 20:
+            return None
+        ihl = (data[0] & 0xF) * 4
+        if ihl < 20 or len(data) < ihl:
+            return None
+        total_len = struct.unpack_from(">H", data, 2)[0]
+        frag = struct.unpack_from(">H", data, 6)[0]
+        if frag & 0x1FFF:  # non-first fragment: no L4 header present
+            return None
+        proto = data[9]
+        src = socket.inet_ntoa(data[12:16])
+        dst = socket.inet_ntoa(data[16:20])
+        end = min(len(data), total_len) if total_len >= ihl else len(data)
+        return _parse_l4(proto, data[ihl:end], ts, src, dst)
+    if (eth_type == 0x86DD or (eth_type not in (0x0800, 0x86DD) and ver == 6)) and ver == 6:
+        if len(data) < 40:
+            return None
+        plen = struct.unpack_from(">H", data, 4)[0]
+        nh = data[6]
+        src = socket.inet_ntop(socket.AF_INET6, data[8:24])
+        dst = socket.inet_ntop(socket.AF_INET6, data[24:40])
+        end = min(len(data), 40 + plen) if plen else len(data)  # plen==0: jumbogram/snapshot
+        off = 40
+        # Bounded walk over IPv6 extension headers (Hop-by-Hop/Routing/DstOpts/Fragment/AH).
+        for _ in range(8):
+            if nh in (6, 17):
+                return _parse_l4(nh, data[off:end], ts, src, dst)
+            if nh in (0, 43, 60):
+                if off + 2 > end:
+                    return None
+                nxt, hlen = data[off], (data[off + 1] + 1) * 8
+            elif nh == 44:  # Fragment header: fixed 8B; skip non-first fragments
+                if off + 8 > end:
+                    return None
+                nxt = data[off]
+                frag_off = struct.unpack_from(">H", data, off + 2)[0] >> 3
+                if frag_off:
+                    return None
+                hlen = 8
+            elif nh == 51:  # AH: (payloadLen + 2) * 4
+                if off + 2 > end:
+                    return None
+                nxt, hlen = data[off], (data[off + 1] + 2) * 4
+            else:
+                return None
+            if hlen <= 0 or off + hlen > end:
+                return None
+            nh, off = nxt, off + hlen
+        return None
     return None
 
 

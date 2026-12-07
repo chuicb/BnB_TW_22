@@ -83,8 +83,14 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(applied[0]["capacity"], 18)
         self.assertEqual(applied[1]["capacity"], 300)
         self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, payload))
+        # Overlong channel names are clamped to the client's 32B _mbsncpy buffer on a CP950
+        # character boundary (never split a double-byte char or crash with UnicodeEncodeError).
+        clamped = br.decode_channel_list(br.encode_channel_list([{"name": "新" * 20}]))
+        enc_len = len(clamped[0]["name"].encode("cp950"))
+        self.assertLessEqual(enc_len, 32)
+        self.assertEqual(enc_len, 32)
         with self.assertRaises(br.ResourceFormatError):
-            br.encode_channel_list([{"name": "x" * 33}])
+            br.encode_channel_list([{"name": f"ch{i}"} for i in range(65)])
 
     def test_packagemap_and_empty_tables(self):
         items = [{"map_id": 0, "item1": 1001, "item2": 1002, "item3": 0}]
