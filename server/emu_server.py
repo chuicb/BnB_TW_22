@@ -2849,6 +2849,19 @@ class BnBServer:
             LOG.debug("[room %d] op111 rejected slot=%d inst=%d type=%d (gone/race/far)",
                       room.room_id, slot, inst_id, type_id)
             return
+        if room.stats_for(slot).mount_type >= 0:
+            # sub_587F30 mounted path assigns pool ownership and returns 0 WITHOUT applying any
+            # stat or active-item effect, so the ground item must NOT be consumed (otherwise a
+            # rider silently deletes every item it touches). Put it back and just ack with 141 so
+            # the client stops its 200ms 111 retry loop.
+            room.picked_items.discard(inst_id)
+            room.picked_owner.pop(inst_id, None)
+            room.items.setdefault(inst_id, st)
+            room.item_cells[(st.row, st.col)] = inst_id
+            LOG.info("[room %d] op111 mounted_skip slot=%d inst=%d type=%d kept on ground",
+                     room.room_id, slot, inst_id, st.type_id)
+            self._room_send(room, 141, lambda w, _m: w.u8(slot & 0xFF).u8(st.inst_id).u8(st.type_id))
+            return
         self._grant_pickup(room, slot, st, via_op=111)
 
     def _handle_carried_item_scatter(self, sess: Session, room: Room, r: bc.PacketReader) -> None:
