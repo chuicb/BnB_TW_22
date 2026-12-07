@@ -1279,6 +1279,29 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.5)
             self.assertTrue(g1.reader.at_eof(), "a checksum failure must close the connection")
 
+    async def test_heartbeat_flushes_prepare_sync_without_waiting_for_the_timer(self):
+        """A real CA.exe client ticks C->S 14 from its main loop, which runs AFTER nextStage has
+        been applied. That heartbeat is the reliable flush point for the post-153 prepare
+        mirrors: it must release them well before the fallback timer."""
+        async with RunningServer() as srv:
+            srv.prepare_sync_delay = 30.0     # make the fallback timer unreachable
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            g1 = clients[1]
+            srv.end_round(room, reason="heartbeat-flush")
+            await g1.expect(153)
+            # No timer can fire inside this window; only the heartbeat can release the mirrors.
+            g1.send(bc.PacketWriter(14, 2).u32(1234).u32(0))
+            seen = []
+            try:
+                while not {93, 102, 104} <= set(seen):
+                    pkt = await asyncio.wait_for(g1.read_s(), timeout=1.0)
+                    seen.append(pkt.opcode)
+            except asyncio.TimeoutError:
+                self.fail(f"heartbeat did not flush prepare sync; saw {seen}")
+            for g in clients:
+                await g.close()
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 

@@ -142,11 +142,14 @@ WRITE_HIGH_WATER_BYTES = 1 << 20        # pause socket reads when outbound queue
 WRITE_LOW_WATER_BYTES = 256 << 10       # resume reads once outbound queue drains below 256 KiB
 WRITE_ABORT_BYTES = 8 << 20             # unresponsive consumer (>8 MiB queued) -> disconnect
 LOAD_TIMEOUT_SEC = 20.0                 # max wait for C->S 145 after S->C 182 before dropping loader
-# Post-153 prepare resync delay. S->C 153 makes the client switch stage 13 -> 12; any prepare
-# packet (93/102/104) arriving in the SAME TCP batch is dispatched with the old stage and
-# dropped. This must be long enough to land in a later write than the 153, and is deliberately
-# NOT load_request_delay (that one is a load-stage fallback and is shortened by tests).
-PREPARE_SYNC_DELAY_SEC = 0.12
+# Post-153 prepare resync fallback. S->C 153 makes the client switch stage 13 -> 12, but the
+# stage only changes between recv() batches, so prepare packets (93/102/104) written into the
+# same batch are dispatched with the OLD stage and dropped. The reliable flush point is the
+# client's next C->S 14 heartbeat (see the op-14 branch in dispatch_channel), which runs from
+# the main-loop timer AFTER nextStage has been applied. This timer is only the fallback for a
+# client that sends no heartbeat at all; it is deliberately NOT load_request_delay (that one is
+# a load-stage fallback and tests shorten it to 0.04s, which would collide with the 153).
+PREPARE_SYNC_DELAY_SEC = 0.25
 STATUS_TICK_SEC = 0.25                  # authoritative status-timer tick (sub_4503B5 mirror)
 ACTIVE_CREDIT_TTL = 2.0                 # 113 act=0 -> 200ms-flushed op120 / op107|0x40 grace window
 MIN_PUSH_INTERVAL_SEC = 0.15            # sub_4EE0B1 requires >5 frames (~0.17s) walking into a box
