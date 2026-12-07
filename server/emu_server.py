@@ -2148,7 +2148,7 @@ class BnBServer:
             LOG.warning("[%s] game action op=%d outside active round (phase=%s slot=%d); dropped",
                         sess.peer, op, sess.phase, sess.slot)
             return
-        if room.round_ending and op in (107, 110, 112, 120, 123):
+        if room.round_ending and op in (107, 109, 110, 112, 120, 123):
             LOG.debug("[%s] game action op=%d ignored: round already decided", sess.peer, op)
             return
         bsim.expire_status(room.stats_for(sess.slot), time.monotonic())
@@ -2488,6 +2488,11 @@ class BnBServer:
         if bomb is None or not bomb.alive:
             LOG.debug("[%s] op109 unknown/dead bombKey=%d; ignored", sess.peer, bomb_key)
             return
+        if room.round_ending or sess.slot in room.dead_slots:
+            # S->C 153 is already scheduled; re-arming a fuse (or exploding instantly) here would
+            # mutate the board after the round was decided.
+            LOG.debug("[%s] op109 ignored: slot=%d dead/round already decided", sess.peer, sess.slot)
+            return
         now = time.monotonic()
         # Legitimate non-owner senders (RE): recent kicker/thrower (sub_4EE238/4F0C84) or recent
         # dart thrower (sub_44B172 predicts bomb hit with delayMs). Everyone else is rejected.
@@ -2528,8 +2533,8 @@ class BnBServer:
         if req_slot != slot:
             LOG.warning("[%s] op110 slot spoof req=%d actual=%d; dropped", sess.peer, req_slot, slot)
             return
-        if slot in room.dead_slots or slot in room.trapped_slots:
-            LOG.debug("[%s] op110 rejected: slot=%d trapped/dead", sess.peer, slot)
+        if slot in room.dead_slots or slot in room.trapped_slots or room.round_ending:
+            LOG.debug("[%s] op110 rejected: slot=%d trapped/dead/round_ending", sess.peer, slot)
             return
         now = time.monotonic()
         stats = room.stats_for(slot)

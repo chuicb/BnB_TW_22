@@ -1087,6 +1087,19 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                         _, rc = await g.expect(21)
                         self.assertIn("kick-blocked-end", rc.string())
                     self.assertEqual((room.bombs[key].row, room.bombs[key].col), pos)
+
+                    # op109 must not re-arm a fuse nor detonate after the round is decided.
+                    self.assertTrue(room.bombs[key].alive)
+                    g0.send(bc.PacketWriter(109, 2).u16(key).u8(pos[0]).u8(pos[1]).u16(0))
+                    g0.send(bc.PacketWriter(110, 2).u8(7).u8(pos[0]).u8(pos[1])
+                            .u8(pos[0]).u8(pos[1] + 1).u8(0))
+                    g0.send(bc.PacketWriter(16, 2).string("op109-110-blocked-end"))
+                    for g in clients:
+                        _, rc2 = await g.expect(21)
+                        self.assertIn("op109-110-blocked-end", rc2.string())
+                    self.assertTrue(room.bombs[key].alive)   # not detonated
+                    self.assertNotIn(key, [k for k, b in room.bombs.items() if not b.alive])
+                    self.assertEqual(room.ground_objects, {})  # op110 pushed nothing
                 finally:
                     room.round_ending = False
             finally:
