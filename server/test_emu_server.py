@@ -1106,6 +1106,33 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 for g in clients:
                     await g.close()
 
+    async def test_round_deadline_ignored_when_round_already_decided(self):
+        """A decided round (round_ending, S->C 153 pending via _finish_delayed_round_end) must not
+        be ended early by the round timer: that would skip the round_end_delay result animation."""
+        async with RunningServer() as srv:
+            clients, room, _lm = await self._start_game(srv)
+            g0, g1 = clients
+            try:
+                self.assertTrue(room.round_started)
+
+                # Decided round: the deadline handler must be a no-op.
+                room.round_ending = True
+                ended = []
+                orig_end_round = srv.end_round
+                srv.end_round = lambda r, reason="": ended.append(reason)
+                try:
+                    srv._on_round_deadline(room.room_id)
+                    self.assertEqual(ended, [])
+                    self.assertTrue(room.started and room.round_started)
+                    # A normal (undecided) expiry still ends the round.
+                    room.round_ending = False
+                    srv._on_round_deadline(room.room_id)
+                    self.assertEqual(ended, ["round_timer_expired"])
+                finally:
+                    srv.end_round = orig_end_round
+            finally:
+                await g0.close(); await g1.close()
+
     async def test_camp01_pushable_box_arbitration(self):
         """Chief C->S 87 selects Camp01 (map 18): 18 real MovableBoxes preloaded from .i16."""
         async with RunningServer() as srv:
