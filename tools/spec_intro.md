@@ -1006,7 +1006,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 9 | `C09` | 1 | **3** / 9 | **3** / 8 | 9 |
 | 10 | `C10` | 2 | 2 / 9 | 1 / 7 | 9 |
 
-`emu_server.py` 以 `PlayerLoadout.from_bomber()` 在開局依各槽 `char_id`（op89 限定 `0..10`，`12` 隨機由伺服器解析）建立權威能力，111→141 拾取呼叫 `apply_pickup`；142→181 與 113 act=4 噴裝**僅釋出 `picked_owner` 池所有權，不扣任何能力值**（RE：`sub_586BC9`／`sub_586C9A` 只改池 `ownerUid`，`sub_4EACF6→vtbl+196(sub_44A0C8)` 只清坐騎/動畫與通知元件、不設 `+12604=1`，皆不扣水球/火力/溜冰鞋/主動道具；`bnb_sim.release_item` 保留為 no-op 鉤子）；107 放球以 `live_bomb_count(slot) < bombs` 把關並用 `power` 覆寫 S→C 138 `low4`。
+`emu_server.py` 以 `PlayerLoadout.from_bomber()` 在開局依各槽 `char_id`（op89 限定 `0..10`，`12` 隨機由伺服器解析）建立權威能力，111→141 拾取呼叫 `apply_pickup`（**騎乘時 `sub_587F30` 只指派池所有權並回 0、不套用任何效果**，因此伺服器對騎乘中的拾取**不得移除地面道具**，僅回 141 讓客戶端停止 200ms 重送；舊行為會讓騎乘玩家走過即永久刪除道具）；142→181 與 113 act=4 噴裝**僅釋出 `picked_owner` 池所有權，不扣任何能力值**（RE：`sub_586BC9`／`sub_586C9A` 只改池 `ownerUid`，`sub_4EACF6→vtbl+196(sub_44A0C8)` 只清坐騎/動畫與通知元件、不設 `+12604=1`，皆不扣水球/火力/溜冰鞋/主動道具；`bnb_sim.release_item` 保留為 no-op 鉤子）；107 放球以 `live_bomb_count(slot) < bombs` 把關並用 `power` 覆寫 S→C 138 `low4`。
 
 **3. `CItemSpotOwner`（`map+20016`）250 格道具池**
 

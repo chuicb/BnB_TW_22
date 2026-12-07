@@ -1760,6 +1760,23 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     _, r141 = await g.expect(141)
                     self.assertEqual((r141.u8(), r141.u8(), r141.u8(), r141.remaining), (0, 127, 1, 0))
                 self.assertEqual(room.stats_for(0).power, 2)
+
+                # Mounted pickup (sub_587F30 mounted path) applies NO effect, so the ground item
+                # must survive: a rider used to silently delete every item it walked over.
+                self.assertIsNotNone(room.spawn_item(129, 1, 1, 1))
+                old_mount = room.stats_for(0).mount_type
+                room.stats_for(0).mount_type = 47
+                bombs_before = room.stats_for(0).bombs
+                g0.send(bc.PacketWriter(111, 2).u8(0).u8(129).u8(1))
+                for g in clients:
+                    _, r141m = await g.expect(141)
+                    self.assertEqual((r141m.u8(), r141m.u8(), r141m.u8(), r141m.remaining),
+                                     (0, 129, 1, 0))
+                self.assertIn(129, room.items)                 # still on the ground
+                self.assertEqual(room.item_cells.get((1, 1)), 129)
+                self.assertNotIn(129, room.picked_items)
+                self.assertEqual(room.stats_for(0).bombs, bombs_before)  # no effect applied
+                room.stats_for(0).mount_type = old_mount
             finally:
                 for g in clients:
                     await g.close()

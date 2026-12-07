@@ -1023,7 +1023,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 9 | `C09` | 1 | **3** / 9 | **3** / 8 | 9 |
 | 10 | `C10` | 2 | 2 / 9 | 1 / 7 | 9 |
 
-`emu_server.py` 以 `PlayerLoadout.from_bomber()` 在開局依各槽 `char_id`（op89 限定 `0..10`，`12` 隨機由伺服器解析）建立權威能力，111→141 拾取呼叫 `apply_pickup`；142→181 與 113 act=4 噴裝**僅釋出 `picked_owner` 池所有權，不扣任何能力值**（RE：`sub_586BC9`／`sub_586C9A` 只改池 `ownerUid`，`sub_4EACF6→vtbl+196(sub_44A0C8)` 只清坐騎/動畫與通知元件、不設 `+12604=1`，皆不扣水球/火力/溜冰鞋/主動道具；`bnb_sim.release_item` 保留為 no-op 鉤子）；107 放球以 `live_bomb_count(slot) < bombs` 把關並用 `power` 覆寫 S→C 138 `low4`。
+`emu_server.py` 以 `PlayerLoadout.from_bomber()` 在開局依各槽 `char_id`（op89 限定 `0..10`，`12` 隨機由伺服器解析）建立權威能力，111→141 拾取呼叫 `apply_pickup`（**騎乘時 `sub_587F30` 只指派池所有權並回 0、不套用任何效果**，因此伺服器對騎乘中的拾取**不得移除地面道具**，僅回 141 讓客戶端停止 200ms 重送；舊行為會讓騎乘玩家走過即永久刪除道具）；142→181 與 113 act=4 噴裝**僅釋出 `picked_owner` 池所有權，不扣任何能力值**（RE：`sub_586BC9`／`sub_586C9A` 只改池 `ownerUid`，`sub_4EACF6→vtbl+196(sub_44A0C8)` 只清坐騎/動畫與通知元件、不設 `+12604=1`，皆不扣水球/火力/溜冰鞋/主動道具；`bnb_sim.release_item` 保留為 no-op 鉤子）；107 放球以 `live_bomb_count(slot) < bombs` 把關並用 `power` 覆寫 S→C 138 `low4`。
 
 **3. `CItemSpotOwner`（`map+20016`）250 格道具池**
 
@@ -6297,7 +6297,7 @@ python3 server/test_bnb_resources.py   # 8/8 OK
 python3 server/test_bnb_map.py         # 7/7 OK（319/319 張 .i16 解密 + CRC + EOF + 出生點無硬牆掃描）
 python3 server/test_bnb_inspect.py     # 10/10 OK（含 Drill 123/154、76 雙變體、78 pageSlot 越界、Lucci (1,0)、IPv6 PCAP）
 python3 server/test_bnb_sim.py         # 14/14 OK（含 319/319 張圖 itemSeed 預分配掉寶、GAME_DIRS、多形狀連鎖爆破、BomberAttr 與道具拾取/噴裝能力鏡像）
-python3 server/test_emu_server.py      # 27/27 OK（含真實登入/導向/op6 票券守衛、FFA 服裝色 0..7 vs 隊制圖 op87 夾隊 104→109 與 spawn effective_team 分離、112 codes、Camp01 HP=2 箱逐波扣血、123→154 Drill 多 HP/pre_deduct/保留掉寶、兩段式 Shield 91 act=0/10/11、map 72 同隊救援與敵方戳殺、153 後 8 槽重建與勝敗獎勵/次局新 seed、(world,channel) 隔離與跨頻道 76/67 拒絕、78 固定 12 人分頁、act=0 全有全無（未付款不得給飛鏢/遙控額度、解毒、shield_pending、且不得部分扣除）與 round_ending 期間道具類 act 鎖、準備室延遲同步計時器合併（每人僅 1 個 handle，離房取消、clear_empty 不被降級）、背壓/RX/聊天消毒、fallback 引信、三人同 NAT UDP）
+python3 server/test_emu_server.py      # 27/27 OK（含真實登入/導向/op6 票券守衛、FFA 服裝色 0..7 vs 隊制圖 op87 夾隊 104→109 與 spawn effective_team 分離、112 codes、Camp01 HP=2 箱逐波扣血、123→154 Drill 多 HP/pre_deduct/保留掉寶、兩段式 Shield 91 act=0/10/11、map 72 同隊救援與敵方戳殺、153 後 8 槽重建與勝敗獎勵/次局新 seed、(world,channel) 隔離與跨頻道 76/67 拒絕、78 固定 12 人分頁、act=0 全有全無（未付款不得給飛鏢/遙控額度、解毒、shield_pending、且不得部分扣除）、騎乘中拾取不得消耗地面道具與 round_ending 期間道具類 act 鎖、準備室延遲同步計時器合併（每人僅 1 個 handle，離房取消、clear_empty 不被降級）、背壓/RX/聊天消毒、fallback 引信、三人同 NAT UDP）
 # 註：負面測試與 --self-test 會在 stderr 印出預期內的 `WARNING:bnb.emu:... rejected: ...`（如 op90 越權、op120 無 Dart 額度）
 
 # 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138（火力覆寫與球數上限）/110 拒絕/120→145/109→137/111→141 拾取/142→181 噴裝不扣火力/113 未受困 act=3 拒絕→無針受困 act=3 拒絕→act=13 脫困→持 86 針 act=3 自救存活→act=4 受害者死亡噴裝重排→158→延遲 153 自動結算回房→完整 8 槽 93/102/104/103/104/109→重新 Ready 開第二局（新 itemSeed）→78 離房 157/153→86 移除；Village00 為 FFA，effective_team=slot；TCP/UDP 均綁定 port 0）
