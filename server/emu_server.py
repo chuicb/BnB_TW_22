@@ -142,6 +142,11 @@ WRITE_HIGH_WATER_BYTES = 1 << 20        # pause socket reads when outbound queue
 WRITE_LOW_WATER_BYTES = 256 << 10       # resume reads once outbound queue drains below 256 KiB
 WRITE_ABORT_BYTES = 8 << 20             # unresponsive consumer (>8 MiB queued) -> disconnect
 LOAD_TIMEOUT_SEC = 20.0                 # max wait for C->S 145 after S->C 182 before dropping loader
+# Post-153 prepare resync delay. S->C 153 makes the client switch stage 13 -> 12; any prepare
+# packet (93/102/104) arriving in the SAME TCP batch is dispatched with the old stage and
+# dropped. This must be long enough to land in a later write than the 153, and is deliberately
+# NOT load_request_delay (that one is a load-stage fallback and is shortened by tests).
+PREPARE_SYNC_DELAY_SEC = 0.12
 STATUS_TICK_SEC = 0.25                  # authoritative status-timer tick (sub_4503B5 mirror)
 ACTIVE_CREDIT_TTL = 2.0                 # 113 act=0 -> 200ms-flushed op120 / op107|0x40 grace window
 MIN_PUSH_INTERVAL_SEC = 0.15            # sub_4EE0B1 requires >5 frames (~0.17s) walking into a box
@@ -1073,6 +1078,8 @@ class BnBServer:
         self.active_sessions: Set[Session] = set()  # every accepted TCP connection (cap: MAX_SESSIONS)
         self.rooms: Dict[int, Room] = {}  # room_id -> Room
         self.load_request_delay = 0.25   # fallback delay for S->C 182 if client sends no op 14/150
+        # Distinct from load_request_delay: this is the post-153 stage-switch grace window.
+        self.prepare_sync_delay = PREPARE_SYNC_DELAY_SEC
         self.round_seconds = 180         # matches S->C 135 timer1/timer2
         self.round_end_delay = 4.0       # let clients play local WIN/LOSE UI before S->C 153
         # Fallback fuse: normal blasts are triggered by the owner's C->S 109 (delay=0) at the exact
@@ -4447,7 +4454,7 @@ class BnBServer:
         try:
             loop = asyncio.get_running_loop()
             sess.prepare_sync_handle = loop.call_later(
-                self.load_request_delay, self._flush_prepare_sync, sess)
+                self.prepare_sync_delay, self._flush_prepare_sync, sess)
         except RuntimeError:
             sess.need_prepare_sync = False
 
