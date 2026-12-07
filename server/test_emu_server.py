@@ -1164,6 +1164,28 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
+        """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
+
+        sanitize_chat_text works on characters, so the guarantee must hold after cp950
+        encoding: no BMP character may encode to bytes that start with 0x2F ('/').
+        """
+        for probe in ("//x", "/x", " //x", "\x01\x02", "  lead"):
+            cleaned = emu.sanitize_chat_text(probe)
+            self.assertFalse(cleaned.encode("cp950", errors="replace").startswith(b"//"),
+                             f"{probe!r} -> {cleaned!r}")
+        # Exhaustive: no BMP char encodes to a byte pair beginning or ending with 0x2F.
+        for cp in range(0x20, 0x10000):
+            try:
+                b = chr(cp).encode("cp950")
+            except UnicodeEncodeError:
+                continue
+            if len(b) == 2:
+                self.assertNotEqual(b[0], 0x2F, f"U+{cp:04X} starts with '/'")
+                self.assertNotEqual(b[1], 0x2F, f"U+{cp:04X} ends with '/'")
+        # And the produced line for a hostile nick is still neutralised.
+        self.assertFalse(emu.sanitize_chat_text("//evil", 32).startswith("//"))
+
     async def test_registration_ops_answer_login_stage(self):
         """C->S 3/4/12 are the new-user registration dialog; each blocks until S->C 5 or 6."""
         rs = RunningServer()
