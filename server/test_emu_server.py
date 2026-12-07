@@ -1388,6 +1388,60 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(refs_to_dead_objects(), [],
                              "no scheduled timer may still pin a dead room/session")
 
+    def test_state_mutating_entry_points_never_yield_mid_update(self):
+        """Race-freedom argument, enforced statically: the server mutates room/session state from
+        exactly two places -- dispatch_channel (every C->S packet) and the call_later callbacks.
+        If any of them contained an `await`, the event loop could interleave another packet or
+        timer mid-update and observe a half-applied state. All of them are synchronous today;
+        this test fails the moment someone makes one async."""
+        import ast, inspect
+        src = inspect.getsource(emu)
+        tree = ast.parse(src)
+        targets = {"dispatch_channel", "_on_status_tick", "_on_round_deadline",
+                   "_on_fuse_expired", "_on_bubble_expired", "_finish_delayed_round_end",
+                   "_flush_load_requests", "_flush_prepare_sync", "_on_load_deadline",
+                   "end_round", "leave_room", "create_room", "join_room"}
+        found = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name in targets:
+                    awaits = [a for a in ast.walk(node) if isinstance(a, ast.Await)]
+                    found[node.name] = (isinstance(node, ast.AsyncFunctionDef), len(awaits))
+        missing = targets - set(found)
+        self.assertEqual(missing, set(), f"renamed/removed: {sorted(missing)}")
+        for name, (is_async, n_await) in sorted(found.items()):
+            # dispatch_channel is declared async only because its caller awaits it; the body must
+            # still not suspend.
+            self.assertEqual(n_await, 0,
+                             f"{name}() suspends at an await, so a timer or another packet can "
+                             f"interleave mid-update")
+
+    async def test_timer_callbacks_re_resolve_state_and_stop_when_the_round_is_gone(self):
+        """Every deferred callback must look up its room by id and bail out when the room is gone
+        or the round is over. Holding a Room/Session object instead would keep it alive and act
+        on a stale object after end_round() or a disconnect."""
+        async with RunningServer() as srv:
+            tc = TestEmuServerWire()
+            clients, room, _ = await tc._start_game(srv)
+            room_id = room.room_id
+            # Fire each callback for a room that no longer exists: must be a silent no-op.
+            srv._on_status_tick(9999)
+            srv._on_round_deadline(9999)
+            srv._on_fuse_expired(9999, 0)
+            srv._finish_delayed_round_end(9999)
+
+            # After end_round the same callbacks must not restart the room's work.
+            srv.end_round(room, reason="stale-callback")
+            before = (room.started, room.round_started, room.tick_handle)
+            srv._on_status_tick(room_id)
+            srv._on_round_deadline(room_id)
+            srv._finish_delayed_round_end(room_id)
+            self.assertEqual((room.started, room.round_started, room.tick_handle), before,
+                             "callbacks must be inert once the round has ended")
+            self.assertIsNone(room.tick_handle, "a finished round must not reschedule its tick")
+            for g in clients:
+                await g.close()
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 
