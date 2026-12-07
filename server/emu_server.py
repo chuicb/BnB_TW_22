@@ -154,7 +154,6 @@ CHAT_REFILL_SEC = 0.4
 MAX_SESSIONS = 512          # concurrent TCP sessions across login+channel listeners
 MAX_PROFILES = 10000        # cached UserProfile rows (offline ones are evicted first)
 MAX_ROOMS = 500             # server-wide live rooms; create_room() is the single gate
-MAX_BAD_LOGIN_ATTEMPTS = 20  # failed credential probes per peer IP before the IP is refused
 LOBBY_USER_PAGE_SIZE = 12   # sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector
 LOBBY_ROOM_PAGE_SIZE = 50   # sub_4A48F2 lobby room directory page size
 
@@ -1654,6 +1653,22 @@ class BnBServer:
             return
 
         if not sess.logged_in:
+            if op == 10:
+                # C->S 10 Login_CheckIdOrKick (CLoginStage::sub_567400, always mode 2):
+                #   str account -> "is this id available?" -> S->C 5 Login_CheckIdResult(u8)
+                #   EMPTY       -> "confirm kicking the duplicate session" (sent after the
+                #                  client displayed ErrLoginAlready). The client stops the
+                #                  login flow until S->C 5 arrives, so a silent drop leaves it
+                #                  stuck on the disconnect notice. There is no duplicate-session
+                #                  table here, so 0 (available/ok) is the correct answer.
+                account = r.string().strip()[:32] if r.remaining else ""
+                if account:
+                    self.profile_for(account)  # no password store: an id is never "taken"
+                    LOG.info("[%s] op10 check id %r -> S->C 5 code=0", sess.peer, account)
+                else:
+                    LOG.info("[%s] op10 kick-dup confirm -> S->C 5 code=0", sess.peer)
+                sess.send_packet(bc.PacketWriter(5, sess.s2c_mode).u8(0))
+                return
             LOG.warning("[%s] channel op %d before C->S 6 auth; ignoring", sess.peer, op)
             return
 
