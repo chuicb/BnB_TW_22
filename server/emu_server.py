@@ -2616,8 +2616,8 @@ class BnBServer:
             LOG.debug("[%s] op112 invalid slot=%d/%d cell=(%d,%d); ignored",
                       sess.peer, req_slot, slot, row, col)
             return
-        if slot in room.dead_slots or slot in room.trapped_slots:
-            LOG.debug("[%s] op112 rejected: slot=%d trapped/dead", sess.peer, slot)
+        if slot in room.dead_slots or slot in room.trapped_slots or room.round_ending:
+            LOG.debug("[%s] op112 rejected: slot=%d trapped/dead/round_ending", sess.peer, slot)
             return
         stats = room.stats_for(slot)
         now = time.monotonic()

@@ -932,6 +932,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     await g.expect(137)
                 await self._move_to(clients, 0, 1, 1)
 
+
                 # 7) Punch/throw placement C->S 107 with 0x20 (14B -> 25B S->C 138) to ALL.
                 # Requires punch glove (sub_447B01); target must equal slide_destination rest.
                 # From (1,2) dir=2(Right), (1,3) is open and (1,4) is FixedBox -> rest=(1,3).
@@ -1048,6 +1049,46 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                         _, rc = await g.expect(21)
                         self.assertIn("game-alive", rc.string())
                 self.assertTrue(any("truncated game action op=107" in m for m in cm.output))
+            finally:
+                for g in clients:
+                    await g.close()
+
+    async def test_kick_and_item_use_refused_while_round_decided(self):
+        """op112 (kick) must be refused once round_ending is set (S->C 153 pending), exactly like
+        the other offensive actions: no S->C 139 and the bomb keeps its resting cell."""
+        async with RunningServer() as srv:
+            clients, room, _lm = await self._start_game(srv)
+            g0 = clients[0]
+            try:
+                await self._move_to(clients, 0, 1, 3)
+                g0.send(bc.PacketWriter(107, 2).u8(0).u32(0xB0).u8(1).u8(2).u8(0).u8(0x01))
+                for g in clients:
+                    _, r = await g.expect(138)
+                    key = self._read_138_key(r)
+                room.stats_for(0).shoe = True
+                self.assertEqual((room.bombs[key].row, room.bombs[key].col), (1, 2))
+
+                # Sanity: with a shoe and a live round the kick DOES slide the bomb.
+                g0.send(bc.PacketWriter(112, 2).u8(0).u8(1).u8(2))
+                for g in clients:
+                    _, r139 = await g.expect(139)
+                    r139.u8()                      # slot|dir<<4
+                    self.assertEqual(r139.u16(), key)
+                slid = (room.bombs[key].row, room.bombs[key].col)
+                self.assertNotEqual(slid, (1, 2))
+
+                # Now decide the round: the kick must be dropped without a 139 mirror.
+                pos = (room.bombs[key].row, room.bombs[key].col)
+                room.round_ending = True
+                try:
+                    g0.send(bc.PacketWriter(112, 2).u8(0).u8(pos[0]).u8(pos[1]))
+                    g0.send(bc.PacketWriter(16, 2).string("kick-blocked-end"))
+                    for g in clients:
+                        _, rc = await g.expect(21)
+                        self.assertIn("kick-blocked-end", rc.string())
+                    self.assertEqual((room.bombs[key].row, room.bombs[key].col), pos)
+                finally:
+                    room.round_ending = False
             finally:
                 for g in clients:
                     await g.close()
