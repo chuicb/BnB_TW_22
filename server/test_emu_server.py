@@ -1330,6 +1330,48 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 for g in clients:
                     await g.close()
 
+    async def test_chief_transfer_when_slot0_vacant(self):
+        """chief_slot() must never point at a vacant slot: with slot 0 empty and the chief uid
+        stale, room.members[chief_slot()] used to raise KeyError inside leave_room (i.e. inside
+        handle_client's finally). The promoted chief must also get S->C 104 with ready=0."""
+        async with RunningServer() as srv:
+            srv.load_request_delay = 0.04
+            g0, g1, room_id = await self._create_two_player_room(srv)
+            try:
+                room = srv.rooms[room_id]
+                self.assertEqual(room.chief_slot(), 0)
+                # Vacate slot 0 without touching chief_uid, mimicking a stale chief pointer.
+                slot0 = room.members[0]
+                room.members.pop(0)
+                srv.channel_sessions.discard(slot0)
+                self.assertEqual(sorted(room.members), [1])
+                # Fallback must resolve to the lowest OCCUPIED slot, never a vacant 0.
+                self.assertEqual(room.chief_slot(), 1)
+                self.assertIn(room.chief_slot(), room.members)
+
+                # A real chief departure with slot 0 vacant must not raise and must repack 104.
+                room.chief_uid = slot0.uid
+                room.members[1].ready = True
+                srv.leave_room(room.members[1])
+                self.assertEqual(room.chief_slot(), 0)  # room is now empty -> defensive 0
+            finally:
+                await g0.close(); await g1.close()
+
+            # Second scenario: chief leaves while guests remain at slots 1..2.
+            g0, g1, room_id = await self._create_two_player_room(srv)
+            try:
+                room = srv.rooms[room_id]
+                chief = room.members[room.chief_slot()]
+                chief.ready = True
+                srv.leave_room(chief)
+                self.assertTrue(room.members)
+                new_chief = room.members[room.chief_slot()]
+                self.assertEqual(new_chief.uid, room.chief_uid)
+                self.assertFalse(new_chief.ready)
+                self.assertIn(new_chief.slot, room.members)
+            finally:
+                await g0.close(); await g1.close()
+
     async def test_prepare_sync_timer_coalescing_and_leave_cancel(self):
         """_schedule_prepare_sync must keep exactly ONE deferred flush per session: ready/team
         toggles coalesce, a post-153 clear_empty wipe is never downgraded by a later plain sync,
