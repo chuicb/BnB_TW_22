@@ -1078,7 +1078,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 > **道具核銷為「全有全無」（sub_44E498 授權）**：客戶端只有在本地確實持有該主動道具／現金數時才會走到 `sub_57B757`，因此伺服器對 `act=0` 必須**先驗證全部請求的扣抵**（`activeUsed` 對 `active_type/active_count`、`cashUsed` 對 `cash_items[typeId]`）**再一次扣除**；任一不足即整個請求丟棄，**不得**先扣主動道具才發現現金不足，也不得在未付款時授予飛鏢／遙控額度、解毒或 `shield_pending`（否則可偽造免費道具）。唯一例外是 Drill 的 `pre_deducted`：`123` 已先扣，尾隨 `act=0` 只清標記不重扣。
 >
-> **回合結束鎖（`round_ending`，S→C 153 前的 `round_end_delay`）**：此時本地對局已結束，`sub_44E498` 不再執行，因此 `act=0/10/12/14/15` 一律丟棄（不得武裝護盾、不得核銷道具、不得救人／吃救援幣）；`act=1/2/3/4/13` 等已在途的氣泡／火焰反應與 `act=8/9` 位置同步仍可重播並轉發 S→C 144，避免客戶端殘留動畫不同步。
+> **回合結束鎖（`round_ending`，S→C 153 前的 `round_end_delay`）**：此時本地對局已結束，`sub_44E498` 不再執行，因此 `act=0/10/12/14/15` 一律丟棄；C→S **109（重排引信／立即引爆）**、110（推箱）、112（踢球）、107/120/123 亦一律丟棄，任何在回合決定後重播的棋盤變更都不會被套用（不得武裝護盾、不得核銷道具、不得救人／吃救援幣）；`act=1/2/3/4/13` 等已在途的氣泡／火焰反應與 `act=8/9` 位置同步仍可重播並轉發 S→C 144，避免客戶端殘留動畫不同步。
 
 > **FFA 與隊制判定（準備室服裝色 ≠ 局內隊號）**：所有「同隊／敵隊」與勝負比較一律用 `effective_team(slot)`——`.i16` `raw[2]==1`（如 Village00 298）為 FFA，`effective_team(slot)=slot`，任何其他玩家皆為敵方；要測「同隊碰撞救人 vs 敵隊戳殺」必須使用 `raw[2]>=2` 的隊制圖（如 ExVillage02 72）。注意準備室 `slot_bits` byte2／op88／S→C 105 在 FFA 圖是**服裝色 `0..7`**（`sub_4D315F` 一般模式回傳 `slot`、`sub_4D4434` 只更新外觀色），**不可在 FFA 鎖成 0**，也不可把服裝色誤當局內隊號寫進 S→C 113 出生 tuple b3；只有 `raw[2]>=2` 隊制圖才在 op87／op88 限制色號 `< team_count`（op87 夾取變更者**先 104 後 109**）。
 
@@ -6297,7 +6297,7 @@ python3 server/test_bnb_resources.py   # 8/8 OK
 python3 server/test_bnb_map.py         # 7/7 OK（319/319 張 .i16 解密 + CRC + EOF + 出生點無硬牆掃描）
 python3 server/test_bnb_inspect.py     # 10/10 OK（含 Drill 123/154、76 雙變體、78 pageSlot 越界、Lucci (1,0)、IPv6 PCAP）
 python3 server/test_bnb_sim.py         # 14/14 OK（含 319/319 張圖 itemSeed 預分配掉寶、GAME_DIRS、多形狀連鎖爆破、BomberAttr 與道具拾取/噴裝能力鏡像）
-python3 server/test_emu_server.py      # 28/28 OK（含真實登入/導向/op6 票券守衛、FFA 服裝色 0..7 vs 隊制圖 op87 夾隊 104→109 與 spawn effective_team 分離、112 codes、Camp01 HP=2 箱逐波扣血、123→154 Drill 多 HP/pre_deduct/保留掉寶、兩段式 Shield 91 act=0/10/11、map 72 同隊救援與敵方戳殺、153 後 8 槽重建與勝敗獎勵/次局新 seed、(world,channel) 隔離與跨頻道 76/67 拒絕、78 固定 12 人分頁、act=0 全有全無（未付款不得給飛鏢/遙控額度、解毒、shield_pending、且不得部分扣除）、騎乘中拾取不得消耗地面道具、綠惡魔噴裝窗口只遞減不延長與 round_ending 期間道具類 act 鎖（含 op112 踢球）、準備室延遲同步計時器合併（每人僅 1 個 handle，離房取消、clear_empty 不被降級）、背壓/RX/聊天消毒、fallback 引信、三人同 NAT UDP）
+python3 server/test_emu_server.py      # 28/28 OK（含真實登入/導向/op6 票券守衛、FFA 服裝色 0..7 vs 隊制圖 op87 夾隊 104→109 與 spawn effective_team 分離、112 codes、Camp01 HP=2 箱逐波扣血、123→154 Drill 多 HP/pre_deduct/保留掉寶、兩段式 Shield 91 act=0/10/11、map 72 同隊救援與敵方戳殺、153 後 8 槽重建與勝敗獎勵/次局新 seed、(world,channel) 隔離與跨頻道 76/67 拒絕、78 固定 12 人分頁、act=0 全有全無（未付款不得給飛鏢/遙控額度、解毒、shield_pending、且不得部分扣除）、騎乘中拾取不得消耗地面道具、綠惡魔噴裝窗口只遞減不延長與 round_ending 期間道具類 act 鎖（含 op109 引信重排／op110 推箱／op112 踢球）、準備室延遲同步計時器合併（每人僅 1 個 handle，離房取消、clear_empty 不被降級）、背壓/RX/聊天消毒、fallback 引信、三人同 NAT UDP）
 # 註：負面測試與 --self-test 會在 stderr 印出預期內的 `WARNING:bnb.emu:... rejected: ...`（如 op90 越權、op120 無 Dart 額度）
 
 # 2. 參考伺服器端到端自我對拍（雙客戶端以真實 Stage 10→11→12→13 守衛走完 登入→選頻道→導向重連(16+13)→大廳(40/64/80/82/78)→CCreateDlg 75 建房→76 進房→112 失敗→準備→93 開局→109+113→延後 182→145→136/135→MTUDP 3B 打洞補集消除/type-1 轉發/CRC8 丟棄/1B keepalive 無 pong/149→125 中繼協商與 147 去重→Village00 .i16 硬牆與出生點 107→138（火力覆寫與球數上限）/110 拒絕/120→145/109→137/111→141 拾取/142→181 噴裝不扣火力/113 未受困 act=3 拒絕→無針受困 act=3 拒絕→act=13 脫困→持 86 針 act=3 自救存活→act=4 受害者死亡噴裝重排→158→延遲 153 自動結算回房→完整 8 槽 93/102/104/103/104/109→重新 Ready 開第二局（新 itemSeed）→78 離房 157/153→86 移除；Village00 為 FFA，effective_team=slot；TCP/UDP 均綁定 port 0）
