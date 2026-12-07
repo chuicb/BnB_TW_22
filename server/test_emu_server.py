@@ -1442,6 +1442,55 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             for g in clients:
                 await g.close()
 
+    async def test_every_emitted_s2c_opcode_is_documented_with_a_tcp_entry(self):
+        """Documentation coverage, enforced at runtime: whichever opcodes the server actually
+        writes to a socket must each have a TCP s2c entry with a description in opcodes.json.
+
+        Found three gaps this way: the Stage B resource-sync replies to C->S 0 are 189, 2, 1
+        and 53 in that order, but 2 and 1 documented only their UDP sides and 53 was absent
+        from the table entirely."""
+        import json, struct, pathlib
+        doc = json.loads((pathlib.Path(__file__).resolve().parent.parent
+                          / "protocol" / "opcodes.json").read_text(encoding="utf-8"))
+        ops = doc["opcodes"]
+
+        emitted = {}
+        orig = emu.Session.send_body
+
+        def recorder(self, body, mode=2, is_connect=False):
+            op = body[0] if is_connect else struct.unpack_from(">H", body, 0)[0]
+            emitted[op] = emitted.get(op, 0) + 1
+            return orig(self, body, mode, is_connect)
+
+        emu.Session.send_body = recorder
+        try:
+            async with RunningServer() as srv:
+                srv.load_request_delay = 0.04
+                tc = TestEmuServerWire()
+                clients, room, _ = await tc._start_game(srv)
+                srv.end_round(room, reason="doc-coverage")
+                await asyncio.sleep(0.5)
+                for g in clients:
+                    await g.close()
+        finally:
+            emu.Session.send_body = orig
+
+        self.assertIn(0, emitted, "stage A connect packet must have been emitted")
+        undocumented = []
+        for op in sorted(emitted):
+            e = ops.get(str(op))
+            if e is None:
+                undocumented.append((op, "absent from opcodes.json"))
+                continue
+            tcp = [x for x in (e.get("s2c") or [])
+                   if isinstance(x, dict) and x.get("proto") == "TCP"]
+            if not tcp:
+                undocumented.append((op, "no TCP s2c entry"))
+            elif not any((x.get("desc") or "").strip() for x in tcp):
+                undocumented.append((op, "TCP s2c without desc"))
+        self.assertEqual(undocumented, [],
+                         f"server emitted undocumented S->C opcodes: {undocumented}")
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 

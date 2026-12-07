@@ -355,7 +355,38 @@
       ],
       "note": "total len = 13"
      }
+    },
+    {
+     "proto": "TCP",
+     "name": "Sync_multisvr",
+     "desc": "Stage B 資源同步：multisvr 伺服器群組表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5D782C（sub_5D7E8E 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0(\"multisvr.ssd\", ...) 落檔，證實 payload 即該資源的 ss1 內層。",
+     "stages": [
+      "CStage"
+     ],
+     "variants": [
+      {
+       "fields": [
+        {
+         "idx": 1,
+         "type": "u8",
+         "detail": "hasUpdate: 1 = 續接 smartstream"
+        },
+        {
+         "idx": 2,
+         "type": "smartstream",
+         "detail": "僅 hasUpdate==1"
+        }
+       ],
+       "stages": [
+        "CStage_TCP"
+       ],
+       "entry": "0x5D7E8E"
+      }
+     ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "2": {
@@ -541,7 +572,38 @@
       ],
       "note": "total len = 9; CGameStage only (CLoginStage UDP 2 is unrelated)"
      }
+    },
+    {
+     "proto": "TCP",
+     "name": "Sync_csysstr",
+     "desc": "Stage B 資源同步：csysstr.ssd 系統字串表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5CFE6C（sub_5D00B9 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0(\"multisvr.ssd\", ...) 落檔，證實 payload 即該資源的 ss1 內層。",
+     "stages": [
+      "CStage"
+     ],
+     "variants": [
+      {
+       "fields": [
+        {
+         "idx": 1,
+         "type": "u8",
+         "detail": "hasUpdate: 1 = 續接 smartstream"
+        },
+        {
+         "idx": 2,
+         "type": "smartstream",
+         "detail": "僅 hasUpdate==1"
+        }
+       ],
+       "stages": [
+        "CStage_TCP"
+       ],
+       "entry": "0x5D00B9"
+      }
+     ]
     }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
    ]
   },
   "3": {
@@ -28989,6 +29051,44 @@
     }
    ],
    "s2c": []
+  },
+  "53": {
+   "opcode": 53,
+   "hex": "0x35",
+   "c2s": [],
+   "s2c": [
+    {
+     "proto": "TCP",
+     "name": "Sync_filterstr",
+     "desc": "Stage B 資源同步：filterstr.ssd 禁語表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發，固定順序 189 → 2 → 1 → 53；版本以 Adler-32 比對。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5C89D7（sub_5C8BE3 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0(\"multisvr.ssd\", ...) 落檔，證實 payload 即該資源的 ss1 內層。",
+     "stages": [
+      "CStage"
+     ],
+     "variants": [
+      {
+       "fields": [
+        {
+         "idx": 1,
+         "type": "u8",
+         "detail": "hasUpdate: 1 = 續接 smartstream"
+        },
+        {
+         "idx": 2,
+         "type": "smartstream",
+         "detail": "filterstr 內層 payload；僅 hasUpdate==1"
+        }
+       ],
+       "stages": [
+        "CStage_TCP"
+       ],
+       "entry": "0x5C8BE3"
+      }
+     ]
+    }
+   ],
+   "s2c_handler_classes": [
+    "CStage"
+   ]
   }
  },
  "dynamic_c2s": [],
