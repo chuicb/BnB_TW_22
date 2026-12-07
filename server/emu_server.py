@@ -2128,7 +2128,13 @@ class BnBServer:
 
     def _finish_delayed_round_end(self, room_id: int) -> None:
         room = self.rooms.get(room_id)
-        if room is not None and room.started and room.round_ending:
+        if room is None:
+            return
+        # The fired handle is the one we stored; clear it so later cancel_round_handles() calls
+        # (end_round / reset / leave) never try to cancel a already-executed handle and so the
+        # "is a 153 pending?" state stays observable.
+        room.round_end_handle = None
+        if room.started and room.round_ending:
             self.end_round(room, reason="round_decided")
 
     @staticmethod
