@@ -1669,7 +1669,181 @@ class BnBServer:
                     LOG.info("[%s] op10 kick-dup confirm -> S->C 5 code=0", sess.peer)
                 sess.send_packet(bc.PacketWriter(5, sess.s2c_mode).u8(0))
                 return
+            if op in (3, 4, 12):
+                self._handle_registration(sess, op, r)
+                return
             LOG.warning("[%s] channel op %d before C->S 6 auth; ignoring", sess.peer, op)
+            return
+
+        if op == 72:
+            # C->S 72 Chat_MegaphoneColor (sub_4A3E36): u8 speakerKind(1..5), u8 itemType(15), str msg.
+            # Rendered as a gold S->C 21 (colorFlag != 0); no inventory model, so always allowed.
+            kind = r.u8() if r.remaining else 0
+            item_type = r.u8() if r.remaining else 0
+            msg72 = sanitize_chat_text(r.string()) if r.remaining else ""
+            LOG.info("[%s] op72 megaphone kind=%d type=%d msg=%r", sess.peer, kind, item_type, msg72)
+            if msg72 and chat_rate_allow(sess):
+                safe_nick72 = sanitize_chat_text(sess.nick, 32)
+                line = f"{safe_nick72} : {msg72}"
+                for peer in self._chat_audience(sess):
+                    self.send_chat(peer, line, gold=True)
+            return
+
+        if op == 21:
+            # C->S 21 Room_Invite (CChattingStage::sub_4B4F83 / CPrepareStage::sub_4DB16C):
+            #   u16 roomNo, u32 roomId, str targetNick [, u8 flag] -> S->C 25 for the invitee.
+            room_no = r.u16() if r.remaining >= 2 else 0
+            inv_id = r.u32() if r.remaining >= 4 else 0
+            target_nick = r.string().strip()[:32] if r.remaining else ""
+            invite_room = self.rooms.get(inv_id) if inv_id else self._room_by_no(
+                room_no, sess.world, sess.channel)
+            dst = self._find_channel_user(sess, target_nick) if target_nick else None
+            LOG.info("[%s] op21 invite target=%r room=%s found=%s",
+                     sess.peer, target_nick, inv_id, dst is not None)
+            if dst is not None and invite_room is not None and dst is not sess:
+                # S->C 25 Room_InviteNotify: u16 roomNo, u32 roomId, str nick, u8, str, u8
+                dst.send_packet(
+                    bc.PacketWriter(25, dst.s2c_mode)
+                    .u16(invite_room.room_no).u32(invite_room.room_id)
+                    .string(sanitize_chat_text(sess.nick, 32)).u8(1)
+                    .string(sanitize_chat_text(invite_room.title, 40)).u8(0))
+            return
+
+        if op == 79:
+            # C->S 79 Room_UpdateSetting (sub_4C070B; chief only):
+            #   str title, u8 mode, u8 count + count x u8(0x0C markers), u8 f2002, u32 group
+            room79 = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            title = sanitize_chat_text(r.string(), 40) if r.remaining else ""
+            mode = r.u8() if r.remaining else 0
+            n_mark = r.u8() if r.remaining else 0
+            for _ in range(min(n_mark, 16)):
+                if r.remaining:
+                    r.u8()
+            f2002 = r.u8() if r.remaining else 0
+            group = r.u32() if r.remaining >= 4 else 0
+            if room79 is None or room79.started or room79.chief_uid != sess.uid:
+                LOG.info("[%s] op79 room update ignored (no room / started / not chief)", sess.peer)
+                return
+            if title:
+                room79.title = title
+            room79.mode = mode & 0xFF
+            room79.f2002 = f2002 & 0xFF
+            room79.group = group
+            LOG.info("[%s] op79 room %d updated title=%r mode=%d f2002=%d group=%d",
+                     sess.peer, room79.room_id, room79.title, room79.mode, room79.f2002, group)
+            # S->C 93 Room_InfoChanged: str title, str pwd, u8 mode, u8 f2002 (to every member)
+            for member in list(room79.members.values()):
+                member.send_packet(
+                    bc.PacketWriter(93, member.s2c_mode)
+                    .string(sanitize_chat_text(room79.title, 40))
+                    .string(room79.password or "").u8(room79.mode).u8(room79.f2002))
+            self.broadcast_lobby_room_upsert(room79)
+            return
+
+        if op in (320, 333):
+            # C->S 320 / 333 are the client's ACKs for the server-initiated challenges S->C 265
+            # and S->C 284. This emulator never issues those, so a client can only reach these
+            # paths by replaying old traffic: log and drop (no reply is defined for them).
+            if op == 320:
+                c_a = r.u32() if r.remaining >= 4 else 0
+                c_s = r.string().strip()[:32] if r.remaining else ""
+                c_b = r.u32() if r.remaining >= 4 else 0
+                LOG.info("[%s] op320 challenge265 reply a=%d s=%r b=%d", sess.peer, c_a, c_s, c_b)
+            else:
+                c_a = r.u32() if r.remaining >= 4 else 0
+                LOG.info("[%s] op333 challenge284 reply a=%d", sess.peer, c_a)
+            return
+
+        if op == 329:
+            # C->S 329 UserMarket_ExchangeLucci (CUserMarketStage::sub_573F64): u8 type, u32 amount.
+            # No marketplace inventory, so lucci cannot be converted; the dialog is closed by the
+            # S->C 329 result (u8 code, 0 = ok) the client already expects.
+            mx_type = r.u8() if r.remaining else 0
+            mx_amount = r.u32() if r.remaining >= 4 else 0
+            prof329 = self.profile_for(sess.accounts[0] if sess.accounts else sess.nick, sess.nick)
+            LOG.info("[%s] op329 market exchange type=%d amount=%d lucci=%d (not hosted)",
+                     sess.peer, mx_type, mx_amount, prof329.lucci)
+            # There is no S->C 329 in the protocol database: the client dialog resolves locally,
+            # so inventing a reply would be worse than replying nothing.
+            return
+
+        if op == 146:
+            # C->S 146 PTimebombClient (u8 cmd ...). The timebomb event is not hosted here, so
+            # every command is acknowledged with cmd 0 + u8 code 0 (accepted/idle).
+            tb_cmd = r.u8() if r.remaining else 0
+            LOG.info("[%s] op146 timebomb cmd=%d (event not hosted)", sess.peer, tb_cmd)
+            # S->C 146 is Game_MapObjectState (u8 slot|flags, u8 row, u8 col) — a completely
+            # different packet, so it must NOT be used as a timebomb acknowledgement.
+            return
+
+        if op == 95:
+            # C->S 95 Prepare_SlotGridAction (CPrepareStageGuild::sub_4D2716):
+            #   u8 slot, u8 a3, u8 a4, u16 a5. The prepare-stage slot grid only records the
+            #   selection; slot occupancy itself still goes through 76/78/87/88/89.
+            grid_slot = r.u8() if r.remaining else 0
+            g_a3 = r.u8() if r.remaining else 0
+            g_a4 = r.u8() if r.remaining else 0
+            g_a5 = r.u16() if r.remaining >= 2 else 0
+            LOG.info("[%s] op95 slot grid slot=%d a3=%d a4=%d a5=%d",
+                     sess.peer, grid_slot, g_a3, g_a4, g_a5)
+            room95 = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            # Only valid in the prepare stage: in stage 13, S->C 104 is a different packet and
+            # the client drops it, so echoing it mid-round would be worse than staying silent.
+            if (room95 is not None and not room95.started
+                    and grid_slot < 8 and grid_slot in room95.members):
+                # Echo the authoritative slot state (S->C 104) so the grid stops showing a
+                # pending action.
+                for member in list(room95.members.values()):
+                    self.send_member_flags(member, room95.members[grid_slot], room95)
+            return
+
+        if op in (91, 92):
+            # C->S 91 Room_BanVoteStart (u32 targetUid, u8 reason) / 92 Room_BanVoteCast
+            # (u32 targetUid, u8 agree). No vote UI is modelled; the client's SureToBan /
+            # BanAgree dialog requires a system line so it does not sit open forever.
+            target_uid = r.u32() if r.remaining >= 4 else 0
+            verdict = r.u8() if r.remaining else 0
+            room_v = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+            target_v = None
+            if room_v is not None:
+                target_v = next((m for m in room_v.members.values() if m.uid == target_uid), None)
+            LOG.info("[%s] op%d ban vote target_uid=%d verdict=%d found=%s",
+                     sess.peer, op, target_uid, verdict, target_v is not None)
+            label = "BanVoteStarted" if op == 91 else "BanVoteCast"
+            body = f"{label} target={target_uid} verdict={verdict}"
+            for peer in self._chat_audience(sess):
+                # S->C 21 with a "//" prefix takes a SECOND string for the body.
+                self.send_chat(peer, f"//{sanitize_chat_text(sess.nick, 32)}", body)
+            return
+
+        if op == 97:
+            # C->S 97 Chat_SecondaryTab (sub_4AD598): str msg -> same fan-out as C->S 16,
+            # the client only shows it on its second chat tab.
+            msg97 = sanitize_chat_text(r.string()) if r.remaining else ""
+            if msg97 and chat_rate_allow(sess):
+                LOG.info("[%s] chat#2 <%s> %s", sess.peer, sess.nick, msg97)
+                safe_nick97 = sanitize_chat_text(sess.nick, 32)
+                for peer in self._chat_audience(sess):
+                    self.send_chat(peer, f"{safe_nick97} : {msg97}")
+            return
+
+        if op == 70:
+            # C->S 70 UserInfo_Request: u8 type (0=self, 2=by nick/account), str key -> S->C 70.
+            # The client's profile window blocks until this arrives.
+            qtype = r.u8() if r.remaining else 0
+            key = r.string().strip()[:32] if r.remaining else ""
+            target = sess
+            if qtype != 0 or key:
+                target = self._find_channel_user(sess, key) if key else sess
+            LOG.info("[%s] op70 user info type=%d key=%r found=%s",
+                     sess.peer, qtype, key, target is not None)
+            if target is None:
+                # "no such user": the client reads +9 == 0 and stops (empty result panel).
+                sess.send_packet(bc.PacketWriter(70, sess.s2c_mode).u32(0))
+                return
+            prof = self.profile_for(target.accounts[0] if target.accounts else target.nick,
+                                    target.nick)
+            sess.send_packet(self._build_user_info_result(sess, prof))
             return
 
         if op in self.lobby_resources:
@@ -4513,6 +4687,110 @@ class BnBServer:
                     and (s.nick == nick_or_acct or nick_or_acct in s.accounts)):
                 return s
         return None
+
+    def _build_user_info_result(self, viewer: Session, prof: "UserProfile") -> bc.PacketWriter:
+        """S->C 70 PUserInfoResult (PUserInfoResult::sub_4368BF; template packet 0x4368BF).
+
+        FIXED 52-field sequence. Two client branches are dead in this TW build:
+        `if (sub_5CDBF2(4)) sub_43672B(this+77)` and `if (sub_5CEA88(9) != 0) { ... }`.
+        Both read the feature table pointer at 0x974D78; its only writer (sub_5CD60C) has no
+        callers, so the pointer stays NULL and neither branch serialises a byte.
+        """
+        w = bc.PacketWriter(70, viewer.s2c_mode)
+        exp, grade = max(0, prof.exp), max(1, prof.grade)
+        lucci = max(0, prof.lucci)
+        games = prof.wins + prof.losses
+        w.u32(1)                                      # +9   record present (0 => empty result)
+        w.u32(prof.uid)                               # +7
+        w.u32(1)                                      # +7 == 1 -> emit the +8 byte
+        w.u8(0)                                       # +8
+        w.string(sanitize_chat_text(prof.nick, 32))   # +17  nick
+        w.u8(0)                                       # +35
+        w.string("")                                  # +107
+        w.string("")                                  # +101
+        w.u8(0)                                       # +100
+        # sub_5CDBF2(4) == 0 in this build -> the +77 string is never written
+        w.u32(grade)                                  # +36  grade
+        w.u32(exp)                                    # +37  exp
+        w.u32(lucci)                                  # +38  lucci
+        w.u32(0)                                      # +41
+        w.u32(0)                                      # +42
+        w.u8(0)                                       # +341
+        w.u32(games)                                  # +86  total games
+        w.string("")                                  # +87
+        w.u16(0)                                      # +93
+        w.string("")                                  # +94
+        w.u32(prof.wins)                              # +45  wins
+        w.u8(0)                                       # +46
+        w.u32(prof.losses)                            # +47  losses
+        w.u32(0)                                      # +48
+        w.u32(0)                                      # +49
+        w.u32(0)                                      # +50
+        w.u32(0)                                      # +51
+        w.u32(0)                                      # +52
+        w.u32(0)                                      # +53
+        w.u32(0)                                      # +39
+        w.u32(0)                                      # +40
+        w.string("")                                  # +113
+        w.u16(0)                                      # +119
+        w.string("")                                  # +11
+        w.string("")                                  # +23
+        w.string("")                                  # +29
+        w.u32(0)                                      # +43
+        w.u32(0)                                      # +44
+        w.u32(0)                                      # +83
+        w.u32(0)                                      # +84
+        w.u8(0)                                       # +85
+        w.u32(0)                                      # +120 (guild/clan id; 0 => next 4 skipped)
+        w.u32(0)                                      # +10
+        w.u32(0)                                      # +125
+        w.u8(0)                                       # +126
+        w.string("")                                  # +127
+        w.u32(0)                                      # +133
+        w.string("")                                  # +134
+        w.string("")                                  # +140
+        return w
+
+    def _handle_registration(self, sess: Session, op: int, r: bc.PacketReader) -> None:
+        """New-user registration (CLoginStage / CNewUserDlg), login-stage only.
+
+        This emulator has no account store, so every requested id is free. The replies still
+        matter: the registration dialog blocks until the matching result arrives.
+
+        C->S 3  NewUser_CheckId        str accountId [, u8]        -> S->C 5 (u8: 0 free, 1 taken)
+        C->S 4  NewUser_RegisterSubmit 5 x str + u8                -> S->C 6 (u8: 0 ok, 1 taken, 2 fail)
+        C->S 12 Login_RegisterAccount  u8 1 + 5 x str + 2 x u32    -> S->C 6
+        """
+        account = ""
+        try:
+            if op == 3:
+                account = r.string().strip()[:32] if r.remaining else ""
+            elif op == 4:
+                for _ in range(5):
+                    if not r.remaining:
+                        break
+                    account = account or r.string().strip()[:32]
+            else:  # 12
+                if r.remaining:
+                    r.u8()  # leading 1
+                for _ in range(5):
+                    if not r.remaining:
+                        break
+                    account = account or r.string().strip()[:32]
+        except bc.PacketCodecError:
+            LOG.warning("[%s] op%d registration payload truncated", sess.peer, op)
+            sess.send_packet(bc.PacketWriter(5 if op == 3 else 6, sess.s2c_mode).u8(2))
+            return
+        clean = "".join(c for c in account if 0x20 <= ord(c) < 0x7F)[:32]
+        if not clean:
+            LOG.info("[%s] op%d registration rejected: empty/invalid account", sess.peer, op)
+            sess.send_packet(bc.PacketWriter(5 if op == 3 else 6, sess.s2c_mode).u8(2))
+            return
+        # Reserve the profile row so the id keeps its uid across the later login.
+        self.profile_for(clean)
+        s2c = 5 if op == 3 else 6
+        LOG.info("[%s] op%d registration acct=%r -> S->C %d code=0", sess.peer, op, clean, s2c)
+        sess.send_packet(bc.PacketWriter(s2c, sess.s2c_mode).u8(0))
 
     @staticmethod
     def _log_unhandled(sess: Session, op: int, r: bc.PacketReader, pkt: bc.DecodedPacket) -> None:
