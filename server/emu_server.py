@@ -430,10 +430,16 @@ class Room:
         return -1
 
     def chief_slot(self) -> int:
+        """Slot of the chief, falling back to the LOWEST occupied slot.
+
+        Returning a bare 0 is unsafe: slot 0 may be vacant (its player left) and callers do
+        room.members[room.chief_slot()]. Falling back to min(members) also keeps S->C 104
+        chief-bit repacking deterministic after a chief transfer.
+        """
         for s, m in self.members.items():
             if m.uid == self.chief_uid:
                 return s
-        return 0
+        return min(self.members) if self.members else 0
 
     def cancel_bomb_timers(self) -> None:
         for b in self.bombs.values():
@@ -4288,8 +4294,11 @@ class BnBServer:
             return
         chief_changed = room.chief_uid == sess.uid
         if chief_changed:
-            room.chief_uid = next(iter(room.members.values())).uid
-            room.members[room.chief_slot()].ready = False
+            new_chief = next(iter(room.members.values()))
+            room.chief_uid = new_chief.uid
+            # Direct object reference (NOT room.members[chief_slot()]) so a stale chief uid can
+            # never index a vacant slot here; the normal leave flow below repacks S->C 103/104.
+            new_chief.ready = False
         if room.started:
             # In CGameStage (stage 13) ops 103/104 have different meanings — never send the
             # prepare-stage leave packets mid-game. S->C 157 (sub_4ECEF0, u8 ghostSlot) sets the
