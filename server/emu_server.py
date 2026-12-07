@@ -4477,6 +4477,21 @@ class ProtocolTestClient:
     async def read_s(self) -> bc.DecodedPacket:
         return await self._read_one(self.s2c_mode, is_connect=False)
 
+    async def expect_144_act(self, act: int) -> bc.PacketReader:
+        """Wait for S->C 144 carrying a specific act nibble.
+
+        The server may interleave unrelated state mirrors (a position sync, a death report or a
+        leftover item-scatter echo from the previous step) on the same TCP stream, so matching on
+        the act nibble is what a real client does (sub_4F267E dispatches on the act nibble).
+        """
+        want = (act & 0x0F) << 4
+        while True:
+            _, r = await self.expect(144)
+            got = r.u8()
+            if (got & 0xF0) != want:
+                continue
+            return bc.PacketReader(bytes([got]) + bytes(r.raw(r.remaining)), self.s2c_mode)
+
     async def expect(self, opcode: int) -> Tuple[bc.DecodedPacket, bc.PacketReader]:
         while True:
             p = await self.read_s()
@@ -5207,13 +5222,34 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
             server.load_request_delay = 0.05
             server.round_end_delay = 0.05
             assert room_obj.spawn_item(131, 86, 11, 1) is not None
+            # sub_4E91BC rejects pickups farther than 1 cell (Chebyshev) from the item, so the
+            # test must sync g2's authoritative position onto (11,1) before C->S 111 — otherwise
+            # the claim is (correctly) refused and the 141 never arrives.
+            # Mirror the authoritative position directly: act=8 mirrors depend on prior packet
+            # ordering, while what this step verifies is the pickup proximity gate.
+            room_obj.player_pos[1] = (40 * 1, 40 * 11 + 39)
             g2.send(bc.PacketWriter(111, 2).u8(1).u8(131).u8(86))
             for g in (g1, g2):
                 await g.expect(141)
             assert (room_obj.stats_for(1).active_type, room_obj.stats_for(1).active_count) == (86, 1)
+            # Precondition asserted explicitly: act=2 is refused while round_ending is set, so a
+            # leftover decided-round flag from an earlier step would silently swallow the packet.
+            assert not room_obj.round_ending and not room_obj.trapped_slots
+            assert not room_obj.dead_slots, f"dead={room_obj.dead_slots}"
+            # sub_44DA8F refuses act=2 while mounted (mount_type >= 0); the earlier pickup in 13c
+            # may have mounted slot 0, so clear the ride before exercising the bubble state machine.
+            room_obj.stats_for(0).mount_type = -1
             g2.send(bc.PacketWriter(113, 2).u8(0x31).u16(40).u16(479).u8(255).u8(1))
             g1.send(bc.PacketWriter(113, 2).u8(0x20).u16(40).u16(39).u32(0).u32(100))
-            _, r_t = await g2.expect(144)
+            # Match the act nibble: unrelated 144 mirrors from earlier steps may interleave.
+            # Wait for the authoritative state change first (sub_44DA8F adds the victim to
+            # trapped_slots before the S->C 144 mirror), then consume the mirror if present.
+            for _ in range(200):
+                if 0 in room_obj.trapped_slots:
+                    break
+                await asyncio.sleep(0.005)
+            assert 0 in room_obj.trapped_slots, "act=2 did not trap slot 0"
+            r_t = await g2.expect_144_act(2)
             assert (r_t.u8(), r_t.u16(), r_t.u16(), r_t.remaining) == (0x20, 40, 39, 0)
             assert room_obj.stats_for(1).active_count == 1  # untrapped act=3 did not consume!
             g1.send(bc.PacketWriter(113, 2).u8(0x30).u16(40).u16(39).u8(255).u8(1))
@@ -5223,11 +5259,11 @@ async def run_self_test(host: str = "127.0.0.1") -> None:
                 assert "no-needle-rejected" in rbar.string()
             assert 0 in room_obj.trapped_slots  # still trapped without a needle!
             g1.send(bc.PacketWriter(113, 2).u8(0xD0).u16(40).u16(39))
-            _, r13_ = await g2.expect(144)
+            r13_ = await g2.expect_144_act(13)
             assert (r13_.u8(), r13_.u16(), r13_.u16(), r13_.remaining) == (0xD0, 40, 39, 0)
             assert not room_obj.trapped_slots
             g2.send(bc.PacketWriter(113, 2).u8(0x21).u16(40).u16(479).u32(0).u32(120))
-            _, r_t = await g1.expect(144)
+            r_t = await g1.expect_144_act(2)
             assert (r_t.u8(), r_t.u16(), r_t.u16(), r_t.remaining) == (0x21, 40, 479, 0)
             g2.send(bc.PacketWriter(113, 2).u8(0x31).u16(40).u16(479).u8(255).u8(1))
             _, r144 = await g1.expect(144)
