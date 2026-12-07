@@ -1164,6 +1164,55 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 await g0.close(); await g1.close()
 
+    async def test_lobby_user_list_broadcast_matches_per_receiver_build(self):
+        """The fan-out must stay byte-identical to building each S->C 78 individually (the
+        optimisation only shares the sorted occupant list), and must be (world, channel) scoped."""
+        async with RunningServer() as srv:
+            class _Peer:
+                logged_in = True
+                closed = False
+                room_id = None
+                lobby_ready = True
+                s2c_mode = 3
+
+                def __init__(self, uid, world=1, channel=0):
+                    self.uid, self.world, self.channel = uid, world, channel
+                    self.nick = f"p{uid}"
+                    self.plain, self.shared = [], []
+
+                def send_packet(self, w):
+                    self.shared.append(bytes(w.body()) if hasattr(w, "body") else bytes(w))
+
+            peers = [_Peer(1), _Peer(2), _Peer(3), _Peer(7, channel=1)]  # last one: other channel
+            real = srv.channel_sessions
+            srv.channel_sessions = set(peers)
+            try:
+                srv.broadcast_lobby_user_list(exclude=peers[0])
+                self.assertEqual(len(peers[3].shared), 0, "other channel must not receive")
+                for peer in peers[1:3]:
+                    self.assertEqual(len(peer.shared), 1)
+                    expected = bytes(srv._build_lobby_user_list(peer).body())
+                    self.assertEqual(peer.shared[0], expected)
+                # Same occupant list for every receiver in the channel: u32 count then 3 entries.
+                self.assertEqual(peers[1].shared, peers[2].shared)
+                # Complexity guard: the occupant sort must happen once per broadcast, not once
+                # per receiver (a per-receiver sort was O(N^2 log N)).
+                calls = {"n": 0}
+                real_channel_users = srv._channel_users
+
+                def counting(sess):
+                    calls["n"] += 1
+                    return real_channel_users(sess)
+
+                srv._channel_users = counting
+                try:
+                    srv.broadcast_lobby_user_list()
+                finally:
+                    srv._channel_users = real_channel_users
+                self.assertEqual(calls["n"], 1)
+            finally:
+                srv.channel_sessions = real
+
     async def test_profile_cache_is_bounded_and_keeps_online_rows(self):
         """Profile rows are keyed by account name (arbitrary strings), so an unbounded cache is
         an unauthenticated memory-growth path. Offline rows are evicted; online ones are kept."""

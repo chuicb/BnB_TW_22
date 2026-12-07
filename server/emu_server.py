@@ -3624,12 +3624,13 @@ class BnBServer:
              and s.world == sess.world and s.channel == sess.channel),
             key=lambda s: s.uid)
 
-    def _write_lobby_user_list(self, w: bc.PacketWriter, sess: Session,
-                               start_idx: int = 0) -> None:
-        """sub_5935DC (via S->C 16 tail and S->C 78 sub_4B990D):
-        u32 count + count * { u8 pageSlot(0..11), u32 uid, str nick }.
-        The client vector is fixed at 12 entries x 28B; pageSlot MUST stay in 0..11."""
-        occupants = self._channel_users(sess)
+    @staticmethod
+    def _write_lobby_page(w: bc.PacketWriter, occupants: List[Session],
+                          start_idx: int = 0) -> None:
+        """Write one page of the occupant vector: u32 count + count * {u8 pageSlot, u32 uid, str}.
+
+        The client vector is fixed at 12 entries x 28B, so pageSlot MUST stay in 0..11.
+        """
         start = max(0, start_idx)
         page = (occupants[start:start + LOBBY_USER_PAGE_SIZE]
                 if start < len(occupants) else [])
@@ -3637,20 +3638,38 @@ class BnBServer:
         for idx, occ in enumerate(page):
             w.u8(idx % LOBBY_USER_PAGE_SIZE).u32(occ.uid).string(sanitize_chat_text(occ.nick, 32))
 
+    def _write_lobby_user_list(self, w: bc.PacketWriter, sess: Session,
+                               start_idx: int = 0) -> None:
+        """sub_5935DC (via S->C 16 tail and S->C 78 sub_4B990D)."""
+        self._write_lobby_page(w, self._channel_users(sess), start_idx)
+
     def _build_lobby_user_list(self, sess: Session, start_idx: int = 0) -> bc.PacketWriter:
         w = bc.PacketWriter(78, sess.s2c_mode)
         self._write_lobby_user_list(w, sess, start_idx=start_idx)
         return w
 
     def broadcast_lobby_user_list(self, exclude: Optional[Session] = None) -> None:
+        """Push S->C 78 to every lobby-ready peer in the sender's (world, channel).
+
+        The occupant list is (world, channel)-scoped and identical for every receiver, so it is
+        built ONCE per broadcast. Sorting per receiver made this O(N^2 log N): 500 lobby users
+        cost ~47 ms per join, which throttles the whole event loop on busy channels.
+        """
         ref = exclude
-        for s in list(self.channel_sessions):
+        targets = [
+            s for s in list(self.channel_sessions)
             # S->C 78 has NO handler in stage 10 (CSelectServerStage): only push to lobby_ready.
             if (s is not exclude and s.logged_in and not s.closed
-                    and s.room_id is None and s.lobby_ready):
-                if ref is not None and (s.world, s.channel) != (ref.world, ref.channel):
-                    continue
-                s.send_packet(self._build_lobby_user_list(s))
+                and s.room_id is None and s.lobby_ready)
+            and (ref is None or (s.world, s.channel) == (ref.world, ref.channel))
+        ]
+        if not targets:
+            return
+        occupants = self._channel_users(targets[0])
+        for s in targets:
+            w = bc.PacketWriter(78, s.s2c_mode)
+            self._write_lobby_page(w, occupants, 0)
+            s.send_packet(w)
 
     def send_lobby_enter_info(self, sess: Session) -> None:
         """S->C 16 (sub_4BB82A, TW Feat(23)=F) + S->C 13 (vtbl+192 -> sub_56A9DA).
