@@ -333,12 +333,24 @@ def build_stage_b_update(has_update: bool, payload: bytes | None, mode: int = 2)
     return bc.encode_u8(1, mode) + bc.smartstream_encode_packet(payload, mode)
 
 
+# sub_6749C0 passes a hard-coded IV per archive; these are RE literals, not derived.
+IDX_IV = {
+    "Fx": 0x719CAB30,      # sub_6749C0(v1, "Fx", 0x719CAB30u)
+    "CharTE": 0x05B201FC,  # sub_6749C0(dword_9C79A8, "CharTE", 0x5B201FCu)
+    "EmoTE": 0x05B201FC,   # sub_6749C0(dword_9C79A8, "EmoTE", 0x5B201FCu)
+}
+
+
 def nx_idx_decrypt(blob: bytes, iv: int | None = None) -> bytes:
     """Decrypt a Nexon .idx index blob (sub_673110).
 
     Chained LE-u32 XOR: out[0] = iv ^ in[0]; out[i] = out[i-1] ^ in[i]; trailing 1..3
-    bytes XOR with the low bytes of out[n4-1]. In the v15 format plaintext[0] == 0, so
-    when `iv` is None it is recovered directly from ciphertext[0].
+    bytes XOR with the low bytes of out[n4-1].
+
+    The real IV is a per-archive literal (see IDX_IV). When `iv` is None it is taken from
+    ciphertext[0], which is safe only because all known archives happen to satisfy
+    cipher[0] == IV -- note that this makes the `plain[0] == 0` header check vacuous, since
+    plain[0] = IV ^ cipher[0] is then 0 by construction. Prefer passing IDX_IV[archive].
     """
     if len(blob) < 8:
         raise ResourceFormatError(".idx too short")
@@ -399,7 +411,7 @@ def load_map_table(root: str = REPO_ROOT, archives: Tuple[str, ...] = ("Fx", "Ch
         if not os.path.exists(idx_path):
             continue
         with open(idx_path, "rb") as fp:
-            entries = decode_nx_idx(fp.read())
+            entries = decode_nx_idx(fp.read(), IDX_IV.get(arc))
         for ent in entries:
             full = str(ent["name"])
             if full.lower().startswith("map/"):

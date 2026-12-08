@@ -1,5 +1,6 @@
 """Unit tests for bnb_resources.py against real TW repo resource files."""
 import os
+import struct
 import sys
 import unittest
 
@@ -99,6 +100,44 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(br.decode_packagemap(payload), items)
         self.assertEqual(br.decode_packagemap(br.empty_u16_table()), [])
         self.assertEqual(br.empty_u16_table(), b"\x00\x00")
+
+    def test_idx_iv_matches_re_literals_and_files(self):
+        """sub_6749C0 hard-codes one IV per archive; pin them by value and check the files.
+
+        A wrong IV still decrypts to *something*, and because plain[0] = IV ^ cipher[0],
+        passing iv=None makes plain[0] == 0 by construction -- so the `plain[0] == 0`
+        header check cannot detect a bad IV. Assert the literals themselves.
+        """
+        self.assertEqual(br.IDX_IV, {"Fx": 0x719CAB30, "CharTE": 0x05B201FC, "EmoTE": 0x05B201FC},
+                         "sub_6749C0 call sites pass these exact u32 literals")
+        for arc, iv in br.IDX_IV.items():
+            path = os.path.join(br.REPO_ROOT, f"{arc}.idx")
+            with open(path, "rb") as fp:
+                blob = fp.read()
+            # cipher_u32[0] == IV, which is why the iv=None shortcut has worked.
+            self.assertEqual(struct.unpack_from("<I", blob, 0)[0], iv, f"{arc}.idx first word")
+            w0, w1, count = struct.unpack_from("<III", br.nx_idx_decrypt(blob, iv), 0)
+            self.assertEqual((w0, w1), (0, 15), f"{arc}.idx header after RE-IV decrypt")
+            self.assertGreater(count, 0, arc)
+            # Lengths are NOT multiples of 4; the 1..3 trailing bytes path really runs.
+            self.assertNotEqual(len(blob) % 4, 0, f"{arc}.idx exercises the tail path")
+
+    def test_idx_tail_bytes_match_hand_computed_chain(self):
+        """Recompute sub_673110 by hand, including the 1..3 trailing byte rule."""
+        iv = 0x05B201FC
+        blob = bytes.fromhex("0102030405060708AB")   # 2 words + 1 tail byte
+        M = 0xFFFFFFFF
+        c0 = int.from_bytes(blob[0:4], "little")
+        c1 = int.from_bytes(blob[4:8], "little")
+        p0 = (iv ^ c0) & M
+        p1 = (p0 ^ c1) & M
+        tail = blob[8] ^ (p1 & 0xFF)
+        expect = p0.to_bytes(4, "little") + p1.to_bytes(4, "little") + bytes([tail])
+        self.assertEqual(br.nx_idx_decrypt(blob, iv), expect)
+        # First plaintext word is IV ^ cipher[0]; with iv=None it is 0 by construction.
+        self.assertEqual(br.nx_idx_decrypt(blob, iv)[:4], (iv ^ c0).to_bytes(4, "little"))
+        self.assertEqual(struct.unpack_from("<I", br.nx_idx_decrypt(blob), 0)[0], 0)
+
 
     def test_esfn_and_fx_idx_map_table(self):
         esfn = br.load_local_payload("esfn.ssd")
