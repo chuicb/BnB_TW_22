@@ -64,3 +64,18 @@ describe('values matched to the reference server', () => {
     expect(MAX_CHAT_CHARS).toBe(160);
   });
 });
+
+describe('limited-map start rule', () => {
+  /**
+   * The half-full cap applies only to "small" map modes. Modes 1, 5, 6 and 7 are exempt.
+   *
+   * The spec never explains what those four modes mean, so the set comes from the reference --
+   * but the *size* of the set is checkable, and an earlier version of this port tested only
+   * mode 1, silently capping 5, 6 and 7.
+   */
+  test('the exempt set is four modes, not one', async () => {
+    const { isUncappedMapMode } = await import('../src/server/game-channel.ts');
+    for (const mode of [1, 5, 6, 7]) expect(isUncappedMapMode(mode)).toBe(true);
+    for (const mode of [0, 2, 3, 4, 8, 9, 255]) expect(isUncappedMapMode(mode)).toBe(false);
+  });
+});

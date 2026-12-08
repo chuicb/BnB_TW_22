@@ -64,6 +64,17 @@ import type { PacketReader } from '../wire/packet.ts';
 import type { Room, RoomMember } from './room.ts';
 
 /**
+ * Map modes exempt from the half-full start rule.
+ *
+ * The spec never explains what these four numbers mean, so the set is copied from the reference
+ * rather than invented. What *is* checkable is its size: an earlier version of this port tested
+ * only mode 1, which silently applied the half-full cap to 5, 6 and 7.
+ */
+export function isUncappedMapMode(mode: number): boolean {
+  return mode === 1 || mode === 5 || mode === 6 || mode === 7;
+}
+
+/**
  * How long to wait for every load ack before dropping the stuck clients.
  *
  * No spec row states this number; it is a server policy timeout, so the reference server's
@@ -210,7 +221,7 @@ export class GameChannels {
     // raw[5] for this; a table whose hint disagrees with its spawns must follow the spawns,
     // because those are what the client is actually given slots for.
     const maxPlayers = map.spawns.length > 0 ? map.spawns.length : 8;
-    if (!isTeamMap && map.mapMode !== 1 && 2 * memberCount > maxPlayers) {
+    if (!isTeamMap && !isUncappedMapMode(map.mapMode) && 2 * memberCount > maxPlayers) {
       // Limited-map rule: the half-full cap only applies to the "small" map modes, and never to
       // team maps (whose balance comes from SmallTeamNo instead).
       return reject(4, `SmallMapPlayer (${memberCount} > ${maxPlayers}//2, mapMode=${map.mapMode})`);
