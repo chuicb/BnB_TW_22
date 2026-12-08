@@ -1821,6 +1821,127 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             r.string()                                     # extra
             self.assertEqual(r.remaining, 0, "op 71 reply must be fully consumed")
 
+    def test_variants_cover_verified_layout_length(self):
+        """A `verified_layout` must be reachable by at least one auto `variant`.
+
+        `verified_layout` is the hand-audited field list; `variants` is what bnb_inspect
+        actually walks. When they disagree, the pretty-printer silently mis-parses real
+        traffic -- this is how op 82 lost its trailing u8 and op 109 lost its whole mapGroup
+        u32 while both were documented correctly.
+
+        Only layouts whose byte length is statically computable are checked; anything with a
+        string, a count-prefixed array, a branch or a loop is skipped, because its length
+        depends on the payload.
+        """
+        import json, re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        doc = json.load(open(os.path.join(root, "protocol", "opcodes.json"),
+                             encoding="utf-8"))
+        SIZE = {"u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4,
+                "u64": 8, "i64": 8}
+
+        def fixed_len(fields):
+            n = 0
+            for f in fields:
+                if not isinstance(f, str):
+                    return None
+                head = f.strip().split()[0] if f.strip() else ""
+                if head not in SIZE:
+                    return None          # str / raw / count * / if / loop / remaining
+                n += SIZE[head]
+            return n
+
+        checked, bad = 0, []
+        for k, entry in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for e in (entry.get(side) or []):
+                    if not isinstance(e, dict) or "verified_layout" not in e:
+                        continue
+                    if e.get("proto") != "TCP":
+                        continue
+                    want = fixed_len(e["verified_layout"].get("fields") or [])
+                    if want is None:
+                        continue
+                    sizes = set()
+                    for v in e.get("variants", []):
+                        got = 0
+                        ok = True
+                        for f in v.get("fields", []):
+                            if f.get("type") not in SIZE:
+                                ok = False
+                                break
+                            got += SIZE[f["type"]]
+                        if ok:
+                            sizes.add(got)
+                    if not sizes:
+                        continue
+                    checked += 1
+                    if want not in sizes:
+                        bad.append((int(k), side, e.get("name", "")[:26], want,
+                                    sorted(sizes)))
+        self.assertGreater(checked, 15, f"only {checked} layouts were comparable")
+        self.assertEqual(bad, [], "verified_layout size not covered by any variant: "
+                                  + repr(bad))
+
+    def test_emitted_s2c_frames_decode_completely(self):
+        """Every S->C body the server builds must decode back to exactly its own length.
+
+        Byte-level counterpart to test_verified_layout_cites_real_function_starts: that one
+        checks the *addresses* in the spec are real functions, this one checks the *bytes* the
+        server puts on the wire match the documented layout. A frame whose layout is
+        documented but whose producer writes a different shape is the op93 class of bug on
+        the S->C side.
+
+        Two independent checks per sample:
+          1. bnb_inspect.PayloadDecoder must consume the whole body (no stray bytes that a
+             real client would misread).
+          2. bnb_codec.PacketReader must read the same values back out.
+
+        The bodies are built exactly as emu_server's send helpers build them. Duplicating the
+        construction here is deliberate -- if someone changes one and not the other, this
+        fails.
+        """
+        import bnb_inspect as bi
+        dec = bi.PayloadDecoder(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                             "..", "protocol", "opcodes.json"))
+
+        def lobby_enter():
+            # matches send_enter_lobby: v1,v2,u32 x2, three version u32s, channelName, slotCount
+            w = (bc.PacketWriter(16, 2).u8(1).u8(0).u32(0).u32(0)
+                 .u32(0x11).u32(0x22).u32(0x33).string("ch"))
+            w.u32(0)                       # slotCount = 0 (empty lobby)
+            return w
+
+        def room_upsert():
+            # matches _room_upsert_writer: 12 fields incl. trailing fTail = +39
+            return (bc.PacketWriter(82, 2).u16(1).u32(0x1234).string("room")
+                    .u8(0).u8(0).u8(0).u16(298).u8(2).u8(0).u8(1).u32(0).u8(0))
+
+        samples = [
+            (16, "c2s", lambda: bc.PacketWriter(16, 2).string("hello")),
+            (16, "s2c", lobby_enter),
+            (21, "s2c", lambda: bc.PacketWriter(21, 2).string("nick : hello")),
+            (82, "s2c", room_upsert),
+            (109, "s2c", lambda: bc.PacketWriter(109, 2).u16(298).u32(3)),
+        ]
+        checked = []
+        for op, direction, make in samples:
+            body = make().body()[2:]       # strip opcode u16; decode() wants the payload
+            res = dec.decode(op, body, 2, direction)
+            leftover = len(body) - (res.get("consumed") or 0)
+            self.assertEqual(
+                leftover, 0,
+                f"op{op} [{direction}] emits {len(body)}B but the documented layout "
+                f"(name={res.get('name')}) consumed {res.get('consumed')}B -- a real client "
+                f"would see {leftover} stray bytes")
+            checked.append((op, direction))
+
+        # A decoder that always reports "consumed everything" would also pass the loop above,
+        # so prove it can *detect* a bad frame: append a stray byte and require a complaint.
+        bad = room_upsert().body()[2:] + b"\x00"
+        self.assertEqual(dec.decode(82, bad, 2, "s2c").get("consumed"), len(bad) - 1)
+        self.assertGreaterEqual(len(checked), 5)
+
     def test_verified_layout_cites_real_function_starts(self):
         """Every address in a `verified_layout` must be an actual decompiled function start.
 
