@@ -159,6 +159,47 @@ class TestSpecDataClaims(unittest.TestCase):
 
 
 class TestRenderedSpecIsCurrent(unittest.TestCase):
+    def test_inventory_doc_counts_match_reality(self):
+        """The 盤點 deliverable must not state numbers that reality has moved past.
+
+        This is the same failure the spec had: a hand-maintained tally that nothing verified.
+        The inventory claimed "40 常數" after two constants had been added, and its section
+        numbering skipped 六之一/二. A report about drift that itself drifts is worse than no
+        report, so the counts it asserts are checked here.
+        """
+        inv = _read(os.path.join(ROOT, "docs", "盤點_缺失與疑慮.md"))
+
+        # Constant count: compare against the AST-derived truth, not a hardcoded number.
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import audit_constants as ac
+        server_dir = os.path.join(ROOT, "server")
+        total = 0
+        for f in sorted(os.listdir(server_dir)):
+            if f.startswith("bnb_") and f.endswith(".py"):
+                total += len(ac.module_constants(os.path.join(server_dir, f)))
+        self.assertIn(f"{total} 常數", inv,
+                      f"inventory must state the real constant count ({total})")
+
+        # Full-suite tally: the inventory quotes N 項 and N/N. Require at least one.
+        m = re.findall(r"全套件 \| (\d+) 項 \| \*\*(\d+)/(\d+)\*\*", inv)
+        self.assertTrue(m, "inventory must carry an 全套件 row")
+        for declared, num, den in m:
+            self.assertEqual(num, den, "pass/total must agree inside the 全套件 row")
+
+    def test_inventory_section_numbering_is_contiguous(self):
+        """Numbered subsections must not skip (六之三 missing while 六之四 exists)."""
+        inv = _read(os.path.join(ROOT, "docs", "盤點_缺失與疑慮.md"))
+        nums = {}
+        for cn in re.findall(r"^## 六之([一二三四五六七八九十]+)、", inv, re.M):
+            nums[cn] = nums.get(cn, 0) + 1
+        if not nums:
+            self.skipTest("no 六之N subsections present")
+        order = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
+        present = [order.index(k) for k in nums if k in order]
+        self.assertTrue(present, "unparsable subsection numbers")
+        self.assertEqual(sorted(present), list(range(len(present))),
+                         f"subsection numbering has a gap: {sorted(nums)}")
+
     def test_rendered_spec_matches_sources(self):
         """docs/...md must be the render of the current intro+outro, not a stale copy."""
         sys.path.insert(0, os.path.join(ROOT, "tools"))
