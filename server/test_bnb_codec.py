@@ -66,6 +66,46 @@ class TestPrimitivesAndCiphers(unittest.TestCase):
                 dec = bc.rolling_xor_decrypt(enc, seed)
                 self.assertEqual(dec, plain, f"seed={seed:#x} n={n}")
 
+    def test_scalar_xor_constants_match_re_literals(self):
+        """Every scalar-XOR constant is the exact literal sub_669xxx applies.
+
+        These are the values that make a frame readable by a real client, and unlike the
+        rolling cipher they are shared by every mode, so a wrong one breaks everything at
+        once. Each was confirmed in CA.exe.c with its surrounding arithmetic:
+
+            XOR_U8   0x5A        sub_669220: *a1 = a2 ^ 0x5A        / sub_6693B0: *a1 ^ 0x5A
+            XOR_U16  0xA569      sub_669230: *a1 = (a2 ^ 0xA569) >> 8
+            XOR_U32  0x96CA5395  sub_669250: *a1 = (a2 ^ 0x96CA5395) >> 24
+            XOR_U64  0x71B18589  sub_669280: bytes 4..7 are XOR'd, low half passes through
+            ROLL_INIT_XOR 0x53351D9C  sub_695B00: v7 = a4 ^ 0x53351D9C
+
+        Note the asymmetry this pins on purpose: uses_scalar_xor is True only for modes 1 and
+        2. Mode 3 leaves u8/u16/u32/raw plain (like mode 0) while still rolling-XORing the
+        body and CRC8-ing the tail, and the client only ever builds CSendPacket objects with
+        length-mode 2, so nothing on the wire needs mode-3 scalar XOR.
+        """
+        self.assertEqual(bc.XOR_U8, 0x5A)
+        self.assertEqual(bc.XOR_U16, 0xA569)
+        self.assertEqual(bc.XOR_U32, 0x96CA5395)
+        self.assertEqual(bc.XOR_U64, 0x71B18589)
+        self.assertEqual(bc.ROLL_INIT_XOR, 0x53351D9C)
+        # The three constants are independent literals, not nestings of one another:
+        # XOR_U8=0x5A, XOR_U16=0xA569 (bytes 0xA5/0x69), XOR_U32=0x96CA5395 (low16 0x5395).
+        # Asserting a nesting relation here would have been an invented invariant.
+        self.assertNotEqual(bc.XOR_U16 & 0xFF, bc.XOR_U8,
+                            "the u16 low byte is 0x69, not the u8 constant")
+        self.assertNotEqual(bc.XOR_U32 & 0xFFFF, bc.XOR_U16,
+                            "the u32 low half is 0x5395, not the u16 constant")
+
+        self.assertTrue(bc.uses_scalar_xor(1))
+        self.assertTrue(bc.uses_scalar_xor(2))
+        self.assertFalse(bc.uses_scalar_xor(0))
+        self.assertFalse(bc.uses_scalar_xor(3),
+                         "mode 3 carries plain scalars (spec table), not XOR'd ones")
+        # mode 3 must still differ from mode 0 in the length field and trailer
+        self.assertEqual(bc.encode_u8(0, 3), bc.encode_u8(0, 0))
+        self.assertEqual(bc.encode_u16(0x1234, 3), bc.encode_u16(0x1234, 0))
+
     def test_rolling_xor_step_matches_re_literal_multiword(self):
         """ROLL_STEP must equal the RE literal 1674226915 (0x63CAACE3), verified independently.
 
