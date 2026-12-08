@@ -69,6 +69,124 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(struct.pack("<I", decoded), socket.inet_aton(ip))
         self.assertEqual(struct.pack("<I", decoded).hex(), "c0a8012d")
 
+    def test_default_map_id_and_name_never_drift(self):
+        """`--map-id` must resolve to an id whose name comes from Fx.idx, never a literal.
+
+        Room carried two independent defaults (`map_id=298`, `map_name="Village00"`), and
+        BnBServer had a third copy of the literal as its lookup fallback. S->C 113 sends
+        map_name as the mapId's name, so a drift between them would put the wrong map name on
+        the wire and the client rejects a non-matching name (InvalidMapReturnToLobby).
+
+        Both literals are gone: the name is always derived from the loaded table, and the id
+        fallback is the named DEFAULT_MAP_ID. This asserts the invariant across a valid id, a
+        second valid id, and an id absent from Fx.idx (which must fall back to Village00).
+        """
+        for requested in (298, 18, 318, 99999):
+            s = emu.BnBServer(map_id=requested)
+            try:
+                self.assertIn(s.default_map_id, s.valid_map_ids,
+                              f"map_id={requested} resolved to an id absent from Fx.idx")
+                self.assertEqual(s.default_map_name,
+                                 s.valid_map_ids[s.default_map_id],
+                                 f"map_id={requested}: name must come from the Fx.idx table")
+                self.assertNotEqual(s.default_map_name, "",
+                                    f"map_id={requested}: resolved name must be non-empty")
+                room = emu.Room(room_id=1, room_no=1, title="t", chief_uid=1,
+                                map_id=s.default_map_id, map_name=s.default_map_name)
+                self.assertEqual(room.map_name, s.valid_map_ids[room.map_id])
+                # a bare Room() must not claim a name it did not derive
+                self.assertEqual(emu.Room(room_id=2, room_no=2, title="t",
+                                          chief_uid=1).map_name, "",
+                                 "a Room built without an explicit pair must not fake a name")
+            finally:
+                s.close_udp()
+
+    async def test_protocol_test_client_abort_is_leak_free(self):
+        """ProtocolTestClient.abort() must tear down without an await and without leaking.
+
+        close() is the polite path but needs `await`, which makes it awkward inside a finally
+        block of an already-failing test or a fuzz loop. abort() gives a synchronous
+        fire-and-forget teardown via transport.abort() (RST, no wait_closed).
+
+        The assertion that matters is the task census: 30 aborted connections must leave the
+        event loop with no extra tasks, and the server must still accept a fresh client
+        afterwards.
+        """
+        async with RunningServer() as srv:
+            before = len(asyncio.all_tasks())
+            for _ in range(30):
+                c = emu.ProtocolTestClient()
+                await c.connect(HOST, srv.login_port)
+                self.assertIsNotNone(c.writer)
+                c.abort()
+                self.assertIsNone(c.writer, "abort() must clear writer")
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+            after = len(asyncio.all_tasks())
+            self.assertLessEqual(after, before + 1,
+                                 f"abort() leaked tasks: {before} -> {after}")
+            # the listener must still be healthy
+            c = emu.ProtocolTestClient()
+            await c.connect(HOST, srv.login_port)
+            self.assertGreater(c.crypto.key_a, 0, "server must still complete Stage A")
+            await c.close()
+
+    async def test_lobby_resource_sync_requests_276_278_281(self):
+        """C->S 276/278/281 answer with S->C 193/200/210 as bare smartstream (no hasUpdate).
+
+        These are what a client sends after S->C 16 reports a version mismatch or missing
+        file for fxstock.ini / stringtable.ini / packagemap.ini.
+
+        They ARE dispatched (via `if op in self.lobby_resources`, not `if op == N`). An audit
+        that scanned only for `if op == <literal>` concluded they were unimplemented; reading
+        a single packet after each request then made it look like the replies were shifted by
+        one (276 -> 78, 278 -> 193, 281 -> 200). Both readings were wrong: the first request
+        is preceded by a deferred lobby push (S->C 78), so the real reply is simply the next
+        frame. This test drains until it sees the expected opcode, which is why it agrees with
+        the server.
+
+        Two layout facts this pins, both easy to get wrong:
+        * The reply carries NO `u8 hasUpdate` prefix. The login-stage family 189/2/1/53 does
+          have one; these three do not, because the receiver (sub_4B95B0 / sub_4B95F7 /
+          sub_4B966A) opens a CISmartStream immediately.
+        * In mode 2 the smartstream is preceded by a u32 BE length XOR'd with XOR_U32, so the
+          payload does not begin with the 0x18 COSmartStream tag.
+        """
+        async with RunningServer() as srv:
+            _, a = await emu.client_login_and_redirect(HOST, srv.login_port, "ressync",
+                                                      expect_ip=HOST)
+            g = await emu.client_enter_lobby(HOST, srv.redirect_port, a)
+            try:
+                for req_op, reply_op in ((276, 193), (278, 200), (281, 210)):
+                    g.send(bc.PacketWriter(req_op, 2))
+                    # drain any deferred lobby pushes, then require the exact reply
+                    for _ in range(8):
+                        p = await asyncio.wait_for(g.read_s(), timeout=2.0)
+                        if p.opcode == reply_op:
+                            break
+                    else:
+                        self.fail(f"C->S {req_op} never produced S->C {reply_op}")
+
+                    # mode-2 outer length is u32 BE XOR XOR_U32, then the COSmartStream
+                    decl = struct.unpack_from(">I", p.payload, 0)[0] ^ bc.XOR_U32
+                    inner, consumed = bc.smartstream_decode_inner(p.payload[4:])
+                    self.assertEqual(consumed, len(p.payload) - 4,
+                                     "smartstream must consume the whole payload")
+                    self.assertEqual(decl, consumed,
+                                     "declared inner length must match the COSmartStream size")
+                    # Every table starts with a u16 entry count; 0 means "empty table".
+                    self.assertGreaterEqual(len(inner), 2,
+                                            "resource table must at least carry u16 count")
+                    count = struct.unpack_from("<H", inner, 0)[0]
+                    if req_op == 278:
+                        self.assertGreater(count, 0,
+                                           "stringtable must be non-empty in a dev checkout")
+                    else:
+                        self.assertEqual(count, 0,
+                                         f"op{req_op} table has no local .ini -> empty u16 0")
+            finally:
+                await g.close()
+
     async def test_malformed_c2s_payloads_never_kill_the_server(self):
         """Hostile C->S payloads must not crash the accept loop or the handlers.
 
