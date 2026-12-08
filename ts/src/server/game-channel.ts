@@ -84,6 +84,16 @@ export interface GameDeps {
   bombers: BomberCatalog;
   /** Relay endpoint advertised in S->C 135, or null to tell clients to go peer-to-peer. */
   relay(): { ip: number; port: number } | null;
+
+  /**
+   * Permit a one-player round and a single-populated-team round.
+   *
+   * This is the reference server's `--allow-solo` flag, and it is false by default there too.
+   * A chief alone in a room is rejected with code 3 on a real server; the flag exists only so
+   * that single-player testing is possible. Keeping it a flag rather than a default is what
+   * makes the two-player and team paths actually exercised.
+   */
+  readonly allowSolo?: boolean;
   log: (msg: string) => void;
   now: () => number;
   /** Schedule `fn` after `ms`; returns a handle for cancellation. */
@@ -175,6 +185,51 @@ export class GameChannels {
     if (map === null) {
       // Starting without a map would send S->C 113 with no grid and the client would freeze.
       return reject(1, `CantDecideMap (${room.mapName})`);
+    }
+    // --- sub_4D47D5's remaining membership checks -------------------------------------------
+    //
+    // These mirror the reference exactly, including its `allow_solo` escape hatch. The hatch is
+    // NOT a default: the reference's CLI defaults it to false, so a lone chief pressing start is
+    // rejected with code 3. Tests that want a one-player round have to say so, which is the
+    // point -- silently allowing it would leave the two-player and team paths unexercised.
+    const memberCount = room.all().length;
+    if (memberCount < 2 && !this.deps.allowSolo) {
+      return reject(3, `SmallPlayerNo (${memberCount} member)`);
+    }
+    // `mapMode` doubles as the team count: 1 is free-for-all, 2 or 4 are team games.
+    const teamCount = Math.max(1, map.mapMode);
+    const isTeamMap = teamCount > 1;
+    // `max_players` is the spawn count, not the declared `playerHint`. The reference reads
+    // raw[5] for this; a table whose hint disagrees with its spawns must follow the spawns,
+    // because those are what the client is actually given slots for.
+    const maxPlayers = map.spawns.length > 0 ? map.spawns.length : 8;
+    if (!isTeamMap && map.mapMode !== 1 && 2 * memberCount > maxPlayers) {
+      // Limited-map rule: the half-full cap only applies to the "small" map modes, and never to
+      // team maps (whose balance comes from SmallTeamNo instead).
+      return reject(4, `SmallMapPlayer (${memberCount} > ${maxPlayers}//2, mapMode=${map.mapMode})`);
+    }
+    if (memberCount > maxPlayers) {
+      return reject(4, `SmallMapPlayer (${memberCount} > ${maxPlayers})`);
+    }
+    if (isTeamMap) {
+      const perTeam = new Array<number>(teamCount).fill(0);
+      for (const m of room.all()) {
+        if (m.team < 0 || m.team >= teamCount) {
+          return reject(6, `TeamDoesntMatch (slot=${m.slot} team=${m.team} nteams=${teamCount})`);
+        }
+        perTeam[m.team] = (perTeam[m.team] ?? 0) + 1;
+      }
+      // One populated team is not a match. `allowSolo` covers this too, exactly as in the
+      // reference, because a solo test on a team map would otherwise be unreachable.
+      if (perTeam.filter((c) => c > 0).length < 2 && !this.deps.allowSolo) {
+        return reject(5, `SmallTeamNo (${perTeam.join(',')})`);
+      }
+      // Every populated team needs the same number of players.
+      const sizes = perTeam.filter((c) => c > 0);
+      const first = sizes[0] ?? 0;
+      if (sizes.some((c) => c !== first)) {
+        return reject(6, `TeamDoesntMatch (${perTeam.join(',')})`);
+      }
     }
 
     const g = this.game(room);

@@ -32,6 +32,14 @@ export interface BnbServerConfig {
   readonly defaultMapName?: string;
   /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
   readonly udpPort?: number;
+
+  /**
+   * Allow a chief to start alone (the reference's `--allow-solo`).
+   *
+   * Defaults to false, matching the reference CLI: a real server rejects a one-player start
+   * with sub_4D47D5 code 3. Set it for single-player scripts and tests, not in production.
+   */
+  readonly allowSolo?: boolean;
   /** Directory holding Fx.idd / Fx.idx. Omitted disables match starts (rooms stay in prepare). */
   readonly assetRoot?: string;
   readonly resources?: StageBResources;
@@ -174,6 +182,7 @@ export class BnbServer {
         catalog: assets.items,
         bombers: assets.bombers,
         relay: () => (this.udp === null ? null : { ip: ipToWireU32(cfg.redirectIp), port: this.udp.port ?? 0 }),
+        allowSolo: cfg.allowSolo === true,
         log: this.log,
         now: () => Date.now(),
         schedule: (fn, ms) => {

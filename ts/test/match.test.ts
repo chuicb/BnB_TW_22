@@ -20,7 +20,7 @@ const ROOT = new URL('../../', import.meta.url).pathname;
 
 let server: BnbServer | null = null;
 
-async function start(): Promise<{ loginPort: number; channelPort: number }> {
+async function start(extra: { allowSolo?: boolean } = {}): Promise<{ loginPort: number; channelPort: number }> {
   server = new BnbServer({
     host: '127.0.0.1',
     loginPort: 0,
@@ -29,6 +29,7 @@ async function start(): Promise<{ loginPort: number; channelPort: number }> {
     defaultMapId: 0,
     defaultMapName: 'Village00',
     assetRoot: ROOT,
+    ...extra,
     log: (m: string) => { if (process.env.MATCH_DEBUG) console.log('[srv]', m); },
   });
   return await server.start();
@@ -100,7 +101,9 @@ function ackLoad(cli: Client): void {
 
 describe('match start', () => {
   test('a solo room goes 109/113 -> 182 -> 145 -> 135', async () => {
-    const ports = await start();
+    // A real server refuses a lone chief (code 3); this is the flag that permits it, and the
+    // reference CLI has the same one. Saying so explicitly keeps the two-player path honest.
+    const ports = await start({ allowSolo: true });
     const { cli } = await createRoom(ports, 'solo');
     ready(cli, 0);
 
@@ -257,8 +260,10 @@ describe('match start', () => {
 });
 
 describe('bomb placement over the wire', () => {
+  // These three drive a one-player round so a single bomb is unambiguous; a real server would
+  // need two players, hence the explicit flag on each start.
   test('a placement on an adjacent free cell is accepted and changes the world', async () => {
-    const ports = await start();
+    const ports = await start({ allowSolo: true });
     const { cli } = await createRoom(ports, 'bomber');
     ready(cli, 0);
     await cli.until(182);
@@ -276,7 +281,7 @@ describe('bomb placement over the wire', () => {
   });
 
   test('a placement far from the player is refused', async () => {
-    const ports = await start();
+    const ports = await start({ allowSolo: true });
     const { cli } = await createRoom(ports, 'cheater');
     ready(cli, 0);
     await cli.until(182);
@@ -292,7 +297,7 @@ describe('bomb placement over the wire', () => {
   });
 
   test('a spoofed slot in the placement is dropped', async () => {
-    const ports = await start();
+    const ports = await start({ allowSolo: true });
     const { cli } = await createRoom(ports, 'spoofer');
     ready(cli, 0);
     await cli.until(182);
@@ -1286,5 +1291,38 @@ describe('ban vote 91 / 92', () => {
     expect(server!.channelDispatcher.lobby.all()[0]!.all().length).toBe(2);
     chief.end();
     guest.end();
+  });
+});
+
+describe('sub_4D47D5 start rejections 3-6', () => {
+  test('a lone chief is rejected with code 3 unless allowSolo is set', async () => {
+    // This is the reference's default. Allowing it silently would be a product decision nobody
+    // made, and it would leave the two-player path untested.
+    const ports = await start(); // no allowSolo
+    const { cli } = await createRoom(ports, `lone${Date.now() % 100000}`);
+    ready(cli, 0);
+    const { pkt } = await cli.until(112);
+    expect(new PacketReader(pkt.payload, 3).u8()).toBe(3);
+    expect(server!.channelDispatcher.lobby.all()[0]!.started).toBe(false);
+    cli.end();
+  });
+
+  test('the player cap is the spawn count and the team count comes from mapMode', async () => {
+    // The reference derives both from the map rather than from the room: `max_players` is
+    // raw[5] (the spawn count) and `team_count` is max(1, mapMode). Measured values from the
+    // real archive, so a decoder change that shifts either field shows up here.
+    const ports = await start({ allowSolo: true });
+    const { cli } = await createRoom(ports, `cap${Date.now() % 100000}`);
+    const assets = server!.assets!;
+    const v00 = assets.mapByName('Village00')!;
+    expect(v00.spawns.length).toBe(4); // not 8 -- Village00 is a 4-player map
+    expect(Math.max(1, v00.mapMode)).toBe(1); // free-for-all
+    const bula = assets.mapByName('Bula21')!;
+    expect(bula.spawns.length).toBe(8);
+    expect(Math.max(1, bula.mapMode)).toBe(2); // two teams
+    const camp = assets.mapByName('Camp01')!;
+    expect(camp.spawns.length).toBe(8);
+    expect(Math.max(1, camp.mapMode)).toBe(4); // four teams
+    cli.end();
   });
 });
