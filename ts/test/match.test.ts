@@ -1253,3 +1253,38 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
     guest.end();
   });
 });
+
+describe('ban vote 91 / 92', () => {
+  test('91 answers with a system line so the SureToBan dialog can close', async () => {
+    // The client's ban dialog blocks on a system message. Tallying nothing is fine; saying
+    // nothing leaves a modal open with no way out.
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `bv91a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `bv91b${Date.now() % 100000}`, roomNo);
+    const guestUid = server!.channelDispatcher.lobby.all()[0]!.all()
+      .find((m) => m.slot === 1)!.uid;
+    guest.send(new PacketWriter(91, 2).u32(guestUid).u8(0));
+    for (const cli of [chief, guest]) {
+      const r = new PacketReader((await cli.until(21)).pkt.payload, 3);
+      const line = r.string();
+      expect(line.startsWith('//')).toBe(true); // the two-string form
+      expect(r.string()).toBe(`BanVoteStarted target=${guestUid} verdict=0`);
+    }
+    chief.end();
+    guest.end();
+  });
+
+  test('92 reports the verdict and removes nobody', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `bv92a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `bv92b${Date.now() % 100000}`, roomNo);
+    chief.send(new PacketWriter(92, 2).u32(999).u8(1));
+    const r = new PacketReader((await chief.until(21)).pkt.payload, 3);
+    expect(r.string().startsWith('//')).toBe(true);
+    expect(r.string()).toBe('BanVoteCast target=999 verdict=1');
+    // Nobody is kicked: no vote is tallied, so an unknown uid is not an error either.
+    expect(server!.channelDispatcher.lobby.all()[0]!.all().length).toBe(2);
+    chief.end();
+    guest.end();
+  });
+});

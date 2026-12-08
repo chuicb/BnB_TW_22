@@ -442,6 +442,30 @@ export class ChannelDispatcher implements Dispatcher {
         this.broadcastReady(room);
         return;
       }
+      case 91:
+      case 92: {
+        // Ban vote start (91) / cast (92): u32 targetUid, u8 verdict.
+        //
+        // No vote UI is modelled, so nothing is tallied and nobody is removed. What the client
+        // DOES need is a system line: its SureToBan / BanAgree dialog blocks until it gets one,
+        // so staying silent leaves a modal open forever. The reply is an S->C 21 whose line
+        // starts with "//", which takes a second string for the body.
+        const targetUid = r.remaining >= 4 ? r.u32() : 0;
+        const verdict = r.remaining > 0 ? r.u8() : 0;
+        const room = this.roomOf(session);
+        const target = room === null ? undefined : room.all().find((m) => m.uid === targetUid);
+        this.log(
+          `[${session.peer}] C->S ${opcode} ban vote target_uid=${targetUid} verdict=${verdict} ` +
+            `found=${target !== undefined}`,
+        );
+        const label = opcode === 91 ? 'BanVoteStarted' : 'BanVoteCast';
+        const body = `${label} target=${targetUid} verdict=${verdict}`;
+        const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
+        for (const peer of audience) {
+          chatLine(peer, `//${sanitizeText(session.nick, 32)}`, body);
+        }
+        return;
+      }
       case 93: {
         // The chief's "start game" button. This is the normal way a real client starts a match:
         // the room is not expected to self-start just because everyone is ready.
