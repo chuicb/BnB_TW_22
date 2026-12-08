@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import re
 import socket
 import struct
 import sys
@@ -11,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bnb_codec as bc
+import bnb_map as bmap
 import bnb_resources as br
 import bnb_sim as bsim
 import emu_server as emu
@@ -3962,6 +3964,90 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 for g in conns:
                     await g.close()
+
+    def test_map_group_decodes_and_marks_unresolvable_names(self):
+        """Attr/MapGroup must decode fully; two names are intentionally not in Fx.idx.
+
+        ReBirthMapGroup lists 'Tomb?' and 'Cemetery?' -- the '?' is in the file, not a decode
+        artifact (verify: the raw payload ends b'...Cemetery?'). Those maps are not Fx.idx
+        entries, so get_by_name cannot resolve them. _adopt_start_map must therefore treat an
+        unresolvable name as "keep the current map and log", never crash and never substitute.
+        """
+        _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo = bmap.MapRepository(_root)
+        groups = bmap.decode_map_group(repo.read_cdata("Attr/MapGroup"))
+        self.assertEqual(len(groups), 3)
+        self.assertEqual([g.name for g in groups],
+                         ["PraticeMapGroup", "LadderMapGroup", "ReBirthMapGroup"])
+        self.assertEqual([len(g.map_names) for g in groups], [45, 6, 2])
+
+        known = {m["name"].lower() for m in repo.map_table}
+        unresolvable = [n for g in groups for n in g.map_names if n.lower() not in known]
+        self.assertEqual(unresolvable, ["Tomb?", "Cemetery?"],
+                         "exactly the two ReBirth placeholders; any more means map_table broke")
+        # And the raw bytes really do carry the question mark.
+        self.assertIn(b"Cemetery?", repo.read_cdata("Attr/MapGroup"))
+
+    def test_game_control_decode_guards_match_documented_sizes(self):
+        """The `r.remaining >= N` guards in _log_game_control must equal the layout size.
+
+        op108 is 9B (1+2+4+2) and op134 is 8B (1+5+2). They were written as >=10 and >=9, so
+        a correctly-sized packet was never decoded -- it fell through to the generic logger
+        and the sync data silently vanished from the log. Guarding with "bigger than the
+        struct" is the same class of error as trusting a round trip: it looks careful and
+        hides exactly the case it should report.
+        """
+        import json as _json
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "emu_server.py"),
+                   encoding="utf-8").read()
+        body = src[src.index("def _log_game_control"):]
+        body = body[:body.index("\n    def ", 10)]
+        guards = {int(m.group(1)): int(m.group(2))
+                  for m in re.finditer(r"if op == (\d+) and r\.remaining >= (\d+)", body)}
+        self.assertEqual(guards.get(108), 9, "op108 is u8+u16+4*u8+u16 = 9B")
+        self.assertEqual(guards.get(134), 8, "op134 is u8+5*u8+u16 = 8B")
+
+    async def test_op93_map_group_hint_overrides_room_map(self):
+        """C->S 93 carries the chief's chosen map; the server must adopt it before starting.
+
+        sub_4D5DB1 sends [mapGroupIdx, mapSubIdx, 0, curMapGroup, teamFlag, ...] + cookie,
+        and sub_4DDB1E resolves it through Attr/MapGroup. The server used to ignore the whole
+        payload and start on room.map_id (last set by op87) -- so a chief who picked a
+        different map in the start dialog got a round on the wrong map: clients load one map,
+        the server simulates another. This asserts the hint is honoured, and that a nonsense
+        index is refused rather than silently substituted.
+        """
+        _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        _repo = bmap.MapRepository(_root)
+        groups = bmap.decode_map_group(_repo.read_cdata("Attr/MapGroup"))
+        # Group 0 (PraticeMapGroup) holds Village00 at some index; pick a *different* entry.
+        grp = groups[0]
+        self.assertGreater(len(grp.map_names), 1)
+        target_sub = 1 if grp.map_names[0] != grp.map_names[1] else 2
+        target_name = grp.map_names[target_sub]
+        target_id = _repo.get_by_name(target_name).map_id
+
+        async with RunningServer() as srv:
+            srv.load_request_delay = 0.05
+            g0, g1, room_id = await self._create_two_player_room(srv)
+            room = srv.rooms[room_id]
+            # Start on Village00, then ask for something else via op93.
+            self.assertEqual(room.map_id, 298)
+            self.assertNotEqual(target_id, 298, "test needs a different map to be meaningful")
+
+            g0.send(bc.PacketWriter(93, 2)
+                    .u32(0).u32(target_sub).u8(0).u32(0).u8(0).u8(1).u32(0))
+            # Ready checks fail first (guest not ready), but the map must already be adopted.
+            await g0.expect(112)
+            self.assertEqual(room.map_id, target_id,
+                             f"op93 hint {grp.name}[{target_sub}]={target_name} not adopted")
+
+            # An out-of-range group index must leave the room's map untouched.
+            before = room.map_id
+            g0.send(bc.PacketWriter(93, 2)
+                    .u32(999).u32(0).u8(0).u32(0).u8(0).u8(1).u32(0))
+            await g0.expect(112)
+            self.assertEqual(room.map_id, before, "out-of-range group must not change the map")
 
     async def test_game_start_codes_and_profile_round_rewards(self):
         """S->C 112 codes 2 (AllMustReady / non-chief), 5 (SmallTeamNo), 1 (CantDecideMap); team win
