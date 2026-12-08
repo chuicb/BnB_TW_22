@@ -128,6 +128,12 @@ export class BnbServer {
       db: this.db,
       resources,
       log: this.log,
+      schedule: (fn, delayMs) => {
+        const t = setTimeout(fn, delayMs);
+        // Do not let a pending prepare-room flush hold the process open after stop().
+        t.unref?.();
+        return () => clearTimeout(t);
+      },
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
       ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),

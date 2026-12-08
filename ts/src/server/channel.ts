@@ -95,6 +95,17 @@ export interface ChannelConfig {
   readonly resources: StageBResources;
   readonly log?: (msg: string) => void;
   /**
+   * Defer a callback, returning its cancel handle.
+   *
+   * Prepare-room state cannot be flushed inline on the packet that changed it: S->C 153 makes
+   * the client switch stage 13 -> 12, but the stage only changes between recv batches, so
+   * 93/102/104 written in the same batch as 153 are dispatched under the OLD stage and dropped.
+   * The reference defers them and flushes on the client's next C->S 14 (the reliable point,
+   * because that runs after nextStage is applied) with a timer as the fallback for a client
+   * that sends no heartbeat.
+   */
+  readonly schedule?: (fn: () => void, delayMs: number) => () => void;
+  /**
    * Character table, when the asset archive is available.
    *
    * Needed to validate C->S 89: the client may request charId 12 ("random") and every other
@@ -118,6 +129,9 @@ export interface ChannelConfig {
   readonly mapGroups?: readonly MapGroup[];
 }
 
+/** Fallback delay for the deferred prepare-room flush; mirrors PREPARE_SYNC_DELAY_SEC. */
+export const PREPARE_SYNC_DELAY_MS = 250;
+
 export class ChannelDispatcher implements Dispatcher {
   readonly lobby = new Lobby();
   private readonly store: AccountStore;
@@ -126,6 +140,12 @@ export class ChannelDispatcher implements Dispatcher {
 
   /** Match lifecycle for started rooms; set by the composition root. */
   games: GameChannels | null = null;
+
+  /** Sessions with a prepare-room flush pending, and the timer that will fire it. */
+  private readonly prepareSync = new Map<
+    Session,
+    { cancel: () => void; clearEmpty: boolean }
+  >();
 
   constructor(private readonly cfg: ChannelConfig) {
     this.store = new AccountStore(cfg.db);
@@ -296,7 +316,10 @@ export class ChannelDispatcher implements Dispatcher {
         return;
       }
       case 14: {
-        // Heartbeat. Advances nothing but gives us a safe point to answer pings.
+        // Heartbeat. Advances nothing, but it is the reliable flush point for a deferred
+        // prepare-room rebuild: the client applies stage changes between recv batches, so this
+        // packet proves the previous batch has been consumed and stage 12 is now current.
+        if (this.prepareSync.has(session)) this.flushPrepareSync(session);
         return;
       }
       case 7: {
@@ -1174,6 +1197,9 @@ export class ChannelDispatcher implements Dispatcher {
     this.log(`[${session.peer}] created room id=${room.roomId} roomNo=${room.roomNo}`);
     roomCreateResult(session, room);
     this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    // 93/102/104 come after a deferral, not inline: the client has just been told to enter
+    // stage 12 and will not have switched until its next recv batch.
+    this.requestPrepareSync(session);
     return room;
   }
 
@@ -1224,13 +1250,12 @@ export class ChannelDispatcher implements Dispatcher {
     session.phase = 'prepare';
     this.log(`[${session.peer}] joined room ${room.roomId} slot ${slot}`);
     roomJoinResult(session, 0);
-    for (const m of room.all()) {
-      if (m.session !== session) {
-        prepareMember(m.session, m, room);
-        memberFlags(m.session, m, room);
-      }
-    }
     this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    // Everyone in the room gets a full rebuild, not just the newcomer: the reference's flush
+    // emits 93, one 102 per occupant and one 104 per occupant to each session, so an existing
+    // member sees the new arrival in a list it knows the length of. Sending only the delta to
+    // existing members and the whole list to the newcomer made the two disagree about the room.
+    for (const m of room.all()) this.requestPrepareSync(m.session);
   }
 
   private handleMapSelect(session: Session, r: PacketReader): void {
@@ -1406,6 +1431,7 @@ export class ChannelDispatcher implements Dispatcher {
   }
 
   private leaveRoom(session: Session): void {
+    this.cancelPrepareSync(session);
     const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
     if (room === null) return;
     // Drop the departed player's UDP endpoint before broadcasting: a stale endpoint in the
@@ -1549,6 +1575,72 @@ export class ChannelDispatcher implements Dispatcher {
       this.leaveRoom(old);
       old.close();
     }
+  }
+
+  /**
+   * Defer a full prepare-room rebuild for one session.
+   *
+   * Coalesced per session: a 12-player room toggling ready would otherwise queue one timer per
+   * toggle, each pinning the session. Re-arming keeps the last `clearEmpty` value so a post-153
+   * wipe can never be downgraded to a plain sync by a later, smaller change.
+   */
+  private requestPrepareSync(session: Session, clearEmpty = false): void {
+    const existing = this.prepareSync.get(session);
+    if (existing !== undefined) existing.cancel();
+    const schedule = this.cfg.schedule;
+    const cancel =
+      schedule === undefined
+        ? () => {}
+        : schedule(() => this.flushPrepareSync(session), PREPARE_SYNC_DELAY_MS);
+    this.prepareSync.set(session, {
+      cancel,
+      clearEmpty: clearEmpty || existing?.clearEmpty === true,
+    });
+  }
+
+  /** Drop a pending flush; called on leave and on disconnect. */
+  private cancelPrepareSync(session: Session): void {
+    const pending = this.prepareSync.get(session);
+    if (pending !== undefined) pending.cancel();
+    this.prepareSync.delete(session);
+  }
+
+  /**
+   * Emit the full 8-slot prepare state: room info, then one 102 per occupant, then one 104 per
+   * occupant.
+   *
+   * Order matters. The reference's S->C 153 destroys all eight CUser objects and only restores
+   * slots 0..2, so a client that receives 102 before 93 has nowhere to put the members.
+   */
+  private flushPrepareSync(session: Session): void {
+    const pending = this.prepareSync.get(session);
+    this.prepareSync.delete(session);
+    if (session.closed || session.roomId === null) return;
+    const room = this.roomOf(session);
+    if (room === null || room.started) return;
+    session.phase = 'prepare';
+    roomInfo(session, room);
+    for (const m of room.all()) prepareMember(session, m, room);
+    for (const m of room.all()) memberFlags(session, m, room);
+    if (pending?.clearEmpty === true) this.clearEmptySlots(session, room);
+  }
+
+  /** Post-153 only: slots 3..7 were wiped without a CUser rebuild, so clear them explicitly. */
+  private clearEmptySlots(session: Session, room: Room): void {
+    for (let slot = 0; slot < room.maxSlots; slot += 1) {
+      if (room.memberAt(slot) !== undefined) continue;
+      session.send(
+        new PacketWriter(103, S2C_MODE)
+          .u8(0xff)
+          .u32(0)
+          .u8(0)
+          .u16(0)
+          .u8(0x80 | (slot & 0x0f)),
+      );
+    }
+    const chief = room.all().find((m) => m.uid === room.chiefUid);
+    if (chief !== undefined) memberFlags(session, chief, room);
+    session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
   }
 
   private markLobbyReady(session: Session): void {
