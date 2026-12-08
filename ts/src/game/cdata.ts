@@ -1,0 +1,140 @@
+/**
+ * Nexon CDataFile container primitives: the chained XOR cipher and a little-endian reader.
+ *
+ * Two constants matter and neither is guessable:
+ *   * the cipher XORs every dword with a position-dependent polynomial *and* a fixed
+ *     `CDAT_XOR_CONST`. Dropping the constant yields plausible-looking garbage rather than an
+ *     error, which is exactly the failure mode that wastes hours.
+ *   * the CRC is MSB-first (poly 0x04C11DB7, initial value = the entry key, no final XOR).
+ *     That is *not* the reflected zlib CRC-32 used elsewhere in this project; the two produce
+ *     different values for identical input.
+ */
+
+export const CDAT_XOR_CONST = 0x9c6c95ce;
+export const CRC32_POLY = 0x04c11db7;
+
+export class ResourceFormatError extends Error {}
+
+const CRC32_MSB_TABLE: Uint32Array = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i << 24;
+    for (let k = 0; k < 8; k++) {
+      c = c & 0x80000000 ? ((c << 1) ^ CRC32_POLY) >>> 0 : (c << 1) >>> 0;
+    }
+    t[i] = c;
+  }
+  return t;
+})();
+
+/** sub_668E80: MSB-first CRC-32 with `seed` as the initial value and no final XOR. */
+export function cdataCrc32(seed: number, data: Uint8Array): number {
+  let crc = seed >>> 0;
+  for (let i = 0; i < data.length; i++) {
+    crc = (CRC32_MSB_TABLE[((crc >>> 24) ^ data[i]!) & 0xff]! ^ ((crc << 8) >>> 0)) >>> 0;
+  }
+  return crc >>> 0;
+}
+
+/** `i*i*(i+966)*(i+2020)` as u32, the position polynomial of the cipher. */
+function polyAt(i: number): number {
+  if (i === 0) return 0;
+  // Every multiply is truncated to 32 bits, matching the C source's unsigned arithmetic.
+  const a = Math.imul(i, i) >>> 0;
+  const b = Math.imul(a, (i + 966) >>> 0) >>> 0;
+  return Math.imul(b, (i + 2020) >>> 0) >>> 0;
+}
+
+/**
+ * sub_6731A0: decrypt a CData entry with `key`.
+ *
+ * `D[0] = key ^ S[0] ^ const`, `D[i] = D[i-1] ^ S[i] ^ poly(i) ^ const`: it is *chained*, so
+ * the plaintext of one dword depends on the previous plaintext, not just on its own key.
+ * Tail bytes (length not a multiple of 4) XOR against the low bytes of the last plaintext
+ * dword -- note: plaintext, not ciphertext.
+ */
+export function cdataCrypt(raw: Uint8Array, key: number): Uint8Array {
+  const n = Math.floor(raw.length / 4);
+  const out = new Uint8Array(raw.length);
+  const src = new DataView(raw.buffer, raw.byteOffset, n * 4);
+  const dst = new DataView(out.buffer, 0, n * 4);
+  let prev = key >>> 0;
+  for (let i = 0; i < n; i++) {
+    const s = src.getUint32(i * 4, true);
+    prev = (prev ^ s ^ polyAt(i) ^ CDAT_XOR_CONST) >>> 0;
+    dst.setUint32(i * 4, prev, true);
+  }
+  for (let j = 0; j < raw.length - n * 4; j++) {
+    out[n * 4 + j] = raw[n * 4 + j]! ^ ((prev >>> (8 * j)) & 0xff);
+  }
+  return out;
+}
+
+/** Exact inverse of `cdataCrypt`, for repacking and round-trip tests. */
+export function cdataEncrypt(plain: Uint8Array, key: number): Uint8Array {
+  const n = Math.floor(plain.length / 4);
+  const out = new Uint8Array(plain.length);
+  const src = new DataView(plain.buffer, plain.byteOffset, n * 4);
+  const dst = new DataView(out.buffer, 0, n * 4);
+  let prev = key >>> 0;
+  for (let i = 0; i < n; i++) {
+    const p = src.getUint32(i * 4, true);
+    dst.setUint32(i * 4, (prev ^ p ^ polyAt(i) ^ CDAT_XOR_CONST) >>> 0, true);
+    prev = p;
+  }
+  for (let j = 0; j < plain.length - n * 4; j++) {
+    out[n * 4 + j] = plain[n * 4 + j]! ^ ((prev >>> (8 * j)) & 0xff);
+  }
+  return out;
+}
+
+/** Little-endian cursor over a byte range. Throws `ResourceFormatError` on underflow. */
+export class LEReader {
+  pos = 0;
+
+  constructor(private readonly data: Uint8Array) {}
+
+  get remaining(): number {
+    return this.data.length - this.pos;
+  }
+
+  take(n: number): Uint8Array {
+    if (this.pos + n > this.data.length) {
+      throw new ResourceFormatError(`underflow at ${this.pos}: need ${n}, have ${this.data.length - this.pos}`);
+    }
+    const out = this.data.subarray(this.pos, this.pos + n);
+    this.pos += n;
+    return out;
+  }
+
+  u8(): number {
+    return this.take(1)[0]!;
+  }
+
+  u16(): number {
+    const b = this.take(2);
+    return b[0]! | (b[1]! << 8);
+  }
+
+  u32(): number {
+    const b = this.take(4);
+    return (b[0]! | (b[1]! << 8) | (b[2]! << 16) | (b[3]! << 24)) >>> 0;
+  }
+
+  i32(): number {
+    return this.u32() | 0;
+  }
+
+  /** Length-prefixed raw bytes (u32 count, then that many bytes). */
+  rawStr(): Uint8Array {
+    return this.take(this.u32());
+  }
+
+  /** Length-prefixed string, truncated at the first NUL. */
+  cpStr(): string {
+    const b = this.rawStr();
+    const nul = b.indexOf(0);
+    const body = nul < 0 ? b : b.subarray(0, nul);
+    return new TextDecoder('big5', { fatal: false }).decode(body);
+  }
+}
