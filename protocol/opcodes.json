@@ -8615,7 +8615,7 @@
     {
      "proto": "TCP",
      "name": "Room_EnterCheckResult",
-     "desc": "進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）",
+     "desc": "進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）。【RE】handler 為 sub_4C4635，開頭即 `sub_6974B0(*(a2+116))` 讀單一 u8 錯誤碼（sub_6974B0 為 u8 讀取器，回傳 char），非 0 時依碼帶出對應 CSystemString。錯誤碼名稱序列 InvalidGrade/InvalidLucci/InvalidGachapon/DontHaveTMItemJoin 已於 CA.exe 二進位中以連續字串表形式確認。模擬器目前不送出此封包（無 TM 道具/轉蛋等前置條件）。",
      "stages": [
       "CLobbyStage"
      ],
@@ -8631,7 +8631,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x6A0780"
+       "entry": "0x4C4635"
       }
      ]
     }
@@ -9588,8 +9588,8 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "TCP_S2C_88",
-     "desc": "",
+     "name": "TCP_S2C_88_Unverified",
+     "desc": "S→C 對應 op 88（C→S Room_SetTeamColor）。單一 u8 欄位，handler 為 sub_4C4B28（同一 CLobbyStage 提示族）。【依據】欄位位址 0x4C4B47 落在 sub_4C4B28（0x4C4B28–0x4C4D93）內；語意未進一步確認，仍屬待查。模擬器目前不送出此封包。",
      "stages": [
       "CLobbyStage"
      ],
@@ -9605,7 +9605,7 @@
        "stages": [
         "CLobbyStage_TCP"
        ],
-       "entry": "0x6A0780"
+       "entry": "0x4C4B28"
       }
      ]
     }
@@ -22004,7 +22004,7 @@
     {
      "proto": "TCP",
      "name": "Stage_Virt240",
-     "desc": "Stage 虛擬槽 +240",
+     "desc": "Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。",
      "stages": [
       "CStage"
      ],
@@ -22034,7 +22034,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x69FEE0"
+       "entry": "0x4BC337"
       }
      ]
     }

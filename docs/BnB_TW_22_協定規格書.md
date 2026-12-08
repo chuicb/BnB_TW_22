@@ -13,7 +13,7 @@
 > - `server/bnb_sim.py`：純函式確定性對局規則（`Attr/ItemAttr` 131 項權重表解析、`sub_58667F` 名稱查表、`CItemBoxOwner` MSVC LCG 32,768 格預分配掉寶 `plan_map_drops`、`sub_4E6AB4` 單阻擋快照連鎖爆破 `compute_blast`（十字／射線／環形／`(2p+1)²` 方形、多耐久箱 `hit_blocker_cells`、植物燒毀旗標）、`GAME_DIRS=((0,-1),(-1,0),(0,1),(1,0))`（`0=L,1=U,2=R,3=D`，`dir^2` 反向）與 `slide_destination` 滑行停球格預測；`Attr/BomberAttr` 11 角色能力上下限 `BomberCatalog`、`PlayerLoadout` 能力鏡像、`apply_pickup`（`sub_587178`／坐騎自動補主動道具 `sub_4490D0`）、`release_item` 噴裝釋出池所有權（RE 確認 `sub_586BC9/586C9A` **不扣能力值**）、依 `ItemAttr.f[2]` 查表 `use_action_type_ids()` 與 `consume_active` 主動道具扣次；319/319 圖 `instId` 連續且 `<125`）
 > - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推 MovableBox 含發送者（`.i16` 硬牆／`objKey`／曼哈頓距 1／緊鄰推箱者／每箱 0.15s 冷卻／玩家佔格仲裁）、`112→139`（C→S `[slot,row,col]` **row 在前**；須持 Shoe 或 Superman 且緊鄰活球、踢向下一格非實體）依 `GAME_DIRS`（`0=L,1=U,2=R,3=D`）推斷踢球方向並預測停球格、`120→145` 需 Dart 額度且排除發送者、**`123→154` 鑽地機破箱**（`ItemDrill 118 / f2=27`，含發送者全員回 S→C **154**，多耐久箱 `-1 HP`，破箱保留 `itemSeed` 掉寶且不發 142/151/181）、`125` 箱子診斷去重、`111→141` 地面道具先到先吃與 `BomberAttr` 上限能力鏡像（Lucci／Treasure `f1==0 && f2∈{97,99}` 補 `(mult,pcroom)`＝一般房 **`(1,0)`**，`(0,0)` 會令金額乘 0；107 校驗 Chebyshev≤1、水球數上限、`0x20` 拳套丟自有球、`0x40` 遙控額度並覆寫權威火力；op89 `char_id` 限定 `0..10`，`12` 隨機由伺服器解析）、`142→181` 綠惡魔時間窗內持有物噴出（col-major Fisher-Yates 重排，**不扣能力**）、`126` 未受困者接觸 `Game/Ghost` 幽靈槽 `0..7` 單向通知（不扣針、無 S→C）、`113→144` 動作重打包（`act=0` 主動道具核銷／`pre_deducted` 額度／Potion 88／Shield 91 武裝 `shield_pending`；`act=2` 進水球；`act=3` 脫困存活〔`flag=1` 自救針 86 `target=255`；`flag=0` 同 `effective_team` ≤64px〕；`act=4` 受害者死亡噴裝仲裁〔敵隊 ≤96px 或逾時，不扣能力〕→全員 `144 act=4`＋`158`；`act=8` SetPos／`act=9` +3B `sub_4470E1`；`act=10` 護盾生效、`act=11` 護盾擋下消耗；`act=12` 情侶針 94；`act=13` 受困脫困；`act=14` 造型針 95..105；`act=15` 復活幣 106〔**非自救**，須存活未受困且 `f2002==14`〕）與 `--bubble-timeout` 逾時補戳；`.i16` `raw[2]==1` 為 FFA（`effective_team(s)=s`），隊制取隊色並於 op87 換圖夾取隊數（先對變更者發 104 再發 109）；S→C 113 9B 出生點 tuple 為 `(slot, slot%nspawn, char_id, effective_team, 0, 0)`；每局重抽 `itemSeed` 重現 `CItemBoxOwner` 預分配掉寶、單快照連鎖逐波扣箱血／燒寶與 3.5s fallback 引信 `--fuse-fallback`）、依 `effective_team` 判定最後存活並延遲結算 `153`、更新 `UserProfile`（勝 `wins+1, exp+100, lucci+50*max(1,mult), grade=max(grade,1+exp//1000)`；敗 `losses+1, exp+20`）且下一批完整重建 8 槽 `93→102(佔用)→104(佔用)→103(空槽)→104(房長)→109`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、`(world, channel)` 頻道隔離（獨立房號、容量、50 房目錄分頁、12 人在線分頁、同頻道聊天／密語）、op6 一次性票券核銷（缺票／重放／過期／`v23==0` 斷線）、TX 背壓（1 MiB 停讀／256 KiB 復讀／8 MiB 中止）、負載截斷與串流失步的分級處理（`drain_frames` 只把 handler 的 `PacketCodecError` 視為**單一封包**問題並丟棄該包，連線存活；框架／校驗碼失敗仍視為串流失步而斷線，兩者語意嚴格區分）、RX 上限與聊天消毒（≤160 字元，前導 `/` 先補空白再截斷）、聊天權杖桶（`CHAT_BURST=5` 次後每 `0.4s` 補一次；`op16` 會依觀眾數 N 放大成 N 個 S→C 21，故必須限流；`op20` 共用同一桶）、同時連線數上限（`MAX_SESSIONS=512`，超出即關閉新連線）、C→S 3/4/12 註冊（`NewUser_CheckId`→S→C 5、`RegisterSubmit`/`Login_RegisterAccount`→S→C 6）、C→S 70 玩家資訊（S→C 70 為固定 48 欄位模板 `0x4368BF`，兩個選用分支因特徵表指標恆為 NULL 而不序列化）、C→S 21 邀請→S→C 25、72 彩色喇叭（金色 21）、79 房長改設定→S→C 93、91/92 強制退場投票、95 準備室格點→S→C 104、97 第二聊天分頁、146/320/329/333 活動與拍賣（記錄不回應）、C→S 10 帳號可用性／踢除確認（帶 str 與空負載兩種變體皆回 S→C 5，`CLoginStage::sub_567400`）、房間總數上限 `MAX_ROOMS=500`（集中在 `create_room()`，`op75`／`op81` 皆受約束，超限回 `79 code=3`）、大廳名單廣播一次性排序（每頻道只排序一次，非每接收者一次）、玩家檔案快取上限（`MAX_PROFILES=10000`，是**軟限**：溢出時先淘汰**離線**帳號的 LRU 資料列，線上者一律保留 UID／勝敗／Lucci——實測線上帳號數超過上限時，上限被允許超出而非淘汰線上資料，因為淘汰線上列等同損毀戰績；批量淘汰 `max(excess, cap//10)` 攤還成本，已驗證 20 次連線/斷線循環與 3 輪對局中雙 `transport.abort()` 後 timer、room、session、ticket 全數歸零且不累積）、**競態免疫的架構保證**（`dispatch_channel` 與 8 個 `call_later` 回呼全部 0 `await`，因此狀態更新不可被打斷，event loop 無法在半套用狀態下交錯另一個封包或 timer；所有延遲回呼一律以 `room_id` 查表而非持有 `Room`/`Session` 參照，並在 `room is None`／`started`／`round_started`／`round_ending` 不符時靜默返回；兩者各有測試以 AST 靜態檢查與執行期惰性驗證鎖定）、Stage 批次邊界延遲同步；無 `badpass`／`dup`／world 96..99／`0xDEAD` 魔術後門；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`、`--fuse-fallback`、`--bubble-timeout`）
 > - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/20/78/79/80/82/85/86/112/113/125/135/137–142/144–146/149/151/153/154(`Game_DrillBoxAck`)/156/158/165–167/170/171/173/174/180/181/190/191 與 C→S 6/16/20/40/64/67/75/76(無密碼與密碼窗兩變體)/78/80/87/95/107–113/120/123(`Game_DrillBox`)/125/126/129–131/134/136–138/141–143/145/147–149 精確解碼、12×28B `pageSlot` 越界與 Lucci `(0,0)` 歸零警示、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識；PCAP／PCAPNG 支援 Ethernet（含 VLAN/QinQ）、RAW IP（依版本 nibble）、DLT 228/229、Linux SLL/SLL2、BSD NULL/LOOP，**IPv4 與 IPv6**（有界延伸標頭走訪，略過非首片分片））
-> - **測試套件**：`test_bnb_codec.py`（**20/20**，含亂數輸入穩健性）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**52/52**），共 **111/111** 全部通過；`emu_server.py --self-test` 通過
+> - **測試套件**：`test_bnb_codec.py`（**20/20**，含亂數輸入穩健性）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**53/53**），共 **112/112** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
 
@@ -3259,14 +3259,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 78 | `0x4E` | [TCP] Lobby_UserList：頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}；回應 C→S 80 自 startUserIdx 起最多 12 人及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式；固定 12×28B 陣列，count>12 或 pageSlot≥12 會越界寫入；僅同 (world, channel)） | C | `u32 count (<=12)`, `count * {u8 pageSlot (0..11), u32 uid, str nick}` |
 | 79 | `0x4F` | [TCP] Room_CreateResult：建立房間結果（CLobbyStage::sub_4C3F09：u8 code；0=成功→CNormalLobbyStrategy::sub_4CCE53 讀 u16 roomNo（非 chief_slot！索引 180B 房間表）, u32 roomId, u8 mode, u8 f2002, u8 f2014 並切 stage=12；93+102+104 須延後至下一批發送；1..8 錯誤無額外負載：SameRoomExist/NoEmptySlot/CantCreateRoom/NoAuthority/InvalidGradeCreate/InvalidLucciCreate/DontHaveTMItemCreate） | CLobby | `u8 code`, `if code==0: u16 roomNo (180B room-table index, NOT chief slot), u32 roomId, u8 mode, … |
 | 80 | `0x50` | [TCP] Room_JoinResult：加入房間結果（CLobbyStage::sub_4C77C2：u8 code；0=成功→切 stage=12，無額外負載，93+102+104 須延後至下一批；1=WrongPassword, 2=CantJoinRoom(已滿/已開局/跨頻道房間或頻道額滿), 其他=InvalidGrade / InvalidLucci 等；op67 快速進房失敗亦回 S→C 80，不可誤用 roomId 回退匹配同房號的他頻道房間） | CLobby | `u8 code (0 = enter stage 12; 1 = WrongPassword; 2 = CantJoinRoom [full/started/cross-channel or … |
-| 81 | `0x51` | [TCP] Room_EnterCheckResult：進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade） | CLobby | `u8` |
+| 81 | `0x51` | [TCP] Room_EnterCheckResult：進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）。【RE】handler 為 sub_4C4635，開頭即 `sub_6974B0(*(a2+116))` 讀單一 u8 錯誤碼（sub_6974B0 為 u8 讀取器，回傳 char），非 0 時依碼帶出對應 CSystemString。錯誤碼名稱序列 InvalidGrade/InvalidLucci/InvalidGachapon/DontHaveTMItemJoin 已於 CA.exe 二進位中以連續字串表形式確認。模擬器目前不送出此封包（無 TM 道具/轉蛋等前置條件）。 | CLobby | `u8` |
 | 82 | `0x52` | [TCP] Lobby_RoomUpsert：大廳房間目錄新增/完整更新（CLobbyStage::sub_4C1E57 → sub_4C1B1B：u16 roomNo, u32 roomId, str title, u8 hasPassword, u8 f20, u8 started, u16 mapId, u8 mode, u8 f2002, u8 curPlayers, u32 mapGroup, u8 fTail；僅 stage 11 處理，stage 10 會丟棄！C→S 64 分頁每頁 50 房 [start, start+50)，僅同 (world, channel)） | CLobby | `u16 roomNo`, `u32 roomId`, `str title` |
 | 83 | `0x53` | [TCP] Room_DetailInfoResult：房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → N×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32，其中 N = sub_59DC63() ? 3 : 8，即頻道模式 44..70 為 3 槽，其餘（如 43/71）為 8 槽） | CLobby | `u8 ok`, `if ok==1: N * {u8 present, [if present!=0: u8 slot, str nick, u16 level, u8 team, u8 ch… |
 | 84 | `0x54` | [TCP] TCP_S2C_84 | CLobby | `u16` → `u32` → `str` → `u8` → `u8` → `u8` → `u8` → `u8` |
 | 85 | `0x55` | [TCP] Lobby_RoomMaskedUpdate：大廳房間遮罩更新（CLobbyStage::sub_4C3ED0 → sub_4C32E4：u16 roomNo, u32 roomId, u8 mask；嚴格依 01(started:u8)→02(mapId:u16,mapGroup:u32)→04(mode:u8)→08(f2002:u8)→20(hasPwd:u8)→10(title:str)→40(f39:u8)→80(title:str,hasPwd:u8,curPlayers:u8,zero:u8) 順序讀取） | CLobby | `u16 roomNo`, `u32 roomId`, `u8 mask` |
 | 86 | `0x56` | [TCP] Lobby_RoomRemove：大廳房間移除（sub_4C2722 → sub_4C20E9：u16 roomNo, u32 roomId；roomId 相符才清空目錄 inUse 旗標；注意與 C→S 86 準備室按鈕不同） | CLobby | `u16 roomNo`, `u32 roomId` |
 | 87 | `0x57` | [TCP] TCP_S2C_87 | CLobby, CPrepareGuild | `u32` → `u32` → `u32` → `u32` |
-| 88 | `0x58` | [TCP] TCP_S2C_88 | CLobby | `u8` |
+| 88 | `0x58` | [TCP] TCP_S2C_88_Unverified：S→C 對應 op 88（C→S Room_SetTeamColor）。單一 u8 欄位，handler 為 sub_4C4B28（同一 CLobbyStage 提示族）。【依據】欄位位址 0x4C4B47 落在 sub_4C4B28（0x4C4B28–0x4C4D93）內；語意未進一步確認，仍屬待查。模擬器目前不送出此封包。 | CLobby | `u8` |
 | 89 | `0x59` | [TCP] TCP_S2C_89 | C | `u8` → `u32` |
 | 93 | `0x5D` | [TCP] Room_InfoChanged：準備室房名/密碼/模式變更（CPrepareStage::sub_4DA6E0 → sub_4D6BC2：str title, str pwd, u8 mode, u8 f2002；RoomInfoChanged） | CPrepare | `str title`, `str password`, `u8 mode` |
 | 99 | `0x63` | [TCP] TCP_S2C_99 | CShopNew, C, CUserMarket | `u16` |
@@ -3366,7 +3366,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 210 | `0xD2` | [TCP] Sync_Packagemap：下發 packagemap.ini 地圖套裝表（CStage::sub_4B966A → sub_59426D：直接為 smartstream，無 hasUpdate byte；內層 u16 n × 4×u32） | C | `smartstream(packagemap.ini LE payload) — NO hasUpdate byte` |
 | 211 | `0xD3` | [TCP] TCP_S2C_211 | C | `u32` → `u8` → `u32` `if (f#2(u8)>var(frame-20)` → `raw` `if (f#2(u8)>var(frame-20)` |
 | 212 | `0xD4` | [TCP] TCP_S2C_212 | C, Dlg:549E03 | `u8` |
-| 213 | `0xD5` | [TCP] Stage_Virt240：Stage 虛擬槽 +240 | C | `u8` → `u8` → `str` `if (f#1(u8)==0` |
+| 213 | `0xD5` | [TCP] Stage_Virt240：Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。 | C | `u8` → `u8` → `str` `if (f#1(u8)==0` |
 | 214 | `0xD6` | [TCP] TCP_S2C_214 | CShopNew | `u32` → `u32` → `u32` |
 | 215 | `0xD7` | [TCP] TCP_S2C_215 | CShopNew | `u32` |
 | 220 | `0xDC` | [TCP] GuildBasket_220：公會/彩蛋籃對話框廣播（sub_5447F0） | Dlg:5447F0 | `u8` → `u8` → `u16` |
@@ -4223,7 +4223,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 81 (`0x51`)
 
 - **協定／名稱**：`TCP` · **Room_EnterCheckResult**
-- **說明**：進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）
+- **說明**：進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）。【RE】handler 為 sub_4C4635，開頭即 `sub_6974B0(*(a2+116))` 讀單一 u8 錯誤碼（sub_6974B0 為 u8 讀取器，回傳 char），非 0 時依碼帶出對應 CSystemString。錯誤碼名稱序列 InvalidGrade/InvalidLucci/InvalidGachapon/DontHaveTMItemJoin 已於 CA.exe 二進位中以連續字串表形式確認。模擬器目前不送出此封包（無 TM 道具/轉蛋等前置條件）。
 - **直接處理 Stage**：`CLobbyStage`
 - **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
@@ -4331,7 +4331,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### S→C 88 (`0x58`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_88**
+- **協定／名稱**：`TCP` · **TCP_S2C_88_Unverified**
+- **說明**：S→C 對應 op 88（C→S Room_SetTeamColor）。單一 u8 欄位，handler 為 sub_4C4B28（同一 CLobbyStage 提示族）。【依據】欄位位址 0x4C4B47 落在 sub_4C4B28（0x4C4B28–0x4C4D93）內；語意未進一步確認，仍屬待查。模擬器目前不送出此封包。
 - **直接處理 Stage**：`CLobbyStage`
 - **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
 - **變體 1**（1 個讀取點；來源：CLobby）：
@@ -5606,7 +5607,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 213 (`0xD5`)
 
 - **協定／名稱**：`TCP` · **Stage_Virt240**
-- **說明**：Stage 虛擬槽 +240
+- **說明**：Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。
 - **直接處理 Stage**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
   `u8` → `u8` → `str` `if (f#1(u8)==0`

@@ -1527,6 +1527,50 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             for g in (g0, g1, g3):
                 await g.close()
 
+    def test_documented_s2c_entries_point_at_packet_handlers_not_ui_helpers(self):
+        """Every TCP s2c entry address in opcodes.json must resolve to a real function in the
+        decompiled source AND must not be a UI/dialog helper.
+
+        Found this way: op 81 and op 88 both cited entry 0x6A0780, which is
+        CDialogWnd::sub_6A0780 -- a modal-dialog runner returning a button index, called from
+        CDenyWhisperPopupDlg. A packet handler cannot be a dialog runner, so both entries were
+        bogus. Re-derived the real ones from where the u8 field is actually read."""
+        import json, re, pathlib
+        root = pathlib.Path(__file__).resolve().parent.parent
+        doc = json.loads((root / "protocol" / "opcodes.json").read_text(encoding="utf-8"))
+        src = (root / "CA.exe.c").read_text(errors="replace")
+
+        # function-start markers look like:  //----- (004C4635) ------
+        starts = {m.upper().zfill(8) for m in re.findall(r"^//----- \(0([0-9A-F]{7})\)", src, re.M)}
+        self.assertGreater(len(starts), 1000, "decompiled source should expose many functions")
+
+        entries = []
+        for k, e in doc["opcodes"].items():
+            for side in ("s2c",):
+                for x in (e.get(side) or []):
+                    if not isinstance(x, dict) or x.get("proto") != "TCP":
+                        continue
+                    for v in (x.get("variants") or []):
+                        if v.get("entry"):
+                            entries.append((int(k), v["entry"]))
+        self.assertGreater(len(entries), 100, "expected many documented entries")
+
+        missing, ui = [], []
+        for op, ent in entries:
+            hexaddr = ent[2:].upper().zfill(8)
+            if hexaddr not in starts:
+                missing.append((op, ent))
+                continue
+            # what class owns this function?
+            i = src.find(f"//----- ({hexaddr})")
+            sig = next((l for l in src[i:i + 400].splitlines()
+                        if l and not l.startswith("//")), "")
+            if re.search(r"CDialogWnd|CWnd|::sub_6A|::sub_6B", sig):
+                ui.append((op, ent, sig.strip()[:60]))
+
+        self.assertEqual(missing, [], f"entry addresses with no function start: {missing}")
+        self.assertEqual(ui, [], f"entry addresses resolving to UI helpers: {ui}")
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 
