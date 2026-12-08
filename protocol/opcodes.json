@@ -2887,7 +2887,7 @@
     {
      "proto": "TCP",
      "name": "Stage_Enter16",
-     "desc": "切換至 stage 16（無負載，sub_4B96E5）",
+     "desc": "切換至 stage 16（無負載）。【已修正】原引用 sub_4B96E5 有誤：該函式本體僅一行 return sub_5AAA5C(dword_929D6C, 16)，是呼叫端的 stage 切換動作，並非封包處理函式；真正的 S→C 17 接收點尚未定位。",
      "stages": [
       "CStage"
      ],
@@ -2896,7 +2896,8 @@
        "fields": [],
        "stages": [
         "CStage"
-       ]
+       ],
+       "entry_unverified": true
       }
      ]
     }
@@ -15432,7 +15433,7 @@
     {
      "proto": "TCP",
      "name": "Ladder_MatchWait",
-     "desc": "天梯配對等待（無負載，sub_4D62E7；LadderWait）",
+     "desc": "天梯配對等待（無負載）。【已修正】原以 sub_4D62E7 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 \"LadderWait\"。字串本身佐證了語意，但真正的 S→C 118 接收點尚未定位。",
      "stages": [
       "CPrepareStage"
      ],
@@ -15441,7 +15442,8 @@
        "fields": [],
        "stages": [
         "CPrepareStage"
-       ]
+       ],
+       "entry_unverified": true
       }
      ]
     }
@@ -15658,7 +15660,7 @@
     {
      "proto": "TCP",
      "name": "Ladder_MatchCancel",
-     "desc": "天梯配對取消（無負載，sub_4D639F；LadderCancel）",
+     "desc": "天梯配對取消（無負載）。【已修正】原以 sub_4D639F 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 \"LadderCancel\"。字串本身佐證了語意，但真正的 S→C 119 接收點尚未定位。",
      "stages": [
       "CPrepareStage"
      ],
@@ -15667,7 +15669,8 @@
        "fields": [],
        "stages": [
         "CPrepareStage"
-       ]
+       ],
+       "entry_unverified": true
       }
      ]
     }
@@ -24249,19 +24252,38 @@
    "s2c": [
     {
      "proto": "TCP",
-     "name": "Packet_268",
-     "desc": "sub_4B9E20",
+     "name": "Packet_268_CountedU32Triples",
+     "desc": "可變長度清單：u8 count，接著 count 個 {u32 a, u32 b, u32 c}。【已修正】原僅標註 sub_4B9E20，實測該函式以 sub_6974B0 讀 u8 count，再迴圈呼叫 sub_5832DB；後者以 sub_697580 讀 u32 定項數，每項再讀 3 個 u32（共 12 位元組），逐項餵給 sub_582E93。故此封包並非無負載。",
      "stages": [
       "CStage"
      ],
      "variants": [
       {
-       "fields": [],
+       "fields": [
+        {
+         "idx": 1,
+         "type": "u8",
+         "detail": "count"
+        },
+        {
+         "idx": 2,
+         "type": "u32*3",
+         "detail": "count 個 {u32,u32,u32}，共 12B/項"
+        }
+       ],
        "stages": [
         "CStage"
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4B9E20",
+      "helper": "0x5832DB",
+      "fields": [
+       "u8 count",
+       "count x {u32 a, u32 b, u32 c}"
+      ]
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -26364,7 +26386,7 @@
     {
      "proto": "TCP",
      "name": "Empty_Notify_281",
-     "desc": "空通知（sub_4B8F3F）",
+     "desc": "空通知（無負載）。【已修正】原引用的 sub_4B8F3F 實為 C→S 332 的發送端：CSendPacket::possible_ctor_or_dtor_3(v1, 332) 建構 opcode 332，負載由 sub_4B8B1B 決定（依 sub_5CDBD9(flag) 回傳 163/1/36/22/13/4/0 之一）。該函式不是 S→C 281 的接收點，原歸屬有誤。",
      "stages": [
       "CStage"
      ],
