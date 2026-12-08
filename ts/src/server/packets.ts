@@ -576,10 +576,10 @@ export function returnToPrepare(session: Session, init: { slot: number; leaveUid
 /**
  * S->C 138 bomb placement (sub_4EC331).
  *
- * Base layout is 22 bytes; the three `ext` bytes appear only for a thrown (0x20) placement,
- * and one trailing byte is appended when `sub` is 1 or 2 (0 for a plain placement). `bombKey`
- * is what the client binds its predicted local bomb to, so it must be the key the server
- * actually stored, not the `bombId` the client guessed.
+ * Payload layout: 22 bytes plain, +3 for a thrown (0x20) placement, +1 when `sub` is 1 or 2.
+ * `bombKey` is what the client binds its predicted local bomb to, so it must be the key the
+ * server actually stored, not the `bombId` the client guessed -- those are separate numbers and
+ * conflating them makes C->S 109 match no bomb at all.
  */
 export function bombPlaced(
   session: Session,

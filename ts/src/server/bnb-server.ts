@@ -54,12 +54,24 @@ const DEFAULT_CHANNELS = [
   { name: '自由頻道 2', world: 2, capacity: 12 },
 ] as const;
 
+/**
+ * World-clock period. The reference advances rooms on a 0.05 s (20 Hz) loop, which is coarse
+ * against the client's 30 Hz simulation but enough for the two things the server owns: bomb fuses
+ * and bubble timeouts. Events are broadcast when they happen, so no cadence is imposed on them.
+ */
+export const WORLD_TICK_MS = 50;
+
 export class BnbServer {
   private readonly db;
   private readonly accounts: AccountStore;
   private readonly tickets = new Map<string, Ticket>();
   /** Interval that drops unredeemed tickets past their TTL; cleared on stop(). */
   private ticketSweep: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The world clock. Without it a round is inert: fuses never burn, a bubble never times out,
+   * and no match can ever be decided -- `tick()` exists but nothing was calling it.
+   */
+  private worldTick: ReturnType<typeof setInterval> | null = null;
   readonly login: TcpServer;
   readonly channel: TcpServer;
   readonly channelDispatcher: ChannelDispatcher;
@@ -229,10 +241,26 @@ export class BnbServer {
       if (dropped > 0) this.log(`swept ${dropped} expired ticket(s)`);
     }, 60_000);
     this.ticketSweep.unref?.();
+    // 20 Hz, matching the reference's 0.05 s loop. Coarser than the client's 30 Hz simulation on
+    // purpose: the server only has to resolve fuses and timeouts, and every authoritative event
+    // is broadcast when it happens rather than on a fixed cadence.
+    this.worldTick = setInterval(() => {
+      const now = Date.now();
+      const games = this.games;
+      if (games === null) return;
+      for (const room of this.channelDispatcher.relayRooms()) {
+        games.tick(room, now);
+      }
+    }, WORLD_TICK_MS);
+    this.worldTick.unref?.();
     return { loginPort: this.login.port, channelPort: this.channel.port, udpPort };
   }
 
   stop(): void {
+    if (this.worldTick !== null) {
+      clearInterval(this.worldTick);
+      this.worldTick = null;
+    }
     if (this.ticketSweep !== null) {
       clearInterval(this.ticketSweep);
       this.ticketSweep = null;
