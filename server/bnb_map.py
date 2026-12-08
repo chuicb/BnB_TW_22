@@ -643,7 +643,7 @@ class MapRepository:
         ]
         idx_path = os.path.join(root, f"{archive}.idx")
         with open(idx_path, "rb") as fp:
-            for ent in br.decode_nx_idx(fp.read()):
+            for ent in br.decode_nx_idx(fp.read(), br.IDX_IV.get(archive)):
                 self._entries[str(ent["name"])] = ent
 
     def _data(self) -> mmap.mmap:
