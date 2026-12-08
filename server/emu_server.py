@@ -343,6 +343,11 @@ class Session:
 # fallback below and the --map-id help text cannot disagree about what "the default" means.
 DEFAULT_MAP_ID = 298
 
+# Synthetic default for the channel roster's capacity field. Not a protocol constant: the
+# real value lives in an absent channel2_*.ssd. Exposed as --channel-capacity so an operator
+# can state the truth instead of inheriting a number this emulator made up.
+DEFAULT_CHANNEL_CAPACITY = 300
+
 GRID_ROWS = 13  # 0..12
 GRID_COLS = 15  # 0..14
 MAX_INST_ID = 250  # CObjectInstanceMan holds 250 instances (sub_585715 / sub_585780)
@@ -1066,7 +1071,9 @@ class BnBServer:
                  udp_port: Optional[int] = 8521,
                  force_resource_sync: bool = True, channel_name: str = "新手頻道 1",
                  allow_solo: bool = False, auto_start: bool = False,
-                 map_id: int = DEFAULT_MAP_ID):
+                 map_id: int = DEFAULT_MAP_ID,
+                 channel_capacity: int = DEFAULT_CHANNEL_CAPACITY,
+                 channel_plan: Optional[list] = None):
         self.redirect_ip = redirect_ip
         self.redirect_port = redirect_port
         self.login_ip = login_ip
@@ -1141,12 +1148,30 @@ class BnBServer:
         # Channel list pushed via S->C 10 / 76 (channel2_001.ssd LE payload, sub_5D3D3F).
         # Entry 0 uses the operator-configured --channel-name; population is computed live
         # from channel_sessions (never hardcoded 12/3/58/0).
-        self.channels = [
-            {"name": channel_name, "world": 1, "capacity": 300, "population": 0, "f37900": 1},
-            {"name": "新手頻道 2", "world": 1, "capacity": 300, "population": 0, "f37900": 1},
-            {"name": "自由頻道 1", "world": 2, "capacity": 300, "population": 0, "f37900": 0},
-            {"name": "自由頻道 2", "world": 2, "capacity": 300, "population": 0, "f37900": 0},
-        ]
+        # The channel roster is synthetic: the real client reads it from channel2_%03d.ssd,
+        # and CA.exe.c contains no channel names or capacities at all (grep for 新手/自由
+        # returns nothing). So these are invented, and inventing them silently is what makes
+        # them hardcoding rather than configuration. --channel-plan / --channel-capacity
+        # expose them, and the synthetic default announces itself at startup.
+        if channel_plan:
+            self.channels = [dict(rec) for rec in channel_plan]
+            for rec in self.channels:
+                rec.setdefault("capacity", channel_capacity)
+                rec.setdefault("population", 0)
+                rec.setdefault("f37900", 1 if rec.get("world", 1) == 1 else 0)
+            self.channel_plan_is_synthetic = False
+        else:
+            self.channels = [
+                {"name": channel_name, "world": 1, "capacity": channel_capacity,
+                 "population": 0, "f37900": 1},
+                {"name": "新手頻道 2", "world": 1, "capacity": channel_capacity,
+                 "population": 0, "f37900": 1},
+                {"name": "自由頻道 1", "world": 2, "capacity": channel_capacity,
+                 "population": 0, "f37900": 0},
+                {"name": "自由頻道 2", "world": 2, "capacity": channel_capacity,
+                 "population": 0, "f37900": 0},
+            ]
+            self.channel_plan_is_synthetic = True
         # Low byte = channel mode (sub_59DBD9): 43 = standard 8-slot open channel.
         self.channel_statuses = [CHANNEL_MODE_NORMAL] * len(self.channels)
         self._refresh_channels()
@@ -5995,6 +6020,9 @@ def main() -> None:
     ap.add_argument("--login-ip", default="127.0.0.1", help="IP written into multisvr.ssd sync")
     ap.add_argument("--redirect-ip", default=None, help="IP written into S->C 7 and S->C 135 (default: --login-ip)")
     ap.add_argument("--channel-name", default="新手頻道 1", help="channel title sent in S->C 16")
+    ap.add_argument("--channel-capacity", type=int, default=DEFAULT_CHANNEL_CAPACITY,
+                    help="capacity field for the synthetic channel roster (real value lives "
+                         "in an absent channel2_*.ssd; this is not a protocol constant)")
     ap.add_argument("--map-id", type=int, default=DEFAULT_MAP_ID,
                     help="default Fx.idx mapId (298 = Village00, 18 = Camp01)")
     ap.add_argument("--allow-solo", action="store_true", help="allow chief to start with 1 player")
@@ -6016,7 +6044,13 @@ def main() -> None:
                            redirect_ip=args.redirect_ip or args.login_ip, redirect_port=args.game_port,
                            udp_port=None if args.no_udp else args.udp_port,
                            force_resource_sync=not args.no_force_sync, channel_name=args.channel_name,
-                           allow_solo=args.allow_solo, auto_start=args.auto_start, map_id=args.map_id)
+                           allow_solo=args.allow_solo, auto_start=args.auto_start, map_id=args.map_id,
+                           channel_capacity=args.channel_capacity)
+        if server.channel_plan_is_synthetic:
+            LOG.warning("channel roster is SYNTHETIC (names/capacities invented by this "
+                        "emulator; CA.exe.c contains no channel names). capacity=%d. "
+                        "Override with --channel-capacity if the real channel2_*.ssd is known.",
+                        args.channel_capacity)
         server.fuse_fallback = max(0.0, args.fuse_fallback)
         server.bubble_timeout = max(0.0, args.bubble_timeout)
         login_srv, game_srv = await server.start_listeners(args.host)

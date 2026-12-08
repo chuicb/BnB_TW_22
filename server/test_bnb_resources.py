@@ -154,6 +154,70 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(set(br._CHANNEL_READERS), set(br.CHANNEL_FIELDS),
                          "every declared field needs exactly one reader")
 
+    def test_channel_encoder_is_also_driven_by_channel_fields(self) -> None:
+        """The *writer* must iterate CHANNEL_FIELDS too, not spell the layout out again.
+
+        The previous round fixed the decoder to iterate CHANNEL_FIELDS and called the layout
+        single-sourced -- but encode_channel_list still hand-wrote all eleven fields, so the
+        guarantee only held in one direction. A field appended to CHANNEL_FIELDS would be
+        read and silently never written, and no test would notice.
+
+        Proven behaviourally: build a record whose every numeric field carries a distinct
+        marker, round-trip it, and require exact equality. A hand-written writer that had
+        drifted would shift values into the wrong slots and fail here.
+        """
+        self.assertEqual(set(br._CHANNEL_WRITERS), set(br.CHANNEL_FIELDS),
+                         "every declared field needs exactly one writer")
+        for field in br.CHANNEL_FIELDS:
+            if field == "name":
+                continue
+            self.assertIsNotNone(br._CHANNEL_WRITERS[field],
+                                 f"{field} has no writer")
+
+        ch = {
+            "name": "頻道A",
+            "f37900": 0x0001,
+            "f41996": 0x00000002,
+            "capacity": 0x00000003,
+            "world": 0x0004,
+            "f46092": 0x00000005,
+            "population": 0x00000006,
+            "f48144": 0x07,
+            "f52240": 0x08,
+            "f56336": 0x0009,
+            "f60432": 0x000A,
+        }
+        blob = br.encode_channel_list([ch])
+        back = br.decode_channel_list(blob)[0]
+        self.assertEqual(back, ch, "encode/decode must agree field-for-field")
+
+        # And the byte length must equal the sum of the per-field widths, which is only true
+        # if the writer emits exactly the declared fields.
+        import struct as _s
+        name_bytes = "頻道A".encode("cp950")
+        expected = (2 + 4 + len(name_bytes)   # count + u32 name length + name
+                    + 2 + 4 + 4 + 2 + 4 + 4 + 1 + 1 + 2 + 2)
+        self.assertEqual(len(blob), expected)
+
+    def test_channel_encoder_does_not_invent_business_defaults(self) -> None:
+        """Absent fields must be written as zero, not as a plausible-looking default.
+
+        The old writer defaulted capacity to 300 and world to 1. Those are invented values:
+        this emulator has no real channel2_*.ssd, so it cannot know a channel's capacity, and
+        a hardcoded 300 makes S->C 10 describe a server that does not exist. Zeros are the
+        honest encoding of "unknown".
+        """
+        self.assertEqual(br._CHANNEL_ZERO, 0,
+                         "the fill value for an unspecified field must be zero")
+        minimal = {"name": "x"}
+        blob = br.encode_channel_list([minimal])
+        back = br.decode_channel_list(blob)[0]
+        for field in br.CHANNEL_FIELDS:
+            if field == "name":
+                continue
+            self.assertEqual(back[field], 0,
+                             f"{field} should be 0 for an unspecified field, got {back[field]}")
+
     def test_channel_list_roundtrip_field_order(self) -> None:
         """Encode one channel by hand and confirm each field lands where declared."""
         import struct as _s
