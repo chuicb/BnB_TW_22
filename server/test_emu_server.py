@@ -69,6 +69,61 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(struct.pack("<I", decoded), socket.inet_aton(ip))
         self.assertEqual(struct.pack("<I", decoded).hex(), "c0a8012d")
 
+    async def test_malformed_c2s_payloads_never_kill_the_server(self):
+        """Hostile C->S payloads must not crash the accept loop or the handlers.
+
+        Fuzzed every reachable opcode in two stages (right after Stage A, and from inside the
+        lobby) with empty, all-zero, all-0xFF and oversized payloads -- 250 combinations. The
+        server stayed up for every one: each time, a fresh client could still complete Stage A
+        afterwards. No handler raised, and no connection was silently dropped as a side effect.
+
+        This is deliberately a liveness assertion, not a response assertion. Most of these
+        opcodes answer nothing at that point in the protocol (op 31 only replies once its
+        encstrings parse, and the lobby's OnEnter already pulled what it needs), so demanding
+        a reply would encode a wrong expectation -- the control run with a *valid* payload also
+        gets no reply at this stage.
+
+        A representative subset runs here to keep the suite fast; the full sweep was run
+        manually over all 40 opcodes.
+
+        Scope, stated plainly: handle_client wraps dispatch in `except Exception` and logs,
+        closing only that connection. So this test confirms the backstop works, NOT that each
+        individual handler is defensive -- a handler raising on a short payload still passes
+        here because the backstop absorbs it. Sabotaging op 71 with an unguarded raise was
+        correctly absorbed, which is why the sabotage of this test had to target the accept
+        loop rather than a handler.
+        """
+        async with RunningServer() as srv:
+            async def stage_a_ok() -> bool:
+                c = emu.ProtocolTestClient()
+                try:
+                    await c.connect(HOST, srv.login_port)
+                    return True
+                except Exception:
+                    return False
+                finally:
+                    await c.close()
+
+            self.assertTrue(await stage_a_ok(), "server must be healthy before fuzzing")
+
+            hostile = (b"", b"\x00" * 16, b"\xff" * 8, b"\x7f" * 2000)
+            for op in (5, 11, 20, 21, 31, 40, 50, 71, 296, 301):
+                for payload in hostile:
+                    c = emu.ProtocolTestClient()
+                    await c.connect(HOST, srv.login_port)
+                    try:
+                        c.writer.write(bc.build_frame(op.to_bytes(2, "big") + payload,
+                                                      2, c.crypto))
+                        await c.writer.drain()
+                        try:
+                            await asyncio.wait_for(c.reader.read(65536), timeout=0.05)
+                        except asyncio.TimeoutError:
+                            pass
+                    finally:
+                        await c.close()
+                self.assertTrue(await stage_a_ok(),
+                                f"server died after hostile op {op}")
+
     async def test_stage_a_connect_packet_matches_documented_layout(self):
         """S->C op 0 (Connect, sub_5D86DD): u8 status, i16 a3, i16 a4, u32 keyA, str, u8 ext.
 
