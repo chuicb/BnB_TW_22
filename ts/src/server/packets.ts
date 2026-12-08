@@ -103,7 +103,7 @@ export interface ProfileWire {
  * The offsets in the comments are the client's field offsets, not wire offsets; they are
  * carried over so a future reverification can match them against the struct.
  */
-function writeCuserSummary(w: PacketWriter, p: ProfileWire): void {
+export function writeCuserSummary(w: PacketWriter, p: ProfileWire): void {
   w.string(sanitizeText(p.nick, 32));      // +8  nick
   w.u8(Math.max(1, Math.min(255, p.grade))); // +36 grade
   w.u8(0);                                  // +48
@@ -381,4 +381,135 @@ export function roundStart(session: Session, init: RoundStartInit): void {
     }
   }
   session.send(w);
+}
+
+/**
+ * S->C 109 map select ack (sub_4D24E7): `u16 mapId, u32 group`.
+ *
+ * Sent right before the load request; the client uses the group to pick the map's rule set
+ * (team count, item behaviour).
+ */
+export function mapSelected(session: Session, mapId: number, group: number): void {
+  session.send(new PacketWriter(109, S2C_MODE).u16(mapId & 0xffff).u32(group >>> 0));
+}
+
+/** S->C 182 load request: empty body; the client replies with C->S 145/150. */
+export function loadRequest(session: Session): void {
+  session.send(new PacketWriter(182, S2C_MODE));
+}
+
+/** S->C 136 player load done: `u8 slot`, so other clients can show the progress tick. */
+export function playerLoadDone(session: Session, slot: number): void {
+  session.send(new PacketWriter(136, S2C_MODE).u8(slot & 0xff));
+}
+
+export interface SlotSpawn {
+  readonly slot: number;
+  /** `0xFF` marks an empty slot; sub_4D2A35 requires the "empty" sentinel for absent players. */
+  readonly spawnIndex: number;
+  readonly charId: number;
+  readonly team: number;
+}
+
+export interface MapLoadInit {
+  readonly slots: ReadonlyArray<SlotSpawn>;
+  /** CItemBoxOwner+8 seed for every box pre-assignment; server picks it. */
+  readonly itemSeed: number;
+  readonly mapId: number;
+  readonly mapName: string;
+  readonly group: number;
+  readonly f2002: number;
+}
+
+/** Empty-slot sentinel used in the S->C 113 slot table. */
+export const SLOT_EMPTY = 0xff;
+
+/**
+ * S->C 113 map load (sub_4D1F55 and friends).
+ *
+ * Three parts, in order: a per-slot block, the item seed and map identity, then spawn/team
+ * indices. Two details are load-bearing:
+ *
+ *   * the slot block always covers eight slots. An empty slot writes `u8 1` followed by a raw
+ *     three-byte block, while an occupied slot writes `u8 0` and a full CUser summary -- the
+ *     client branches on that first byte, so a short block desynchronises everything after it.
+ *   * the spawn table also covers eight slots, and an empty slot must carry `0xFF` in the
+ *     spawn and char fields *and* `0xFFFFFFFF` in the trailing u32: sub_4D2A35 checks
+ *     `f489 != -1` to decide occupied-vs-empty.
+ *
+ * `itemSeed` is chosen by the server so that the server and every client pre-compute the same
+ * box contents; the client never picks it.
+ */
+export function mapLoad(session: Session, init: MapLoadInit, profiles: ReadonlyMap<number, ProfileWire>): void {
+  const w = new PacketWriter(113, S2C_MODE);
+
+  // 1) Slot table: exactly eight entries.
+  for (let s = 0; s < 8; s++) {
+    const slot = init.slots.find((x) => x.slot === s);
+    if (slot === undefined) {
+      w.u8(1); // non-zero: the client reads only the following raw block
+      w.raw(new Uint8Array([0, 0, 0]));
+      continue;
+    }
+    const profile = profiles.get(s);
+    if (profile === undefined) throw new Error(`S->C 113: slot ${s} has no profile`);
+    w.u8(0);
+    w.u32(0); // uid is written by the caller's CUser copy; kept zero here like the reference
+    writeCuserSummary(w, profile);
+    w.raw(slotBitsOf(slot));
+    w.u8(0);
+    w.string('');
+    w.u32(0);
+    writeEmptyAccessories(w);
+  }
+
+  // 2) Item seed and map identity.
+  w.u32(init.itemSeed >>> 0);
+  w.u16(init.mapId & 0xffff);
+  w.string(init.mapName);
+
+  // 3) Map group and per-slot spawn/team indices.
+  w.u32(init.group >>> 0);
+  w.u8(init.f2002 & 0xff);
+  w.u8(0);
+  w.u8(8); // spawn count: emit all eight slots so sub_4D2A35 sees a complete table
+  for (let s = 0; s < 8; s++) {
+    const slot = init.slots.find((x) => x.slot === s);
+    if (slot === undefined) {
+      w.u8(s).u8(SLOT_EMPTY).u8(SLOT_EMPTY).u8(SLOT_EMPTY).u8(0).u32(0xffffffff);
+    } else {
+      w.u8(s)
+        .u8(slot.spawnIndex & 0xff)
+        .u8(slot.charId & 0xff)
+        .u8(slot.team & 0xff)
+        .u8(0)
+        .u32(0);
+    }
+  }
+
+  // 4) ESFN script. Absent script is a single zero byte, not an omitted field.
+  w.u8(0);
+  session.send(w);
+}
+
+/** The three-byte slot bitfield used inside S->C 113, built from a `SlotSpawn`. */
+function slotBitsOf(slot: SlotSpawn): Uint8Array {
+  // bit 0 of byte 0 is "ready/chief" and is always clear here: a loading player is neither.
+  // Keeping the same layout as S->C 102 avoids a second, subtly different encoding.
+  const out = new Uint8Array(3);
+  out[1] = slot.charId & 0x3f;
+  out[2] = slot.team & 0x1f;
+  return out;
+}
+
+/** S->C 153 return to prepare (sub_4F2D1A -> stage 12): `u8, u32, u8, u16, u8`. */
+export function returnToPrepare(session: Session, init: { slot: number; leaveUid: number }): void {
+  session.send(
+    new PacketWriter(153, S2C_MODE).u8(0xff).u32(init.leaveUid >>> 0).u8(0).u16(0).u8(0x80 | (init.slot & 0x7f)),
+  );
+}
+
+/** S->C 157 mid-game room sync: the room info the client shows when returning to prepare. */
+export function midGameSync(session: Session, room: Room): void {
+  roomInfo(session, room);
 }

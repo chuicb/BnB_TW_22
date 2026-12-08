@@ -278,10 +278,15 @@ export interface PreAssignedItem {
 }
 
 export interface DropPlan {
-  /** Every box cell's pre-assigned drop, at load time. */
-  readonly boxItems: ReadonlyMap<string, PreAssignedItem>;
-  /** Empty cells that carry a deterministic/rolled ItemSpot. */
-  readonly groundItems: ReadonlyMap<string, PreAssignedItem>;
+  /**
+   * Every box cell's pre-assigned drop, at load time.
+   *
+   * Mutable on purpose: the planner produces it as a snapshot, but the round consumes entries
+   * as boxes break and items are picked up, and that consumption *is* the world state.
+   */
+  readonly boxItems: Map<string, PreAssignedItem>;
+  /** Empty cells that carry a deterministic/rolled ItemSpot. Mutability as above. */
+  readonly groundItems: Map<string, PreAssignedItem>;
   readonly nextInstId: number;
   readonly lcgState: number;
   /** Length of the non-0xFF prefix of the 32,768-byte table. */

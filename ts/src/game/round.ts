@@ -1,0 +1,349 @@
+/**
+ * Authoritative round state for one room.
+ *
+ * This is the piece that makes the server authoritative: the world lives here, and client
+ * actions are requests to modify it. Everything is advanced by explicit calls rather than by
+ * a timer, so a test can drive a whole match deterministically.
+ *
+ * The lifecycle the client actually follows is:
+ *
+ *   prepare --(all ready, chief starts)--> game_loading --(every player acks S->C 182)--> game
+ *   game --(one side left / timer)--> prepare
+ *
+ * Skipping `game_loading` is not an option: the client will not enter the match until it has
+ * received S->C 113 with the real map and then acked the load, and it will not start until
+ * S->C 135 arrives. Sending 135 early leaves players on a blank loading screen.
+ */
+import { computeBlast, cellKey, flameCells, type BlastBomb, type BlastMap, type BlastTileDirections } from './blast.ts';
+import { PlayerLoadout, applyPickup, type PickupItem, type ShipTable } from './loadout.ts';
+import { planMapDrops, type DropPlan, type ItemCatalog } from './items.ts';
+import { blastDirs as tileBlastDirs, directional as tileDirectional, spawnPx, type MapData } from './map.ts';
+import type { BomberCatalog } from './items.ts';
+
+/** How long a placed bomb waits before exploding, in milliseconds. */
+export const BOMB_FUSE_MS = 2500;
+/**
+ * Extra delay before a *thrown* bomb arms, so it lands before it can explode. Without this a
+ * throw across the map detonates mid-air.
+ */
+export const THROWN_FUSE_MS = 3000;
+
+export interface PlacedBomb {
+  readonly bombKey: number;
+  readonly ownerSlot: number;
+  row: number;
+  col: number;
+  readonly power: number;
+  readonly shape: number;
+  readonly lineDir: number;
+  readonly solidSquare: boolean;
+  readonly ringPower: number;
+  readonly remote: boolean;
+  /** Wall-clock deadline in ms, on the same timeline as `now`. */
+  explodeAt: number;
+  exploded: boolean;
+}
+
+export interface BombPlacement {
+  readonly bombKey: number;
+  readonly ownerSlot: number;
+  readonly row: number;
+  readonly col: number;
+  readonly power: number;
+  readonly shape?: number;
+  readonly lineDir?: number;
+  readonly solidSquare?: boolean;
+  readonly ringPower?: number;
+  readonly remote?: boolean;
+  readonly thrown?: boolean;
+}
+
+export interface RoundPlayer {
+  readonly slot: number;
+  readonly uid: number;
+  readonly charId: number;
+  readonly team: number;
+  readonly loadout: PlayerLoadout;
+  row: number;
+  col: number;
+  alive: boolean;
+  trapped: boolean;
+}
+
+export class RoundError extends Error {}
+
+/**
+ * One match.
+ *
+ * The player cells are authoritative: a client's reported position is only ever used to
+ * *validate* a request (is that bomb placement adjacent to you?), never as the source of
+ * truth. Trusting a client position lets a player place bombs anywhere.
+ */
+export class Round {
+  readonly players = new Map<number, RoundPlayer>();
+  readonly bombs = new Map<number, PlacedBomb>();
+  /** Drops pre-assigned at load time, keyed by cell. */
+  drops!: DropPlan;
+  readonly map: MapData;
+  readonly itemSeed: number;
+  private nextBombKey = 0;
+  /** Cached passable-tile direction table, built once because it never changes mid-round. */
+  private readonly passable: Map<string, BlastTileDirections>;
+  private readonly blastMap: BlastMap;
+
+  constructor(init: {
+    map: MapData;
+    itemSeed: number;
+    players: ReadonlyArray<{ slot: number; uid: number; charId: number; team: number; loadout: PlayerLoadout }>;
+    catalog: ItemCatalog;
+  }) {
+    this.map = init.map;
+    this.itemSeed = init.itemSeed >>> 0;
+    for (const p of init.players) {
+      const spawn = init.map.spawns[p.slot % Math.max(1, init.map.spawns.length)];
+      const [px, py] = spawn === undefined ? [0, 0] : spawnPx(spawn);
+      this.players.set(p.slot, {
+        slot: p.slot,
+        uid: p.uid,
+        charId: p.charId,
+        team: p.team,
+        loadout: p.loadout,
+        row: Math.floor(py / 40),
+        col: Math.floor(px / 40),
+        alive: true,
+        trapped: false,
+      });
+    }
+    this.passable = buildPassableTable(init.map);
+    this.blastMap = {
+      width: init.map.width,
+      height: init.map.height,
+      staticCells: init.map.staticCells,
+      objectStaticCells: buildBlastBlockers(init.map),
+    };
+    this.drops = planMapDrops(init.map, init.catalog, this.itemSeed);
+  }
+
+  get width(): number {
+    return this.map.width;
+  }
+
+  get height(): number {
+    return this.map.height;
+  }
+
+  /** Cells that currently stop a blast: object statics plus unbroken boxes. */
+  private objectBlockers(): Set<string> {
+    const out = new Set<string>(this.map.objectStaticCells);
+    for (const key of this.drops.boxItems.keys()) out.add(key);
+    return out;
+  }
+
+  /**
+   * Place a bomb on behalf of a player.
+   *
+   * Validation mirrors the client's own checks, in the order the reference applies them:
+   * the requester must be alive and untrapped, the target cell must be in bounds and free of
+   * blockers or other bombs, the player must be within one cell of the target, and the
+   * player's live bomb count must be under their capacity. Skipping the last check is the
+   * classic bug: a client can retransmit and exceed its own limit.
+   */
+  placeBomb(p: BombPlacement, now: number): PlacedBomb {
+    const player = this.players.get(p.ownerSlot);
+    if (player === undefined) throw new RoundError(`unknown slot ${p.ownerSlot}`);
+    if (!player.alive) throw new RoundError('slot is dead');
+    if (player.trapped) throw new RoundError('slot is trapped');
+    if (p.row < 0 || p.row >= this.height || p.col < 0 || p.col >= this.width) {
+      throw new RoundError('cell out of bounds');
+    }
+    // A duplicate bomb key is a retransmission: acknowledge the existing bomb, do not clone.
+    const existing = this.bombs.get(p.bombKey);
+    if (existing !== undefined) return existing;
+
+    const key = cellKey(p.row, p.col);
+    if (this.map.staticCells.has(key)) throw new RoundError('cell is a static wall');
+    if (this.bombsAt(p.row, p.col).length > 0) throw new RoundError('cell already has a bomb');
+    if (Math.max(Math.abs(player.row - p.row), Math.abs(player.col - p.col)) > 1) {
+      throw new RoundError('placement is not adjacent to the player');
+    }
+    const live = this.liveBombCount(p.ownerSlot, p.remote === true);
+    const cap = p.remote === true ? 114 : player.loadout.bombs;
+    if (live >= cap) throw new RoundError(`bomb pool full (${live}/${cap})`);
+
+    const bomb: PlacedBomb = {
+      bombKey: p.bombKey,
+      ownerSlot: p.ownerSlot,
+      row: p.row,
+      col: p.col,
+      power: Math.max(1, Math.min(15, p.power)),
+      shape: p.shape ?? 0,
+      lineDir: p.lineDir ?? 0,
+      solidSquare: p.solidSquare ?? false,
+      ringPower: p.ringPower ?? 0,
+      remote: p.remote === true,
+      explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : BOMB_FUSE_MS),
+      exploded: false,
+    };
+    this.bombs.set(bomb.bombKey, bomb);
+    this.nextBombKey = Math.max(this.nextBombKey, bomb.bombKey + 1);
+    return bomb;
+  }
+
+  liveBombCount(ownerSlot: number, remote = false): number {
+    let n = 0;
+    for (const b of this.bombs.values()) {
+      if (b.ownerSlot === ownerSlot && !b.exploded && b.remote === remote) n++;
+    }
+    return n;
+  }
+
+  bombsAt(row: number, col: number): PlacedBomb[] {
+    const out: PlacedBomb[] = [];
+    for (const b of this.bombs.values()) {
+      if (!b.exploded && b.row === row && b.col === col) out.push(b);
+    }
+    return out;
+  }
+
+  /**
+   * Explode every bomb whose fuse has elapsed, chaining as the blast rules dictate.
+   *
+   * Returns the bombs that went off this tick, in ignition order, so the caller can broadcast
+   * exactly one S->C per bomb rather than one per arm of the blast.
+   */
+  tickExplosions(now: number): PlacedBomb[] {
+    const due = [...this.bombs.values()].filter((b) => !b.exploded && b.explodeAt <= now);
+    if (due.length === 0) return [];
+
+    const seeds: BlastBomb[] = due.map((b) => ({
+      bombKey: b.bombKey,
+      row: b.row,
+      col: b.col,
+      power: b.power,
+      shape: b.shape,
+      lineDir: b.lineDir,
+      solidSquare: b.solidSquare,
+      ringPower: b.ringPower,
+    }));
+    const others = new Map<string, BlastBomb>();
+    for (const b of this.bombs.values()) {
+      if (b.exploded || due.includes(b)) continue;
+      others.set(cellKey(b.row, b.col), {
+        bombKey: b.bombKey,
+        row: b.row,
+        col: b.col,
+        power: b.power,
+        shape: b.shape,
+        lineDir: b.lineDir,
+        solidSquare: b.solidSquare,
+        ringPower: b.ringPower,
+      });
+    }
+    const result = computeBlast(seeds, others, { ...this.blastMap, objectStaticCells: this.objectBlockers() }, this.passable);
+
+    const ignited: PlacedBomb[] = [];
+    for (const key of result.ignitedKeys) {
+      const bomb = this.bombs.get(key);
+      if (bomb === undefined || bomb.exploded) continue;
+      bomb.exploded = true;
+      ignited.push(bomb);
+    }
+    // Apply kills and box damage only after every bomb has expanded: a box that is destroyed
+    // mid-expansion would otherwise stop shielding a bomb behind it, which the reference does
+    // not do (sub_4E6AB4 handles visited==2 last).
+    this.applyFlames(flameCells(result), result);
+    return ignited;
+  }
+
+  /** Kill players standing in flame and break boxes that were hit. */
+  private applyFlames(flames: ReadonlySet<string>, result: { visited: ReadonlyMap<string, number> }): void {
+    for (const [key, value] of result.visited) {
+      if (value !== 2) continue;
+      // Only boxes are destructible; static walls report value 2 as well but carry no drop.
+      if (!this.drops.boxItems.has(key)) continue;
+      this.drops.boxItems.delete(key);
+    }
+    for (const player of this.players.values()) {
+      if (!player.alive) continue;
+      if (flames.has(cellKey(player.row, player.col))) {
+        player.alive = false;
+        this.scatterOnDeath(player);
+      }
+    }
+  }
+
+  /** Death releases pool ownership only; stats are untouched (see `releaseItem`). */
+  private scatterOnDeath(player: RoundPlayer): void {
+    player.trapped = false;
+    player.loadout.activeType = -1;
+    player.loadout.activeCount = 0;
+  }
+
+  /** Remaining players on the winning side, or null while the match is undecided. */
+  winner(): number | null {
+    const alive = [...this.players.values()].filter((p) => p.alive);
+    if (alive.length > 1) return null;
+    if (alive.length === 0) return -1; // draw
+    return alive[0]!.team;
+  }
+
+  /** Pick up the item on a cell, if there is one. */
+  pickup(slot: number, catalog: ItemCatalog, ships: ShipTable, now: number): { item: PickupItem; changes: readonly string[] } | null {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive) return null;
+    const key = cellKey(player.row, player.col);
+    const drop = this.drops.groundItems.get(key);
+    if (drop === undefined) return null;
+    const attr = catalog.get(drop.typeId);
+    if (attr === undefined) return null;
+    this.drops.groundItems.delete(key);
+    const r = applyPickup(player.loadout, attr, { ships, now });
+    return { item: attr, changes: r.changes };
+  }
+
+  /**
+   * Move a player one cell, refusing walls, unbroken boxes and off-grid steps.
+   *
+   * The client predicts its own movement, so this is a *check*, not a source of truth: a
+   * rejected move is corrected by the next position sync rather than by an explicit nack.
+   */
+  move(slot: number, toRow: number, toCol: number): boolean {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive) return false;
+    if (toRow < 0 || toRow >= this.height || toCol < 0 || toCol >= this.width) return false;
+    const key = cellKey(toRow, toCol);
+    if (this.map.staticCells.has(key)) return false;
+    if (this.drops.boxItems.has(key)) return false;
+    if (this.bombsAt(toRow, toCol).length > 0) return false;
+    player.row = toRow;
+    player.col = toCol;
+    return true;
+  }
+}
+
+/**
+ * The +98616 blocker layer: object statics plus every unbroken box.
+ *
+ * Boxes are *not* in the map's object-static set because they can break; the round owns that
+ * dynamic part, which is why this is rebuilt rather than reused directly.
+ */
+function buildBlastBlockers(map: MapData): Set<string> {
+  const out = new Set<string>(map.objectStaticCells);
+  for (const key of map.boxes.keys()) out.add(key);
+  return out;
+}
+
+/** Direction masks for the passable tiles on this map, in the shape the blast walker wants. */
+function buildPassableTable(map: MapData): Map<string, BlastTileDirections> {
+  const out = new Map<string, BlastTileDirections>();
+  for (const [key, info] of map.passableTiles) {
+    if (!tileDirectional(info)) continue;
+    out.set(key, { directional: true, blastDirs: tileBlastDirs(info) });
+  }
+  return out;
+}
+
+/** Builder so a caller does not have to know how a loadout is derived from the row. */
+export function makeLoadout(bombers: BomberCatalog, charId: number): PlayerLoadout {
+  return PlayerLoadout.fromBomber(bombers.get(charId), charId);
+}
