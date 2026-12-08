@@ -462,11 +462,17 @@ export class ChannelDispatcher implements Dispatcher {
           this.log(`[${session.peer}] op113 slot nibble rejected: got=${slot} actual=${session.slot}`);
           return;
         }
-        // The coordinates are pixel space on a 640x520 stage; anything outside it is garbage and
-        // would otherwise be divided into a cell index on the far side of the map.
-        if (px >= 640 || py >= 520) {
-          this.log(`[${session.peer}] op113 position out of range: ${px},${py}`);
-          return;
+        // Pixel space, bounded by the *grid* rather than by a hardcoded stage size: the
+        // reference allows up to (cols+1)*40 by (rows+1)*40, one cell of slack past the last
+        // cell. Anything beyond that would divide into a cell off the far side of the map.
+        const round = this.games.roundOf(room);
+        if (round !== null) {
+          const maxPx = (round.map.width + 1) * 40;
+          const maxPy = (round.map.height + 1) * 40;
+          if (px >= maxPx || py >= maxPy) {
+            this.log(`[${session.peer}] op113 position out of range: ${px},${py} (max ${maxPx}x${maxPy})`);
+            return;
+          }
         }
         this.games.playerAction(room, session, { act, px, py, reader: r });
         return;
