@@ -741,3 +741,95 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     guest.end();
   });
 });
+
+describe('C->S 125 / 126 and the relay acts', () => {
+  async function twoUp(tag: string) {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `${tag}A`);
+    const guest = await joinRoom(ports, `${tag}B`, roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    return { chief, guest, round: gamesOf(room.roomId).round, room };
+  }
+
+  test('125 is recorded and deduplicated, never forwarded', async () => {
+    const { chief, guest, room } = await twoUp('diag');
+    // Send the same report twice: the second must not be recorded again.
+    for (let i = 0; i < 2; i += 1) {
+      chief.send(new PacketWriter(125, 2).u8(2).u8(6).u8(0).u8(9));
+    }
+    // Give both sends time to be dispatched before asserting.
+    await Bun.sleep(120);
+    const reports = (server!.channelDispatcher as unknown as {
+      games: { boxReports: Map<number, Set<string>> };
+    }).games.boxReports.get(room.roomId);
+    expect(reports?.size).toBe(1);
+    expect([...reports!]).toEqual(['0:2:6:9']);
+    // A diagnostic is not a broadcast: neither client sees a game packet from it.
+    expect(chief.has(144)).toBe(false);
+    expect(guest.has(144)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('126 logs the contact but changes nothing and sends nothing', async () => {
+    const { chief, guest, round } = await twoUp('ghost');
+    const p = round.players.get(0)!;
+    chief.send(new PacketWriter(126, 2).u8(3));
+    await Bun.sleep(120);
+    // The client sends 113 act=2 / act=4 itself; the server must not pre-empt it.
+    expect(p.trapped).toBe(false);
+    expect(p.alive).toBe(true);
+    expect(chief.has(144)).toBe(false);
+    expect(guest.has(144)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('126 with an out-of-range ghost slot is ignored', async () => {
+    const { chief, guest, round } = await twoUp('ghostbad');
+    chief.send(new PacketWriter(126, 2).u8(9));
+    await Bun.sleep(120);
+    expect(round.players.get(0)!.trapped).toBe(false);
+    expect(guest.has(144)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('act 5 relays its entries to the others only', async () => {
+    const { chief, guest } = await twoUp('act5');
+    chief.send(
+      new PacketWriter(113, 2).u8(0x50).u16(0).u16(0)
+        .u8(2).u8(1).u16(100).u16(200).u8(0).u16(300).u16(400),
+    );
+    const { pkt } = await guest.until(144);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0x50);
+    r.u16(); r.u16();
+    expect(r.u8()).toBe(2);
+    expect([r.u8(), r.u16(), r.u16()]).toEqual([1, 100, 200]);
+    expect([r.u8(), r.u16(), r.u16()]).toEqual([0, 300, 400]);
+    expect(r.remaining).toBe(0);
+    expect(chief.has(144)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('act 7 relays as a bare header', async () => {
+    const { chief, guest } = await twoUp('act7');
+    chief.send(new PacketWriter(113, 2).u8(0x70).u16(80).u16(120));
+    const { pkt } = await guest.until(144);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0x70);
+    expect(r.u16()).toBe(80);
+    expect(r.u16()).toBe(120);
+    expect(r.remaining).toBe(0);
+    chief.end();
+    guest.end();
+  });
+});

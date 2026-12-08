@@ -394,6 +394,26 @@ export class ChannelDispatcher implements Dispatcher {
         this.games.drillBox(room, session, { row, col, direction: packed & 0x03 });
         return;
       }
+      case 125: {
+        // Box-interaction diagnostic: u8 a2, u8 a3, u8 slot, u8 a4. Recorded only.
+        if (r.remaining < 4) return;
+        const a2 = r.u8();
+        const a3 = r.u8();
+        const slot = r.u8();
+        const a4 = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        this.games.boxDiag(room, session, { a2, a3, slot, a4 });
+        return;
+      }
+      case 126: {
+        // Ghost contact: u8 ghostSlot, one-way (there is no S->C 126).
+        const ghostSlot = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        this.games.ghostContact(room, session, ghostSlot);
+        return;
+      }
       case 120: {
         // Dart throw: u8 flag; flag == 0 is followed by u16 x, u16 y, u8 dir, u16 dist, and
         // flag == 1 is the bodyless control form. The reference also reads a client duration,

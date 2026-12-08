@@ -656,9 +656,26 @@ export class GameChannels {
         if (winner !== null) this.finishRound(room, winner);
         return;
       }
+      case 5: {
+        // Position sync for a group of slots. Pure relay: the tail is `u8 n` followed by
+        // n*{u8 slot, u16 x, u16 y}, and the server does not arbitrate it.
+        const n = msg.reader.u8();
+        if (n > 8 || msg.reader.remaining < n * 5) return; // more slots than exist, or truncated
+        const entries = Array.from({ length: n }, () => ({
+          slot: msg.reader.u8(),
+          x: msg.reader.u16(),
+          y: msg.reader.u16(),
+        }));
+        broadcast({ act: 5, entries });
+        return;
+      }
+      case 7:
       case 8: {
-        // SetPos: already applied above, and the client's case 8 reads nothing.
-        broadcast({ act: 8 });
+        // SetPos. The client's cases 7 and 8 read nothing, so the body is the bare header;
+        // the sender has already applied its own move.
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive) return;
+        broadcast({ act: msg.act });
         return;
       }
       case 9: {
@@ -854,6 +871,60 @@ export class GameChannels {
         col: msg.col,
       });
     }
+  }
+
+  /**
+   * C->S 125: box-interaction diagnostic. Recorded and deduplicated per room, never forwarded.
+   *
+   * The client sends this when its local box state disagrees with the map's; it is a desync
+   * report, not a command. Deduplicating matters because retransmissions would otherwise fill
+   * the log with the same line, and the room's set is capped so a hostile client cannot grow it
+   * without bound.
+   */
+  boxDiag(
+    room: Room,
+    session: Session,
+    msg: { a2: number; a3: number; slot: number; a4: number },
+  ): void {
+    const key = `${msg.slot & 0x0f}:${msg.a2}:${msg.a3}:${msg.a4}`;
+    if (this.boxReports.get(room.roomId)?.has(key) === true) return;
+    let set = this.boxReports.get(room.roomId);
+    if (set === undefined) {
+      set = new Set<string>();
+      this.boxReports.set(room.roomId, set);
+    }
+    set.add(key);
+    if (set.size > 256) set.clear();
+    this.deps.log(
+      `[${session.peer}] op125 box diag sender=${session.slot} payload=(${msg.a2},${msg.a3},${msg.slot},${msg.a4})`,
+    );
+  }
+
+  /** Per-room C->S 125 dedup sets. */
+  private readonly boxReports = new Map<number, Set<string>>();
+
+  /**
+   * C->S 126: an untrapped player touched a ghost.
+   *
+   * Validation and a log line, and nothing else. This one is easy to over-implement, so the
+   * shape of the reference matters: the client has *already* reacted locally before sending
+   * this, and it then sends the state change itself -- C->S 113 act=2 when mounted, act=4
+   * (instant death, no bubble phase) when not. Applying either here as well would double it:
+   * the bubble would be entered twice and the death reported twice.
+   *
+   * It is also one-way: `CGameStage::sub_4F672F` has no S->C 126 case at all, so there is no
+   * acknowledgement to send and no target to name.
+   */
+  ghostContact(room: Room, session: Session, ghostSlot: number): void {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return;
+    const player = g.round.players.get(session.slot);
+    if (player === undefined || !player.alive || player.trapped) return;
+    if (ghostSlot >= 8) {
+      this.deps.log(`[${session.peer}] op126 out-of-range ghostSlot=${ghostSlot} from slot=${session.slot}`);
+      return;
+    }
+    this.deps.log(`[${session.peer}] op126 ghost contact slot=${session.slot} ghostSlot=${ghostSlot}`);
   }
 
   /**
