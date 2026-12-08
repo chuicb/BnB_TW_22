@@ -565,6 +565,54 @@ export function bombPlaced(
 }
 
 /**
+ * S->C 137 bomb batch update (sub_4EC8CB): `u8 count, count * {u16 bombKey, u8 kind[, u32 val]}`.
+ *
+ * kind 1 means "detonate now" (sub_442387(bomb, -1)); kind 0 carries a u32 and goes through
+ * sub_4E6AB4's brick-breaking path. The reference writes batches of at most 255 because the
+ * count is a single byte.
+ */
+export const BOMB_BATCH_MAX = 255;
+
+export function bombBatch(
+  session: Session,
+  entries: ReadonlyArray<{ bombKey: number; kind: number; val?: number }>,
+): void {
+  for (let start = 0; start < entries.length; start += BOMB_BATCH_MAX) {
+    const chunk = entries.slice(start, start + BOMB_BATCH_MAX);
+    const w = new PacketWriter(137, S2C_MODE);
+    w.u8(chunk.length & 0xff);
+    for (const e of chunk) {
+      w.u16(e.bombKey & 0xffff).u8(e.kind & 0xff);
+      if (e.kind === 0) w.u32((e.val ?? 0) >>> 0);
+    }
+    session.send(w);
+  }
+}
+
+/**
+ * S->C 141 authoritative pickup (sub_4ECAAA): `u8 slot, u8 instId, u8 typeId`.
+ *
+ * Two extra bytes follow when the item is a Lucci/Treasure award (`fields[1] == 0` and
+ * `fields[2]` is 97 or 99): `(multiplier, pcroomFlag)`. The client *always* reads them on that
+ * path, so sending (0, 0) there multiplies the award by zero -- the multiplier must be at least
+ * 1. Alphabet (98) does not read the tail at all, which is why this is conditional on the
+ * category rather than on the item being "monetary".
+ */
+export function itemPickedUp(
+  session: Session,
+  init: { slot: number; instId: number; typeId: number; award?: { multiplier: number; pcroom: number } },
+): void {
+  const w = new PacketWriter(141, S2C_MODE)
+    .u8(init.slot & 0xff)
+    .u8(init.instId & 0xff)
+    .u8(init.typeId & 0xff);
+  if (init.award !== undefined) {
+    w.u8(Math.max(1, init.award.multiplier) & 0xff).u8(init.award.pcroom & 0xff);
+  }
+  session.send(w);
+}
+
+/**
  * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
  *
  * The server spawns one "Game/Ghost" object per player slot when the round starts. They are

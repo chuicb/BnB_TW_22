@@ -11,7 +11,7 @@ import { parseFrame } from '../src/wire/frame.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../src/protocol/ip.ts';
 import { PacketReader } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
-import { ROUND_START_CANDIDATES, bombPlaced, roundStart } from '../src/server/packets.ts';
+import { ROUND_START_CANDIDATES, bombBatch, bombPlaced, itemPickedUp, roundStart } from '../src/server/packets.ts';
 import { Session } from '../src/server/session.ts';
 
 interface Sent {
@@ -250,5 +250,63 @@ describe('S->C 138', () => {
       expect(r.u8()).toBe(sub); // v13[11] holds the value itself
       expect(r.remaining).toBe(extra);
     }
+  });
+});
+
+describe('S->C 137', () => {
+  test('a batch is `u8 count, count * {u16 bombKey, u8 kind}`', () => {
+    const { session, sent } = capture();
+    bombBatch(session, [
+      { bombKey: 1, kind: 1 },
+      { bombKey: 2, kind: 1 },
+    ]);
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(2);
+    expect(r.u16()).toBe(1);
+    expect(r.u8()).toBe(1); // kind 1 = detonate now, no u32 follows
+    expect(r.u16()).toBe(2);
+    expect(r.u8()).toBe(1);
+    expect(r.remaining).toBe(0);
+  });
+
+  test('a kind-0 entry carries its u32 payload', () => {
+    const { session, sent } = capture();
+    bombBatch(session, [{ bombKey: 3, kind: 0, val: 0x01020304 }]);
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(1);
+    expect(r.u16()).toBe(3);
+    expect(r.u8()).toBe(0);
+    expect(r.u32()).toBe(0x01020304);
+    expect(r.remaining).toBe(0);
+  });
+
+  test('more than 255 entries split, because the count is one byte', () => {
+    const { session, sent } = capture();
+    const many = Array.from({ length: 300 }, (_, i) => ({ bombKey: i + 1, kind: 1 }));
+    bombBatch(session, many);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.reader.u8()).toBe(255);
+    expect(sent[1]!.reader.u8()).toBe(45);
+  });
+});
+
+describe('S->C 141', () => {
+  test('three bytes for an ordinary item', () => {
+    const { session, sent } = capture();
+    itemPickedUp(session, { slot: 2, instId: 17, typeId: 33 });
+    expect(sent[0]!.reader.data.length).toBe(3);
+  });
+
+  test('a Lucci award appends the multiplier, and it is never zero', () => {
+    const { session, sent } = capture();
+    // A multiplier of 0 would zero the award via sub_447E6C, so the encoder raises it to 1.
+    itemPickedUp(session, { slot: 0, instId: 1, typeId: 2, award: { multiplier: 0, pcroom: 0 } });
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(0); // slot
+    expect(r.u8()).toBe(1); // instId
+    expect(r.u8()).toBe(2); // typeId
+    expect(r.u8()).toBe(1); // multiplier, clamped
+    expect(r.u8()).toBe(0); // pcroom
+    expect(r.remaining).toBe(0);
   });
 });

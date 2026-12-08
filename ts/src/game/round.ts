@@ -28,6 +28,15 @@ export const BOMB_FUSE_MS = 2500;
  */
 export const THROWN_FUSE_MS = 3000;
 
+/** A re-arm from C->S 109 is clamped here: the reference never lets a client park a live bomb. */
+export const RE_FUSE_MAX_MS = 3000;
+
+/** The kicker/sticker keeps 5 s of authority over a bomb it last touched. */
+export const KICK_AUTHORITY_MS = 5000;
+
+/** A dart throw keeps 5 s of authority, which is what lets the thrower pop someone else's bomb. */
+export const DART_AUTHORITY_MS = 5000;
+
 export interface PlacedBomb {
   readonly bombKey: number;
   readonly ownerSlot: number;
@@ -42,6 +51,8 @@ export interface PlacedBomb {
   /** Wall-clock deadline in ms, on the same timeline as `now`. */
   explodeAt: number;
   exploded: boolean;
+  /** Set for a thrown bomb: the reference allows it to be repositioned freely by its reporter. */
+  thrown: boolean;
 }
 
 export interface BombPlacement {
@@ -192,6 +203,7 @@ export class Round {
       remote: p.remote === true,
       explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : BOMB_FUSE_MS),
       exploded: false,
+      thrown: p.thrown === true,
     };
     this.bombs.set(bomb.bombKey, bomb);
     this.bombsByRequest.set(p.bombKey, bomb);
@@ -296,18 +308,95 @@ export class Round {
     return alive[0]!.team;
   }
 
-  /** Pick up the item on a cell, if there is one. */
+  /** Pick up whatever is on the player's cell, without checking what they claimed it was. */
   pickup(slot: number, catalog: ItemCatalog, ships: ShipTable, now: number): { item: PickupItem; changes: readonly string[] } | null {
+    return this.pickupAt(slot, catalog, ships, now, null);
+  }
+
+  /**
+   * C->S 111: the client names the slot, pool instId and typeId it believes it is standing on.
+   *
+   * The client does not apply anything locally -- it re-sends 111 every 200 ms until S->C 141
+   * arrives -- so a mismatch here means the two sides disagree about what is on that cell, and
+   * silently granting *something* would desync every client differently. A request whose
+   * instId or typeId does not match the drop is therefore refused, not "repaired".
+   *
+   * `expected` of null means "take whatever is there", for internal callers such as box drops.
+   */
+  pickupAt(
+    slot: number,
+    catalog: ItemCatalog,
+    ships: ShipTable,
+    now: number,
+    expected: { instId: number; typeId: number } | null,
+  ): { item: PickupItem; changes: readonly string[]; instId: number } | null {
     const player = this.players.get(slot);
     if (player === undefined || !player.alive) return null;
     const key = cellKey(player.row, player.col);
     const drop = this.drops.groundItems.get(key);
     if (drop === undefined) return null;
+    if (expected !== null && (drop.instId !== expected.instId || drop.typeId !== expected.typeId)) {
+      throw new RoundError(
+        `pickup mismatch: cell holds inst ${drop.instId}/type ${drop.typeId}, client claimed ${expected.instId}/${expected.typeId}`,
+      );
+    }
     const attr = catalog.get(drop.typeId);
     if (attr === undefined) return null;
+    // A mounted player owns the drop but applies nothing (sub_587F30), and the reference puts
+    // the item *back* so a rider does not silently delete every item it rolls over.
+    if (player.loadout.mountType >= 0) {
+      return { item: attr, changes: ['mounted_skip'], instId: drop.instId };
+    }
     this.drops.groundItems.delete(key);
     const r = applyPickup(player.loadout, attr, { ships, now });
-    return { item: attr, changes: r.changes };
+    return { item: attr, changes: r.changes, instId: drop.instId };
+  }
+
+  /**
+   * C->S 109: the client reports a bomb it thinks should explode, or should be re-fused.
+   *
+   * `delayMs` of 0 means "detonate now"; anything else is a dart prediction that re-arms the
+   * fuse. The reference clamps the re-arm to 3000 ms so a client cannot park a bomb forever.
+   *
+   * Authority is deliberately narrow: the owner, whoever last touched (kicked/threw) it, or a
+   * recent dart thrower. Anyone else letting a live bomb sit in a place they do not own is
+   * exactly the griefing vector this closes.
+   */
+  requestDetonation(
+    slot: number,
+    req: { bombKey: number; row: number; col: number; delayMs: number },
+    now: number,
+    authority: { lastKicker?: number; lastTouchAt?: number; lastDartAt?: number } = {},
+  ): PlacedBomb | null {
+    const bomb = this.bombs.get(req.bombKey);
+    if (bomb === undefined || bomb.exploded) return null;
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive) return null;
+
+    const isOwner = bomb.ownerSlot === slot;
+    const isKicker = authority.lastKicker === slot && now - (authority.lastTouchAt ?? -Infinity) <= KICK_AUTHORITY_MS;
+    const isDart = authority.lastDartAt !== undefined && now - authority.lastDartAt <= DART_AUTHORITY_MS;
+    if (!isOwner && !isKicker && !isDart) throw new RoundError('no authority over this bomb');
+
+    // The client also reports where it believes the bomb came to rest. Only accept a cell that
+    // is one Manhattan step away, unless the bomb is already sliding or was thrown.
+    if (
+      req.row >= 0 && req.row < this.height && req.col >= 0 && req.col < this.width &&
+      !this.map.staticCells.has(cellKey(req.row, req.col)) &&
+      !this.drops.boxItems.has(cellKey(req.row, req.col)) &&
+      this.bombsAt(req.row, req.col).every((b) => b === bomb) &&
+      (bomb.thrown || Math.abs(req.row - bomb.row) + Math.abs(req.col - bomb.col) <= 1)
+    ) {
+      bomb.row = req.row;
+      bomb.col = req.col;
+    }
+
+    if (req.delayMs === 0) {
+      bomb.explodeAt = now;
+      return bomb;
+    }
+    bomb.explodeAt = now + Math.min(RE_FUSE_MAX_MS, Math.max(0, req.delayMs));
+    return bomb;
   }
 
   /**

@@ -11,7 +11,7 @@ import { describe, expect, test } from 'bun:test';
 import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, parseI16, cellKey } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
-import { BOMB_FUSE_MS, Round, RoundError, makeLoadout } from '../src/game/round.ts';
+import { BOMB_FUSE_MS, DART_AUTHORITY_MS, KICK_AUTHORITY_MS, RE_FUSE_MAX_MS, Round, RoundError, makeLoadout } from '../src/game/round.ts';
 import { PlayerLoadout } from '../src/game/loadout.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -456,5 +456,94 @@ describe('round outcome', () => {
     // The round object itself is per-round; resetOnRevive is what the client calls on death.
     expect(p.loadout.bombs).toBe(p.loadout.initBombs);
     expect(p.loadout).toBeInstanceOf(PlayerLoadout);
+  });
+});
+
+describe('C->S 109 authority and re-fuse', () => {
+  test('the owner can detonate their own bomb', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    const got = r.requestDetonation(0, { bombKey: b.bombKey, row: cell[0], col: cell[1], delayMs: 0 }, 10);
+    expect(got).toBe(b);
+    expect(b.explodeAt).toBe(10);
+  });
+
+  test('a player with no authority cannot pop someone else bomb', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    // Slot 1 neither owns nor touched it: this is the griefing vector.
+    expect(() => r.requestDetonation(1, { bombKey: b.bombKey, row: cell[0], col: cell[1], delayMs: 0 }, 10))
+      .toThrow(RoundError);
+    expect(b.exploded).toBe(false);
+  });
+
+  test('a recent kicker or dart thrower is allowed', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    const req = { bombKey: b.bombKey, row: cell[0], col: cell[1], delayMs: 0 };
+    // Kicker authority expires, so the same caller is refused once the window closes.
+    expect(r.requestDetonation(1, req, 100, { lastKicker: 1, lastTouchAt: 100 })).toBe(b);
+    expect(() => r.requestDetonation(1, req, 100 + KICK_AUTHORITY_MS + 1, { lastKicker: 1, lastTouchAt: 100 }))
+      .toThrow(RoundError);
+    expect(r.requestDetonation(1, req, 200, { lastDartAt: 200 })).toBe(b);
+    expect(() => r.requestDetonation(1, req, 200 + DART_AUTHORITY_MS + 1, { lastDartAt: 200 }))
+      .toThrow(RoundError);
+  });
+
+  test('a positive delay re-arms the fuse and is clamped to 3 s', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    r.requestDetonation(0, { bombKey: b.bombKey, row: cell[0], col: cell[1], delayMs: 500 }, 1000);
+    expect(b.explodeAt).toBe(1500);
+    // A client asking for an hour must not park a live bomb in the world.
+    r.requestDetonation(0, { bombKey: b.bombKey, row: cell[0], col: cell[1], delayMs: 3_600_000 }, 1000);
+    expect(b.explodeAt).toBe(1000 + RE_FUSE_MAX_MS);
+  });
+
+  test('a dead bomb or an unknown key is a no-op, not an error', () => {
+    const r = round([0, 1]);
+    expect(r.requestDetonation(0, { bombKey: 99, row: 0, col: 0, delayMs: 0 }, 0)).toBeNull();
+  });
+});
+
+describe('C->S 111 pickup claims', () => {
+  test('a claim that does not match the cell is refused, not repaired', () => {
+    const r = round([0, 1]);
+    // Put a known drop under slot 0 and claim the wrong instId for it.
+    const p = r.players.get(0)!;
+    const drop = { instId: 42, typeId: 7 };
+    r.drops.groundItems.set(cellKey(p.row, p.col), drop);
+    expect(() => r.pickupAt(0, catalog, ships, 0, { instId: 43, typeId: 7 })).toThrow(RoundError);
+    // The refused claim must leave the item on the ground for the client's 200 ms retry.
+    expect(r.drops.groundItems.get(cellKey(p.row, p.col))).toEqual(drop);
+  });
+
+  test('a matched claim consumes the drop and reports its instId', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const drop = { instId: 42, typeId: 7 };
+    r.drops.groundItems.set(cellKey(p.row, p.col), drop);
+    const got = r.pickupAt(0, catalog, ships, 0, { instId: 42, typeId: 7 });
+    expect(got?.instId).toBe(42);
+    expect(r.drops.groundItems.has(cellKey(p.row, p.col))).toBe(false);
+  });
+
+  test('a mounted player keeps the item on the ground', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    p.loadout.mountType = 1;
+    const drop = { instId: 42, typeId: 7 };
+    r.drops.groundItems.set(cellKey(p.row, p.col), drop);
+    const got = r.pickupAt(0, catalog, ships, 0, { instId: 42, typeId: 7 });
+    expect(got?.changes).toEqual(['mounted_skip']);
+    expect(r.drops.groundItems.get(cellKey(p.row, p.col))).toEqual(drop);
   });
 });

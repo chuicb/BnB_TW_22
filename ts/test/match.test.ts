@@ -73,6 +73,26 @@ function ready(cli: Client, slot: number): void {
 }
 
 /** Ack the map load the way the client does after S->C 182. */
+interface DropShape {
+  instId: number;
+  typeId: number;
+}
+
+/** The server's per-room match state, for tests that need to inspect or seed the world. */
+function gamesOf(roomId: number) {
+  const games = (server!.games as unknown as {
+    games: Map<number, {
+      round: {
+        drops: { groundItems: Map<string, DropShape> };
+        players: Map<number, { row: number; col: number }>;
+      } | null;
+    }>;
+  }).games;
+  const g = games.get(roomId);
+  if (g === undefined || g.round === null) throw new Error(`room ${roomId} has no round`);
+  return g as { round: NonNullable<typeof g.round> };
+}
+
 function ackLoad(cli: Client): void {
   cli.send(new PacketWriter(145, 2).u8(1));
 }
@@ -383,6 +403,63 @@ describe('S->C 138 broadcast', () => {
     await Bun.sleep(150);
     expect(chief.has(138)).toBe(false);
     expect(guest.has(138)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+});
+
+describe('C->S 111 / S->C 141 over the wire', () => {
+  test('a pickup reaches every member with the drop it named', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'pickA');
+    const guest = await joinRoom(ports, 'pickB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    // Plant a known drop under slot 0 and have the client claim exactly that pair. A claim the
+    // server cannot match is refused silently, so this also proves the claim path is reached.
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const game = gamesOf(room.roomId);
+    const p = game.round.players.get(0)!;
+    const drop = { instId: 42, typeId: 7 };
+    game.round.drops.groundItems.set(`${p.row},${p.col}`, drop);
+
+    chief.send(new PacketWriter(111, 2).u8(0).u8(42).u8(7));
+    const { pkt } = await guest.until(141);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0);   // picker's slot
+    expect(r.u8()).toBe(42);  // instId, so the others can remove the ground item
+    expect(r.u8()).toBe(7);   // typeId
+    expect(game.round.drops.groundItems.has(`${p.row},${p.col}`)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('a claim naming the wrong instId is refused and the item stays', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'badpickA');
+    const guest = await joinRoom(ports, 'badpickB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const game = gamesOf(room.roomId);
+    const p = game.round.players.get(0)!;
+    game.round.drops.groundItems.set(`${p.row},${p.col}`, { instId: 42, typeId: 7 });
+
+    chief.send(new PacketWriter(111, 2).u8(0).u8(9).u8(7));
+    await Bun.sleep(150);
+    expect(chief.has(141)).toBe(false);
+    expect(guest.has(141)).toBe(false);
+    expect(game.round.drops.groundItems.has(`${p.row},${p.col}`)).toBe(true);
     chief.end();
     guest.end();
   });

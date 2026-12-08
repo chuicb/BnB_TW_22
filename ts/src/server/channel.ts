@@ -321,6 +321,33 @@ export class ChannelDispatcher implements Dispatcher {
         this.games.placeBomb(room, session, { bombKey, row, col, power: flags & 0x0f, flags, bombType });
         return;
       }
+      case 109: {
+        // Bomb hit/stuck (sub_443339): u16 bombKey, u8 row, u8 col, u16 delayMs.
+        // There is no slot in this payload -- authority is decided by the bomb's owner and by
+        // who last touched it, not by a number the sender gets to choose.
+        const bombKey = r.u16();
+        const row = r.u8();
+        const col = r.u8();
+        const delayMs = r.u16();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        this.games.reportBombHit(room, session, { bombKey, row, col, delayMs });
+        return;
+      }
+      case 111: {
+        // Ground pickup request: u8 slot, u8 instId (pool index), u8 typeId (ItemAttr index).
+        const reqSlot = r.u8();
+        const instId = r.u8();
+        const typeId = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if (reqSlot !== session.slot) {
+          this.log(`[${session.peer}] op111 slot spoof req=${reqSlot} actual=${session.slot}`);
+          return;
+        }
+        this.games.pickUpItem(room, session, { instId, typeId });
+        return;
+      }
       case 16: {
         this.handleChat(session, r);
         return;

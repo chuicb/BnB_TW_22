@@ -18,7 +18,9 @@ import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.t
 import { makeLoadout, Round, RoundError, type PlacedBomb } from '../game/round.ts';
 import type { MapData } from '../game/map.ts';
 import {
+  bombBatch,
   bombPlaced,
+  itemPickedUp,
   ghostDissolve,
   ghostSpawn,
   loadRequest,
@@ -69,6 +71,8 @@ interface RoomGame {
   timeout: { cancel(): void } | null;
   /** Pending S->C 182 flush, cancelled when the round starts early or the room empties. */
   flush: { cancel(): void } | null;
+  /** Per-bomb C->S 109 authority: who last kicked/threw it, and how recently anyone darted. */
+  readonly bombAuthority: Map<number, { lastKicker: number; lastTouchAt: number; lastDartAt?: number }>;
 }
 
 /**
@@ -107,7 +111,7 @@ export class GameChannels {
   private game(room: Room): RoomGame {
     let g = this.games.get(room.roomId);
     if (g === undefined) {
-      g = { loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0, clockSeed: 0, timeout: null, flush: null };
+      g = { loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0, clockSeed: 0, timeout: null, flush: null, bombAuthority: new Map() };
       this.games.set(room.roomId, g);
     }
     return g;
@@ -400,6 +404,96 @@ export class GameChannels {
       }
       throw err;
     }
+  }
+
+  /**
+   * C->S 109: report a bomb hit (dart) or a stuck/slid bomb.
+   *
+   * A zero delay means "explode now", which the reference does by running the blast wave and
+   * then telling everyone with S->C 137; a non-zero delay only re-arms the fuse, and needs no
+   * packet at all because every client already has the bomb from S->C 138.
+   */
+  reportBombHit(
+    room: Room,
+    session: Session,
+    req: { bombKey: number; row: number; col: number; delayMs: number },
+  ): boolean {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return false;
+    const now = this.deps.now();
+    let bomb;
+    try {
+      bomb = g.round.requestDetonation(session.slot, req, now, g.bombAuthority.get(req.bombKey));
+    } catch (err) {
+      if (err instanceof RoundError) {
+        this.deps.log(`[${session.peer}] op109 rejected: ${err.message}`);
+        return false;
+      }
+      throw err;
+    }
+    if (bomb === null) return false;
+    if (req.delayMs !== 0) return true;
+
+    // The blast has to actually run now, not on the next tick: the sender is waiting for the
+    // room to agree on the outcome, and a delayed tick would let it fire a second report.
+    const fired = g.round.tickExplosions(now);
+    if (fired.length > 0) {
+      for (const m of room.all()) {
+        bombBatch(m.session, fired.map((b) => ({ bombKey: b.bombKey, kind: 1 })));
+      }
+      const winner = g.round.winner();
+      if (winner !== null) this.finishRound(room, winner);
+    }
+    return true;
+  }
+
+  /**
+   * C->S 111: authoritative pickup.
+   *
+   * S->C 141 goes to every member, not just the picker: the others remove the ground item by
+   * `instId` and mirror the picker's stats. A picker whose claim does not match the cell is
+   * refused silently -- it keeps retrying for 200 ms, which is exactly the recovery the client
+   * already implements.
+   */
+  pickUpItem(room: Room, session: Session, req: { instId: number; typeId: number }): boolean {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return false;
+    let result;
+    try {
+      result = g.round.pickupAt(session.slot, this.deps.catalog, this.deps.catalog.ships, this.deps.now(), req);
+    } catch (err) {
+      if (err instanceof RoundError) {
+        this.deps.log(`[${session.peer}] op111 rejected: ${err.message}`);
+        return false;
+      }
+      throw err;
+    }
+    if (result === null) return false;
+    // The two trailing bytes are read by the client whenever `fields[1] == 0` and the category
+    // is Lucci (97) or Treasure (99). Alphabet (98) does not read them, so sending them there
+    // would shift every following field.
+    const f = result.item.fields;
+    const award = (f[1] ?? 0) === 0 && ((f[2] ?? 0) === 97 || (f[2] ?? 0) === 99)
+      ? { multiplier: 1, pcroom: 0 }
+      : undefined;
+    for (const m of room.all()) {
+      itemPickedUp(m.session, {
+        slot: session.slot,
+        instId: result.instId,
+        typeId: result.item.typeId,
+        award,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Record the last player to touch a bomb, which is what grants C->S 109 authority.
+   *
+   * Kept on the game rather than the bomb so a recycled key cannot inherit stale authority.
+   */
+  noteBombTouch(room: Room, bombKey: number, slot: number, now: number): void {
+    this.games.get(room.roomId)?.bombAuthority.set(bombKey, { lastKicker: slot, lastTouchAt: now });
   }
 
   /** Release all per-room state. */
