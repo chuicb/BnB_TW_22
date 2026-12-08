@@ -309,7 +309,7 @@ export class ChannelDispatcher implements Dispatcher {
         const bombKey = r.u32();
         const row = r.u8();
         const col = r.u8();
-        r.u8(); // bomb type
+        const rawBombType = r.u8();
         const flags = r.u8();
         const room = this.roomOf(session);
         if (room === null || this.games === null) return;
@@ -317,7 +317,8 @@ export class ChannelDispatcher implements Dispatcher {
           this.log(`[${session.peer}] op107 slot spoof req=${reqSlot} actual=${session.slot}`);
           return;
         }
-        this.games.placeBomb(room, session, { bombKey, row, col, power: flags & 0x0f, flags });
+        const bombType = rawBombType;
+        this.games.placeBomb(room, session, { bombKey, row, col, power: flags & 0x0f, flags, bombType });
         return;
       }
       case 16: {

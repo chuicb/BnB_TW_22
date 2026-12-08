@@ -86,7 +86,10 @@ export class Round {
   drops!: DropPlan;
   readonly map: MapData;
   readonly itemSeed: number;
-  private nextBombKey = 0;
+  /** Server-assigned keys start at 1 so that 0 stays usable as "none". */
+  private nextBombKey = 1;
+  /** Client request id -> the bomb it created, for idempotent retransmissions. */
+  private readonly bombsByRequest = new Map<number, PlacedBomb>();
   /** Cached passable-tile direction table, built once because it never changes mid-round. */
   private readonly passable: Map<string, BlastTileDirections>;
   private readonly blastMap: BlastMap;
@@ -156,8 +159,14 @@ export class Round {
     if (p.row < 0 || p.row >= this.height || p.col < 0 || p.col >= this.width) {
       throw new RoundError('cell out of bounds');
     }
-    // A duplicate bomb key is a retransmission: acknowledge the existing bomb, do not clone.
-    const existing = this.bombs.get(p.bombKey);
+    // A duplicate request id is a retransmission: acknowledge the existing bomb, do not clone.
+    //
+    // `p.bombKey` here is the *client's* id (C->S 107's u32 bombId), used only for
+    // de-duplication. It is not the wire key: sub_4EC331 assigns `bombKey` server-side and the
+    // client patches its prediction (bombKey = -1) with whatever comes back in S->C 138. Reusing
+    // the client's number would let two clients collide on a key, or let a crafted id collide
+    // with an unrelated live bomb.
+    const existing = this.bombsByRequest.get(p.bombKey);
     if (existing !== undefined) return existing;
 
     const key = cellKey(p.row, p.col);
@@ -171,7 +180,7 @@ export class Round {
     if (live >= cap) throw new RoundError(`bomb pool full (${live}/${cap})`);
 
     const bomb: PlacedBomb = {
-      bombKey: p.bombKey,
+      bombKey: this.nextBombKey++,
       ownerSlot: p.ownerSlot,
       row: p.row,
       col: p.col,
@@ -185,7 +194,7 @@ export class Round {
       exploded: false,
     };
     this.bombs.set(bomb.bombKey, bomb);
-    this.nextBombKey = Math.max(this.nextBombKey, bomb.bombKey + 1);
+    this.bombsByRequest.set(p.bombKey, bomb);
     return bomb;
   }
 

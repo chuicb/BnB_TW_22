@@ -18,6 +18,7 @@ import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.t
 import { makeLoadout, Round, RoundError, type PlacedBomb } from '../game/round.ts';
 import type { MapData } from '../game/map.ts';
 import {
+  bombPlaced,
   ghostDissolve,
   ghostSpawn,
   loadRequest,
@@ -349,12 +350,20 @@ export class GameChannels {
   placeBomb(
     room: Room,
     session: Session,
-    req: { bombKey: number; row: number; col: number; power: number; flags: number },
+    req: {
+      bombKey: number;
+      row: number;
+      col: number;
+      power: number;
+      flags: number;
+      bombType?: number;
+      ext?: { row2: number; col2: number; moveVal: number };
+    },
   ): PlacedBomb | null {
     const g = this.games.get(room.roomId);
     if (g?.round == null) return null;
     try {
-      return g.round.placeBomb(
+      const placed = g.round.placeBomb(
         {
           bombKey: req.bombKey,
           ownerSlot: session.slot,
@@ -366,6 +375,24 @@ export class GameChannels {
         },
         this.deps.now(),
       );
+      // S->C 138 goes to *every* member including the sender, even when the placement was a
+      // retransmission: the sender needs it to bind its locally predicted bomb (bombKey = -1)
+      // to the authoritative key, and the others need it to create the bomb at all. Any slot
+      // that skips this packet has a world that drifts from the server's.
+      for (const m of room.all()) {
+        bombPlaced(m.session, {
+          slot: placed.ownerSlot,
+          bombId: req.bombKey,
+          row: placed.row,
+          col: placed.col,
+          bombType: req.bombType ?? 0,
+          // The authoritative power, not the client's guess: the server caps it by loadout.
+          flags: (req.flags & 0xf0) | (placed.power & 0x0f),
+          ext: req.ext,
+          bombKey: placed.bombKey,
+        });
+      }
+      return placed;
     } catch (err) {
       if (err instanceof RoundError) {
         this.deps.log(`[${session.peer}] op107 rejected: ${err.message}`);

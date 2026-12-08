@@ -103,7 +103,10 @@ describe('bomb placement validation', () => {
     const p = r.players.get(0)!;
     const cell = freeNeighbour(p.row, p.col, r)!;
     const b = r.placeBomb({ bombKey: 5, ownerSlot: 0, row: cell[0], col: cell[1], power: 2 }, 0);
-    expect(b.bombKey).toBe(5);
+    // bombKey is assigned by the server (sub_4EC331); 5 is only the client's request id, used
+    // for de-duplication, and must not leak onto the wire as the key.
+    expect(b.bombKey).toBe(1);
+    expect(r.bombs.get(1)).toBe(b);
     expect(b.ownerSlot).toBe(0);
     expect(b.power).toBe(2);
     expect(r.bombsAt(cell[0], cell[1])).toHaveLength(1);

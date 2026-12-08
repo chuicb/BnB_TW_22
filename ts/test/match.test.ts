@@ -331,3 +331,59 @@ describe('ghost slots', () => {
     chief.end();
   });
 });
+
+describe('S->C 138 broadcast', () => {
+  test('an accepted placement reaches every member, sender included', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'bcastA');
+    const guest = await joinRoom(ports, 'bcastB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    // Slot 0 spawns at (11, 13); (11, 12) is one of its two free neighbours.
+    chief.send(new PacketWriter(107, 2).u8(0).u32(7).u8(11).u8(12).u8(0).u8(1));
+    const { pkt } = await guest.until(138);
+    // Each member is written independently, so arriving on one socket says nothing about the
+    // other; wait for the sender's own copy rather than assuming the order.
+    const { pkt: own } = await chief.until(138);
+    expect(own.payload.length).toBe(pkt.payload.length);
+
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0);       // slot
+    expect(r.u32()).toBe(7);      // bombId, echoed so the sender can match its prediction
+    r.u32(); r.u32();             // two timing fields, zero
+    expect(r.u8()).toBe(11);      // row
+    expect(r.u8()).toBe(12);      // col
+    r.u8();                       // bomb type
+    expect(r.u8() & 0x0f).toBe(1); // authoritative power, not the client's low4
+    expect(r.u16()).toBe(1);      // bombKey assigned by the server
+    r.u16(); r.u8();              // extra10, trailing byte
+    expect(r.remaining).toBe(0);  // no ext block: this was a plain placement
+    chief.end();
+    guest.end();
+  });
+
+  test('a rejected placement broadcasts nothing', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'rejA');
+    const guest = await joinRoom(ports, 'rejB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    // (1, 1) is nowhere near slot 0's spawn, so the server must refuse and stay silent.
+    chief.send(new PacketWriter(107, 2).u8(0).u32(8).u8(1).u8(1).u8(0).u8(1));
+    await Bun.sleep(150);
+    expect(chief.has(138)).toBe(false);
+    expect(guest.has(138)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+});

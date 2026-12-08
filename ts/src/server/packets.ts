@@ -515,6 +515,48 @@ export function returnToPrepare(session: Session, init: { slot: number; leaveUid
 }
 
 /**
+ * S->C 138 bomb placement (sub_4EC331).
+ *
+ * Base layout is 22 bytes; the three `ext` bytes appear only for a thrown (0x20) placement,
+ * and one trailing byte is appended when `sub` is 1 or 2 (0 for a plain placement). `bombKey`
+ * is what the client binds its predicted local bomb to, so it must be the key the server
+ * actually stored, not the `bombId` the client guessed.
+ */
+export function bombPlaced(
+  session: Session,
+  init: {
+    slot: number;
+    bombId: number;
+    row: number;
+    col: number;
+    bombType: number;
+    /** low4 power, 0x80 pierce, 0x40 remote, 0x20 thrown. */
+    flags: number;
+    /** row2, col2, moveVal for a thrown placement. */
+    ext?: { row2: number; col2: number; moveVal: number };
+    bombKey: number;
+    extra10?: number;
+    sub?: number;
+  },
+): void {
+  const w = new PacketWriter(138, S2C_MODE);
+  w.u8(init.slot & 0xff)
+    .u32(init.bombId >>> 0)
+    .u32(0)
+    .u32(0)
+    .u8(init.row & 0xff)
+    .u8(init.col & 0xff)
+    .u8(init.bombType & 0xff)
+    .u8(init.flags & 0xff);
+  if (init.ext !== undefined) {
+    w.u8(init.ext.row2 & 0xff).u8(init.ext.col2 & 0xff).u8(init.ext.moveVal & 0xff);
+  }
+  w.u16(init.bombKey & 0xffff).u16((init.extra10 ?? 0) & 0xffff).u8(0);
+  if (init.sub === 1 || init.sub === 2) w.u8(init.sub);
+  session.send(w);
+}
+
+/**
  * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
  *
  * The server spawns one "Game/Ghost" object per player slot when the round starts. They are
