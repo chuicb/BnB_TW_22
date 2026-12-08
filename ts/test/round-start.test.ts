@@ -9,7 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import { parseFrame } from '../src/wire/frame.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../src/protocol/ip.ts';
-import { PacketReader } from '../src/wire/packet.ts';
+import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
 import {
   ROUND_START_CANDIDATES,
@@ -551,5 +551,54 @@ describe('prepare-room result packets 105 / 106 / 107', () => {
       expect(sent[0]!.raw.length).toBe(1);
       expect(sent[0]!.reader.u8()).toBe(want);
     }
+  });
+});
+
+describe('Session.write failure handling', () => {
+  test('a rejected sink write does not close the session', () => {
+    // This used to set `closed`, so one failed write silently killed every later packet to
+    // that client. The frame is built and encrypted before the sink is called, so a rejected
+    // write says nothing about the integrity of the cipher stream.
+    const session = new Session('channel', '10.0.0.1:6000');
+    let calls = 0;
+    session.attachSink(() => {
+      calls += 1;
+      throw new Error('socket buffer full');
+    });
+    const w = new PacketWriter(93, 2).u8(0);
+    expect(session.send(w)).toBe(false);
+    expect(session.closed).toBe(false);
+    expect(session.writeFailures).toBe(1);
+    expect(session.lastWriteError).toBe('socket buffer full');
+
+    // A second attempt is allowed to try again rather than being refused up front.
+    expect(session.send(w)).toBe(false);
+    expect(calls).toBe(2);
+    expect(session.writeFailures).toBe(2);
+  });
+
+  test('a sink that recovers resumes delivering', () => {
+    const session = new Session('channel', '10.0.0.1:6001');
+    let attempt = 0;
+    const delivered: number[] = [];
+    session.attachSink(() => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('transient');
+      delivered.push(attempt);
+    });
+    const w = new PacketWriter(93, 2).u8(0);
+    expect(session.send(w)).toBe(false);
+    expect(session.send(w)).toBe(true);
+    expect(delivered).toEqual([2]);
+    expect(session.writeFailures).toBe(1); // the failure is still counted
+  });
+
+  test('a closed session refuses without touching the sink', () => {
+    const session = new Session('channel', '10.0.0.1:6002');
+    let calls = 0;
+    session.attachSink(() => { calls += 1; });
+    session.close();
+    expect(session.send(new PacketWriter(93, 2).u8(0))).toBe(false);
+    expect(calls).toBe(0);
   });
 });
