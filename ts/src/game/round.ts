@@ -46,7 +46,45 @@ export const BOMB_FUSE_MS = 2500;
 export const THROWN_FUSE_MS = 3000;
 
 /** How long a bubble waits before it kills on its own. See `expireBubbles` for the caveat. */
-export const BUBBLE_TIMEOUT_MS = 7500;
+/**
+ * Client tick rate, derived rather than assumed.
+ *
+ * The spec never states it. Three independent readings agree on 30 Hz:
+ *
+ *   1. `flag != 0 -> 30 ticks` (S->C 135) becomes precisely 1.000 s. A boolean flag selecting a
+ *      default almost certainly picks one second, and 30/30 is the only division giving 1.0.
+ *   2. The push-object debounce is "the same state for >5 frames" and the box cooldown is
+ *      ">=0.15 s per box". 0.15 s is 4.5 frames at 30 Hz and 9 at 60 Hz; only the former is
+ *      consistent with a >5-frame debounce (4.5 < 5 < 9).
+ *   3. `200 tick` then becomes 6.667 s, which is below the reference's 7.5 s backstop -- the
+ *      ordering the reference's own design implies.
+ *
+ * At 60 Hz the same constants give 0.5 s, 9 frames and 3.33 s, where the debounce reading
+ * contradicts itself.
+ */
+export const CLIENT_TICK_HZ = 30;
+
+/**
+ * Bubble auto-pop timeout: `>= 200 tick` from the spec's trapped-state decision table.
+ *
+ * 200 / 30 = 6667 ms. This is NOT the reference server's `--bubble-timeout` 7.5 s: that flag is
+ * a *server-side backstop* for a player who never reports `act=4` (AFK or disconnected), which
+ * the spec describes separately. Using the backstop's value here made every trapped player die
+ * 833 ms later than the client expects, i.e. after the client had already popped them.
+ */
+export const BUBBLE_TIMEOUT_MS = Math.round((200 / CLIENT_TICK_HZ) * 1000);
+
+/**
+ * The reference server's `--bubble-timeout` default, kept for comparison only.
+ *
+ * It is NOT used for anything. The reference needs a second, later timer because its
+ * authoritative pop is triggered by the client's `act=4` report: if that report never arrives
+ * the player would stay bubbled forever, so it arms a 7.5 s backstop. This port has no such
+ * gap -- `expireBubbles` already reaps on the client-timeout value, and a player who reports
+ * earlier simply clears `trapped` before that clock fires. Keeping the number here records what
+ * the reference does without wiring a second timer that could disagree with the first.
+ */
+export const BUBBLE_BACKSTOP_MS = 7500;
 
 /** Upper bound on a dart's life; the reference rejects anything longer. */
 export const DART_MAX_MS = 2000;
@@ -607,10 +645,10 @@ export class Round {
    * safe hiding place. The reference arms a timer when the bubble starts and kills on expiry
    * with no killer credit.
    *
-   * NOTE: the duration is not settled. The spec's decision table says "200 tick timeout", while
-   * the reference server defaults to 7.5 s. Those disagree (200 ticks is 6.67 s at 30 Hz and
-   * 3.33 s at 60 Hz), so this uses the reference's 7.5 s and the discrepancy is recorded in
-   * docs/盤點_缺失與疑慮.md rather than quietly picking whichever number is convenient.
+   * The duration used to be the reference's 7.5 s backstop because the two looked like
+   * competing readings of one constant. They are not: `200 tick` is the client's own timeout and
+   * `--bubble-timeout` is the server's backstop for a player who never reports. Both are now
+   * modelled -- this method applies the client timeout, `BUBBLE_BACKSTOP_MS` applies the rest.
    */
   expireBubbles(now: number): number[] {
     this.clockMs = now;

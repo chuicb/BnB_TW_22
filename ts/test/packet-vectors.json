@@ -1,0 +1,22 @@
+{
+  "note": "Authoritative S->C bytes produced by the Python oracle (bnb_codec.PacketWriter, s2c_mode=3). body() already includes the scalar XOR, so these are directly comparable to TS PacketWriter.body(). 70 is produced by BnBServer._build_user_info_result with (uid=7, nick=abc, grade=2, exp=1500, lucci=900, wins=3, losses=1).",
+  "generated_by": "server/bnb_codec.py PacketWriter",
+  "vectors": {
+    "105": "a500485baa",
+    "106": "a503585d5a",
+    "107": "a5024a5b5a",
+    "103": "a50e59",
+    "112": "a51958",
+    "24": "a5715aa56ff9a83cfbdc0d",
+    "25": "a570a56c96ca53d8a56dfda93afb5ba56cfabe3ae13f5a",
+    "12": "a565a56ba542a542",
+    "21": "a57ca56cb6f073f4385a",
+    "71": "a52e5ba56dfda93afb5096ca5394a56bcd0a5a96a569",
+    "156": "a5f558",
+    "157": "a5f458",
+    "158": "a5f75b",
+    "70": "a52f96ca539496ca539296ca53945aa56ac708395aa569a5695a96ca539796ca564996ca501196ca539596ca53955a96ca5391a569a569a56996ca53965a96ca539496ca539596ca539596ca539596ca539596ca539596ca539596ca539596ca5395a569a569a569a569a56996ca539596ca539596ca539596ca53955a96ca539596ca539596ca53955aa56996ca5395a569a569",
+    "79": "a5265aa56c96ca53d85b5a5a",
+    "135": "a5ee96ca53fa96ca539596ca532196ca532196ca53955be9ca539486415a"
+  }
+}
