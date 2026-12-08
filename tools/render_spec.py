@@ -301,13 +301,8 @@ def render(db: dict) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    with open(os.path.join(ROOT, "protocol", "opcodes.json"), encoding="utf-8") as fp:
-        db = json.load(fp)
-    with open(os.path.join(ROOT, "tools", "spec_intro.md"), encoding="utf-8") as fp:
-        intro = fp.read()
-    with open(os.path.join(ROOT, "tools", "spec_outro.md"), encoding="utf-8") as fp:
-        outro = fp.read()
+def build_full(db: dict, intro: str, outro: str) -> str:
+    """Assemble the complete document exactly as it should be written to disk."""
     toc = (
         "## 目錄\n\n"
         "1. [架構總覽與連線生命週期](#1-架構總覽與連線生命週期)\n"
@@ -326,10 +321,21 @@ def main() -> None:
     # insert TOC after credibility table (before ## 1.)
     idx = intro.index("## 1. 架構總覽")
     full = intro[:idx] + toc + intro[idx:] + "\n---\n\n" + render(db) + "\n" + outro
+    return "\n".join(line.rstrip() for line in full.splitlines()) + "\n"
+
+
+def main() -> None:
+    with open(os.path.join(ROOT, "protocol", "opcodes.json"), encoding="utf-8") as fp:
+        db = json.load(fp)
+    with open(os.path.join(ROOT, "tools", "spec_intro.md"), encoding="utf-8") as fp:
+        intro = fp.read()
+    with open(os.path.join(ROOT, "tools", "spec_outro.md"), encoding="utf-8") as fp:
+        outro = fp.read()
+    full = build_full(db, intro, outro)
     os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
     out_path = os.path.join(ROOT, "docs", "BnB_TW_22_協定規格書.md")
     with open(out_path, "w", encoding="utf-8") as fp:
-        fp.write("\n".join(line.rstrip() for line in full.splitlines()) + "\n")
+        fp.write(full)
     print(f"Wrote {out_path}: {len(full):,} chars, {full.count(chr(10)):,} lines")
 
 
