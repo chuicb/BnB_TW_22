@@ -981,6 +981,10 @@ export class GameChannels {
     session: Session,
     msg: { a2: number; a3: number; slot: number; a4: number },
   ): void {
+    // Guarded like every other game-channel entry point: a report that arrives before the round
+    // exists has nothing to disagree with, and accepting it would let lobby traffic grow the
+    // per-room set. The reference rejects game ops outside an active round for the same reason.
+    if (this.games.get(room.roomId)?.round == null) return;
     const key = `${msg.slot & 0x0f}:${msg.a2}:${msg.a3}:${msg.a4}`;
     if (this.boxReports.get(room.roomId)?.has(key) === true) return;
     let set = this.boxReports.get(room.roomId);
