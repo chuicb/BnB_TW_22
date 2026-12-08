@@ -35,7 +35,21 @@ export type Role = 'login' | 'channel';
  * `prepare`          stage 12, a room is open for this session.
  * `game`             stage 13, a round is running.
  */
-export type Phase = 'stage_a_connect' | 'stage_b_normal' | 'channel_auth' | 'lobby' | 'prepare' | 'game';
+/**
+ * Stage the client is in on this socket.
+ *
+ * `game_loading` is a real stage, not a synonym for `game`: the client blocks on S->C 182/113
+ * until the map is acked, and only then accepts S->C 135. Collapsing the two makes a match
+ * start while every player is still staring at a loading screen.
+ */
+export type Phase =
+  | 'stage_a_connect'
+  | 'stage_b_normal'
+  | 'channel_auth'
+  | 'lobby'
+  | 'prepare'
+  | 'game_loading'
+  | 'game';
 
 /** Modes the client uses, per direction. Fixed by sub_6999F0(3) after Stage A. */
 export const S2C_MODE = 3;
@@ -61,6 +75,8 @@ export class Session {
   uid = 0;
   account = '';
   nick = '';
+  /** A deferred S->C 182 is owed to this session (see GameChannels.flushLoadRequests). */
+  loadRequestPending = false;
   /** Profile as last read from SQLite; refreshed on login and after each round. */
   profile: { nick: string; grade: number; exp: number; lucci: number; wins: number } = {
     nick: '', grade: 1, exp: 0, lucci: 500, wins: 0,

@@ -15,7 +15,10 @@ import { LoginDispatcher } from './login.ts';
 import type { StageBResources } from './handshake.ts';
 import { TcpServer } from './tcp.ts';
 import { sendStageA } from './handshake.ts';
+import { ipToWireU32 } from '../protocol/ip.ts';
 import { UdpRelayHost } from './udp-host.ts';
+import { GameChannels } from './game-channel.ts';
+import { GameAssets } from './assets.ts';
 import type { Session } from './session.ts';
 
 export interface BnbServerConfig {
@@ -29,6 +32,8 @@ export interface BnbServerConfig {
   readonly defaultMapName?: string;
   /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
   readonly udpPort?: number;
+  /** Directory holding Fx.idd / Fx.idx. Omitted disables match starts (rooms stay in prepare). */
+  readonly assetRoot?: string;
   readonly resources?: StageBResources;
   readonly forceResourceSync?: boolean;
   readonly log?: (msg: string) => void;
@@ -51,6 +56,8 @@ export class BnbServer {
   private readonly log: (msg: string) => void;
   private readonly loginDispatcher: LoginDispatcher;
   readonly udp: UdpRelayHost | null;
+  readonly assets: GameAssets | null;
+  readonly games: GameChannels | null;
 
   constructor(cfg: BnbServerConfig) {
     this.log = cfg.log ?? (() => {});
@@ -135,6 +142,28 @@ export class BnbServer {
     if (this.udp !== null) {
       const relay = this.udp.mtudp;
       this.channelDispatcher.relayPruner = (member) => relay.pruneMember(member);
+    }
+
+    // Match support needs the real Fx archive: the map grid, item table and character rows
+    // all come from it, and starting a round on a fabricated map would desync every client.
+    this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot);
+    if (this.assets !== null) {
+      const assets = this.assets;
+      this.games = new GameChannels({
+        loadMap: (room) => assets.mapByName(room.mapName) ?? assets.mapById(room.mapId),
+        catalog: assets.items,
+        bombers: assets.bombers,
+        relay: () => (this.udp === null ? null : { ip: ipToWireU32(cfg.redirectIp), port: this.udp.port ?? 0 }),
+        log: this.log,
+        now: () => Date.now(),
+        schedule: (fn, ms) => {
+          const handle = setTimeout(fn, ms);
+          return { cancel: () => clearTimeout(handle) };
+        },
+      });
+      this.channelDispatcher.games = this.games;
+    } else {
+      this.games = null;
     }
   }
 

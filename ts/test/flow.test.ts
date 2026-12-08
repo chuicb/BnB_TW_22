@@ -9,86 +9,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { ChannelDispatcher } from '../src/server/channel.ts';
-import { parseFrame, peekFrameLength } from '../src/wire/frame.ts';
-import type { DecodedPacket } from '../src/wire/frame.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
-import { SocketCipherState } from '../src/wire/socket-state.ts';
-
-/** A client that speaks both directions with the correct modes and counters. */
-class Client {
-  private buf = new Uint8Array(0);
-  private wake: Array<() => void> = [];
-  readonly crypto = new SocketCipherState(false);
-  private socket: import('bun').Socket<undefined> | null = null;
-
-  static async connect(port: number): Promise<Client> {
-    const c = new Client();
-    c.socket = await Bun.connect({
-      hostname: '127.0.0.1',
-      port,
-      socket: {
-        data: (_s, chunk) => {
-          const merged = new Uint8Array(c.buf.length + chunk.length);
-          merged.set(c.buf, 0);
-          merged.set(chunk, c.buf.length);
-          c.buf = merged;
-          for (const w of c.wake.splice(0)) w();
-        },
-      },
-    });
-    return c;
-  }
-
-  send(w: PacketWriter): void {
-    this.socket!.write(w.build(this.crypto));
-  }
-
-  /**
-   * Read the next frame of a given direction.
-   *
-   * The first server->client frame on a socket teaches keyA from its check byte, so mode 0
-   * is read on the connect channel and mode 3 afterwards.
-   */
-  async next(mode: number, isConnect: boolean, timeoutMs = 2000): Promise<DecodedPacket> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const total = peekFrameLength(this.buf, mode, isConnect);
-      if (total !== null && this.buf.length >= total) {
-        const frame = this.buf.subarray(0, total);
-        this.buf = this.buf.subarray(total);
-        return parseFrame(frame, mode, this.crypto, isConnect);
-      }
-      if (Date.now() > deadline) throw new Error(`timeout: ${mode}/${isConnect}`);
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          const i = this.wake.indexOf(fn);
-          if (i >= 0) this.wake.splice(i, 1);
-          resolve();
-        }, Math.max(1, deadline - Date.now()));
-        const fn = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        this.wake.push(fn);
-      });
-    }
-  }
-
-  /** Read frames until one has the wanted opcode; returns it and everything skipped. */
-  async until(opcode: number, timeoutMs = 2000): Promise<{ pkt: DecodedPacket; skipped: number[] }> {
-    const skipped: number[] = [];
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const pkt = await this.next(3, false, Math.max(1, deadline - Date.now()));
-      if (pkt.opcode === opcode) return { pkt, skipped };
-      skipped.push(pkt.opcode);
-    }
-  }
-
-  end(): void {
-    this.socket?.end();
-  }
-}
+import { Client, loginToChannel, sendAccountName, stageAandB } from './harness.ts';
 
 let server: BnbServer | null = null;
 
@@ -109,20 +31,6 @@ afterEach(() => {
   server?.stop();
   server = null;
 });
-
-/** Drive a fresh connection through Stage A + Stage B. */
-async function stageAandB(loginPort: number): Promise<Client> {
-  const c = await Client.connect(loginPort);
-  await c.next(0, true);
-  c.send(new PacketWriter(0, 2).u32(0).u32(0).u32(0).u32(0));
-  for (let i = 0; i < 4; i++) await c.next(3, false);
-  return c;
-}
-
-/** Stage 31 carries the account name the login server will remember. */
-function sendAccountName(c: Client, account: string): void {
-  c.send(new PacketWriter(31, 2).u8(1).encstring(account, 0x11223344).encstring('secret', 0x44332211));
-}
 
 describe('login -> redirect', () => {
   test('a full login produces S->C 7 pointing at the channel port', async () => {
@@ -235,22 +143,6 @@ describe('channel authentication', () => {
 
 describe('lobby and rooms', () => {
   /** Log a client all the way into a channel with a redeemed ticket. */
-  async function loginToChannel(ports: { loginPort: number; channelPort: number }, account: string): Promise<Client> {
-    const login = await stageAandB(ports.loginPort);
-    sendAccountName(login, account);
-    login.send(new PacketWriter(10, 2));
-    await login.until(5);
-    login.send(new PacketWriter(5, 2).u8(1).u32(0));
-    await login.until(7);
-    login.end();
-
-    const ch = await Client.connect(ports.channelPort);
-    await ch.next(0, true);
-    ch.send(new PacketWriter(6, 2).u8(1).string(account).u32(0).u32(1).u8(0).u32(0).u32(0));
-    await ch.until(16);
-    return ch;
-  }
-
   test('C->S 64 marks the session lobby-ready and pages the directory', async () => {
     const ports = await start({});
     const ch = await loginToChannel(ports, 'frank');

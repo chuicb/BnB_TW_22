@@ -35,6 +35,7 @@ import {
 } from './packets.ts';
 import type { LobbyUser } from './packets.ts';
 import { Lobby } from './room.ts';
+import type { GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
@@ -77,6 +78,9 @@ export class ChannelDispatcher implements Dispatcher {
   private readonly store: AccountStore;
   private readonly sessions = new Set<Session>();
   private readonly log: (msg: string) => void;
+
+  /** Match lifecycle for started rooms; set by the composition root. */
+  games: GameChannels | null = null;
 
   constructor(private readonly cfg: ChannelConfig) {
     this.store = new AccountStore(cfg.db);
@@ -270,6 +274,41 @@ export class ChannelDispatcher implements Dispatcher {
         member.ready = ready;
         this.broadcastRoomUpdate(room, ROOM_MASK.full);
         for (const m of room.all()) memberFlags(m.session, member, room);
+        // The start happens when the *room* becomes ready, whoever pressed last. Requiring the
+        // chief to be the final one to ready deadlocks every real room: with two players the
+        // guest readies first and the chief last, with three it is arbitrary. The chief check
+        // belongs in the start itself (it still governs who may force a start), not here.
+        if (this.games !== null && room.allReady()) {
+          const chief = room.memberAt(0);
+          const chiefSession = room.all().find((m) => m.uid === room.chiefUid)?.session;
+          this.games.tryStart(chiefSession ?? session, room);
+          void chief;
+        }
+        return;
+      }
+      case 145:
+      case 150: {
+        // C->S 145 = map load ack, 150 = post-transition ack. Either proves the map is loaded.
+        const ack = r.remaining > 0 ? r.u8() !== 0 : true;
+        const room = this.roomOf(session);
+        if (room !== null && this.games !== null) this.games.acknowledgeLoad(session, room, ack);
+        return;
+      }
+      case 107: {
+        // Bomb placement: u8 slot, u32 bombId, u8 row, u8 col, u8 type, u8 flags [, 3 + u16].
+        const reqSlot = r.u8();
+        const bombKey = r.u32();
+        const row = r.u8();
+        const col = r.u8();
+        r.u8(); // bomb type
+        const flags = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if (reqSlot !== session.slot) {
+          this.log(`[${session.peer}] op107 slot spoof req=${reqSlot} actual=${session.slot}`);
+          return;
+        }
+        this.games.placeBomb(room, session, { bombKey, row, col, power: flags & 0x0f, flags });
         return;
       }
       case 16: {

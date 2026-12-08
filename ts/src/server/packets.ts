@@ -120,7 +120,12 @@ export function writeCuserSummary(w: PacketWriter, p: ProfileWire): void {
   w.u16(0);                                 // +216
 }
 
-/** CSlotAccessoryPacket (0x437484) with every count zero -> exactly 7 bytes. */
+/**
+ * CSlotAccessoryPacket (0x437484) with every count zero.
+ *
+ * Ten bytes, not seven: n1, n2, three reserved bytes, a u32, and n3 -- all six zero counts are
+ * simply written as zero bytes. Verified by decoding S->C 113 back to its exact end.
+ */
 function writeEmptyAccessories(w: PacketWriter): void {
   w.u8(0);
   w.u8(0);

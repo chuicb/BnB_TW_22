@@ -4190,7 +4190,7 @@ class BnBServer:
 
     @staticmethod
     def _write_empty_accessories(w: bc.PacketWriter) -> None:
-        """CSlotAccessoryPacket (0x437484) with n1=n2=n3=0 -> exactly 7 zero bytes."""
+        """CSlotAccessoryPacket (0x437484) with n1=n2=n3=0 -> 10 bytes (n1,n2,3 reserved,u32,n3)."""
         w.u8(0)                    # n1 = 0 (no u8 count2 / pairs)
         w.u8(0)                    # n2 = 0
         w.u8(0).u8(0).u8(0)        # +29, +30, +31

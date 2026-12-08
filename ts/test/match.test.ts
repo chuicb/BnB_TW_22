@@ -1,0 +1,287 @@
+/**
+ * A match start over real sockets, from lobby to S->C 135.
+ *
+ * Everything below runs against the real Fx archive and the real two-port server, so this is
+ * the only test that proves the whole chain agrees: channel auth, room creation, the readiness
+ * handshake, S->C 109/113 (map load), the C->S 145 acks, and finally the round start.
+ *
+ * The two-phase start is what this test exists to protect. It is entirely possible to send
+ * every packet correctly and still have the client sit on a loading screen forever, because
+ * the order and the acks are the protocol.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { BnbServer } from '../src/server/bnb-server.ts';
+import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
+import { Client, loginToChannel } from './harness.ts';
+
+const ROOT = new URL('../../', import.meta.url).pathname;
+
+let server: BnbServer | null = null;
+
+async function start(): Promise<{ loginPort: number; channelPort: number }> {
+  server = new BnbServer({
+    host: '127.0.0.1',
+    loginPort: 0,
+    channelPort: 0,
+    redirectIp: '127.0.0.1',
+    defaultMapId: 0,
+    defaultMapName: 'Village00',
+    assetRoot: ROOT,
+    log: (m: string) => { if (process.env.MATCH_DEBUG) console.log('[srv]', m); },
+  });
+  return await server.start();
+}
+
+afterEach(() => {
+  server?.stop();
+  server = null;
+});
+
+/** Create a room as the chief and return the client, already at the prepare stage. */
+async function createRoom(ports: { loginPort: number; channelPort: number }, nick: string): Promise<{ cli: Client; roomNo: number }> {
+  const cli = await loginToChannel(ports, nick);
+  // C->S 64 marks the session lobby-ready; only then does C->S 80 page the directory.
+  cli.send(new PacketWriter(64, 2).u16(0));
+  cli.send(new PacketWriter(80, 2).u16(0));
+  await cli.until(78);
+  // C->S 75: str title, str password, u8 mode, u8 nLocal, chars, u8 f2002, u32 group
+  cli.send(new PacketWriter(75, 2).string('match').string('').u8(0).u8(1).u8(0).u8(14).u32(0));
+  const { pkt } = await cli.until(79);
+  // S->C 79 is `u8 code, u16 roomNo, u32 roomId, ...`; read through the decrypting reader.
+  const r = new PacketReader(pkt.payload, 3);
+  expect(r.u8()).toBe(0);
+  const roomNo = r.u16();
+  return { cli, roomNo };
+}
+
+/** Join an existing room by number. */
+async function joinRoom(ports: { loginPort: number; channelPort: number }, nick: string, roomNo: number): Promise<Client> {
+  const cli = await loginToChannel(ports, nick);
+  cli.send(new PacketWriter(64, 2).u16(0));
+  cli.send(new PacketWriter(80, 2).u16(0));
+  await cli.until(78);
+  // C->S 76: u16 roomNo, str password
+  cli.send(new PacketWriter(76, 2).u16(roomNo).string(''));
+  const { pkt } = await cli.until(80);
+  expect(new PacketReader(pkt.payload, 3).u8()).toBe(0); // joined, not "cant join"
+  return cli;
+}
+
+/** Press ready on a slot. */
+function ready(cli: Client, slot: number): void {
+  cli.send(new PacketWriter(96, 2).u8(slot).u8(1));
+}
+
+/** Ack the map load the way the client does after S->C 182. */
+function ackLoad(cli: Client): void {
+  cli.send(new PacketWriter(145, 2).u8(1));
+}
+
+describe('match start', () => {
+  test('a solo room goes 109/113 -> 182 -> 145 -> 135', async () => {
+    const ports = await start();
+    const { cli } = await createRoom(ports, 'solo');
+    ready(cli, 0);
+
+    // The chief readying the last slot is the start gesture.
+    const { pkt: p109 } = await cli.until(109);
+    // S->C 109 is `u16 mapId, u32 group`: the map the round will use, not the room number.
+    // It must be read through PacketReader, which undoes the scalar XOR first. Reading the raw
+    // payload with a DataView silently yields ciphertext that still looks like plausible
+    // numbers -- 0x5A69 instead of 0, in this case.
+    const r109 = new PacketReader(p109.payload, 3);
+    expect(r109.u16()).toBe(0);
+    expect(r109.u32()).toBe(0);
+    const { pkt: p113 } = await cli.until(113);
+    // Map load carries the item seed and the map name; both must be present or the client
+    // waits for a map it thinks it never received.
+    expect(p113.payload.length).toBeGreaterThan(100);
+    const { pkt: p182 } = await cli.until(182);
+    expect(p182.payload.length).toBe(0);
+
+    ackLoad(cli);
+    const { pkt: p135 } = await cli.until(135);
+    const r135 = new PacketReader(p135.payload, 3);
+    r135.u32(); // clock seed
+    expect(r135.u32()).toBe(0); // localSlot
+    expect(r135.u32()).toBe(180); // round seconds, sent twice for timer1/timer2
+    expect(r135.u32()).toBe(180);
+    cli.end();
+  });
+
+  test('two players both have to load before the round starts', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'chief');
+    const guest = await joinRoom(ports, 'guest', roomNo);
+
+    ready(chief, 0);
+    // One ready of two: nothing may start yet.
+    ready(guest, 1);
+    // Both receive the map, both receive a load request, and neither gets 135 until both ack.
+    await chief.until(113);
+    await guest.until(113);
+    await chief.until(182);
+    await guest.until(182);
+
+    ackLoad(chief);
+    // The chief must NOT have the round start yet: the guest has not acked.
+    // (There is no S->C 136 "someone else loaded" broadcast -- waiting for one was my
+    // invention, not the protocol. Time is the only way to assert an absence.)
+    await Bun.sleep(200);
+    expect(chief.has(135)).toBe(false);
+
+    ackLoad(guest);
+    const { pkt } = await chief.until(135);
+    expect(pkt.opcode).toBe(135);
+    chief.end();
+    guest.end();
+  });
+
+  test('the map-load packet covers all eight slots even in a two-player room', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'chief2');
+    const guest = await joinRoom(ports, 'guest2', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    const { pkt } = await chief.until(113);
+    // S->C 113's slot table is eight entries of `u8 empty`; a *non-zero* flag means "empty"
+    // and is followed by exactly three raw bytes, a zero flag means "occupied" and is followed
+    // by uid + CUser + slotBits + u8 + [Feat15: str,u32] + CSlotAccessoryPacket. Decoding all
+    // eight and landing exactly on the spawn table is the real assertion: a length threshold
+    // alone would pass even with the wrong field count, as long as it wrote *enough*.
+    const r = new PacketReader(pkt.payload, 3);
+    const occupied: number[] = [];
+    for (let s8 = 0; s8 < 8; s8++) {
+      const empty = r.u8();
+      if (empty !== 0) {
+        expect(empty).toBe(1); // the reference writes 1, never another truthy byte
+        r.raw(3);              // slotBits, raw block
+        continue;
+      }
+      occupied.push(s8);
+      r.u32();          // uid, left zero (the client copies its own CUser in)
+      r.string();       // nick
+      r.u8(); r.u8();   // grade, pad
+      r.u32();          // exp
+      r.u16();
+      r.u32();          // lucci
+      r.u32(); r.u32(); r.u32();
+      r.u8();
+      r.u16(); r.u16(); r.u16(); r.u16();
+      r.raw(3);         // slotBits
+      r.u8();           // f40
+      r.string();       // Feat15 nickname, empty
+      r.u32();          // Feat15 u32
+      // CSlotAccessoryPacket with all counts zero is *ten* bytes: n1, n2, three reserved
+      // bytes, a u32, then n3. The "7 bytes" note in packets.ts was a miscount; decoding is
+      // what proves it, since 7 leaves the reader 3 bytes behind on the second slot.
+      r.raw(10);
+    }
+    expect(occupied).toEqual([0, 1]);
+    // After the table: u32 itemSeed, u16 mapId, str mapName, u32 group, u8 f2002, u8 f2041,
+    // u8 n = 8, then 8 x 9 bytes of spawn tuples, then u8 hasEsfn.
+    r.u32();
+    expect(r.u16()).toBe(0); // mapId
+    expect(r.string()).toBe('Village00');
+    r.u32();
+    r.u8(); r.u8();
+    expect(r.u8()).toBe(8);
+    for (let s8 = 0; s8 < 8; s8++) {
+      expect(r.u8()).toBe(s8);
+      r.u8(); r.u8(); r.u8(); r.u8(); r.u32();
+    }
+    expect(r.u8()).toBe(0); // no esfn script
+    expect(r.remaining).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
+  test('a room without a loadable map refuses to start instead of sending 113 blank', async () => {
+    server = new BnbServer({
+      host: '127.0.0.1',
+      loginPort: 0,
+      channelPort: 0,
+      redirectIp: '127.0.0.1',
+      defaultMapId: 0,
+      defaultMapName: 'NoSuchMap',
+      assetRoot: ROOT,
+    });
+    const ports = await server.start();
+    const { cli } = await createRoom(ports, 'nomap');
+    ready(cli, 0);
+    // Give the server a moment; the assertion is that 113/135 never arrive.
+    await Bun.sleep(150);
+    expect(cli.has(113)).toBe(false);
+    expect(cli.has(135)).toBe(false);
+    cli.end();
+  });
+
+  test('without assets a room cannot start, and nothing pretends otherwise', async () => {
+    server = new BnbServer({
+      host: '127.0.0.1',
+      loginPort: 0,
+      channelPort: 0,
+      redirectIp: '127.0.0.1',
+      defaultMapId: 0,
+      defaultMapName: 'Village00',
+    });
+    const ports = await server.start();
+    const { cli } = await createRoom(ports, 'noassets');
+    ready(cli, 0);
+    await Bun.sleep(150);
+    expect(cli.has(113)).toBe(false);
+    expect(cli.has(135)).toBe(false);
+    cli.end();
+  });
+});
+
+describe('bomb placement over the wire', () => {
+  test('a placement on an adjacent free cell is accepted and changes the world', async () => {
+    const ports = await start();
+    const { cli } = await createRoom(ports, 'bomber');
+    ready(cli, 0);
+    await cli.until(182);
+    ackLoad(cli);
+    await cli.until(135);
+
+    // The spawn for slot 0 is (11, 13); its free neighbours are left and up.
+    cli.send(new PacketWriter(107, 2).u8(0).u32(1).u8(11).u8(12).u8(0).u8(1));
+    await Bun.sleep(80);
+    const round = server!.games!.roundOf(server!.channelDispatcher.lobby.all()[0]!);
+    expect(round).not.toBeNull();
+    expect(round!.bombs.size).toBe(1);
+    expect(round!.bombs.get(1)!.col).toBe(12);
+    cli.end();
+  });
+
+  test('a placement far from the player is refused', async () => {
+    const ports = await start();
+    const { cli } = await createRoom(ports, 'cheater');
+    ready(cli, 0);
+    await cli.until(182);
+    ackLoad(cli);
+    await cli.until(135);
+    // (1,1) is nowhere near the slot-0 spawn: this is the case a client would use to bomb
+    // someone from across the map.
+    cli.send(new PacketWriter(107, 2).u8(0).u32(2).u8(1).u8(1).u8(0).u8(1));
+    await Bun.sleep(80);
+    const round = server!.games!.roundOf(server!.channelDispatcher.lobby.all()[0]!);
+    expect(round!.bombs.size).toBe(0);
+    cli.end();
+  });
+
+  test('a spoofed slot in the placement is dropped', async () => {
+    const ports = await start();
+    const { cli } = await createRoom(ports, 'spoofer');
+    ready(cli, 0);
+    await cli.until(182);
+    ackLoad(cli);
+    await cli.until(135);
+    // Slot 0 is the only player; claiming slot 3 must not create a bomb owned by nobody.
+    cli.send(new PacketWriter(107, 2).u8(3).u32(3).u8(11).u8(12).u8(0).u8(1));
+    await Bun.sleep(80);
+    const round = server!.games!.roundOf(server!.channelDispatcher.lobby.all()[0]!);
+    expect(round!.bombs.size).toBe(0);
+    cli.end();
+  });
+});
