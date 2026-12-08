@@ -394,6 +394,39 @@ export class ChannelDispatcher implements Dispatcher {
         this.games.drillBox(room, session, { row, col, direction: packed & 0x03 });
         return;
       }
+      case 120: {
+        // Dart throw: u8 flag; flag == 0 is followed by u16 x, u16 y, u8 dir, u16 dist, and
+        // flag == 1 is the bodyless control form. The reference also reads a client duration,
+        // which it does not forward -- it caps the dart's life server-side instead.
+        const flag = r.u8();
+        let x = 0;
+        let y = 0;
+        let dir = 0;
+        let dist = 0;
+        if (flag === 0) {
+          if (r.remaining < 7) return; // truncated body: drop rather than read past the end
+          x = r.u16();
+          y = r.u16();
+          dir = r.u8();
+          dist = r.u16();
+          if (x >= 640 || y >= 520) return;
+        }
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        this.games.dartThrow(room, session, { flag, x, y, dir, dist, durationMs: 0 });
+        return;
+      }
+      case 142: {
+        // Carried-item scatter: u8 slot, u8 poolIdx, u8 row, u8 col.
+        const slot = r.u8();
+        const poolIdx = r.u8();
+        const row = r.u8();
+        const col = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        this.games.carriedItemScatter(room, session, { slot, poolIdx, row, col });
+        return;
+      }
       case 113: {
         // Player action: u8 (act<<4)|slot, u16 px, u16 py, then an act-specific tail. The slot
         // nibble must be the sender's own, exactly as for 110/112/123; without that check a

@@ -677,6 +677,51 @@ export function drillAck(
 }
 
 /**
+ * S->C 145 dart spawn (sub_4EA9CC): `u8 flag`, then for `flag == 0` `u16 x, u16 y, u8 dir,
+ * u16 dist` -- 8 bytes total.
+ *
+ * `flag == 1` is the 1-byte control form the client also expects before a round, which is why
+ * the encoder takes an optional body rather than always writing 8 bytes.
+ *
+ * Sent to the other members only: the thrower already spawned the dart locally, and echoing it
+ * back makes them see two.
+ */
+export function dartSpawn(
+  session: Session,
+  init: { flag: number } | { flag: 0; x: number; y: number; dir: number; dist: number },
+): void {
+  const w = new PacketWriter(145, S2C_MODE).u8(init.flag & 0xff);
+  if (init.flag === 0) {
+    const body = init as { x: number; y: number; dir: number; dist: number };
+    w.u16(body.x & 0xffff).u16(body.y & 0xffff).u8(body.dir & 0xff).u16(body.dist & 0xffff);
+  }
+  session.send(w);
+}
+
+/**
+ * S->C 181 carried-item scatter (sub_4EEC85 -> sub_4E2234): `u8 slot, u8 instId, u8 row, u8 col`.
+ *
+ * `instId` is the *pool index* (0..249), not an item type. This is the reply to C->S 142 and it
+ * is emphatically not a pickup.
+ *
+ * It must never be sent for an ordinary box drop: those are generated locally from the round's
+ * item seed, and an extra 181 makes the client spawn a second copy of an item that already
+ * exists.
+ */
+export function carriedItemScatter(
+  session: Session,
+  init: { slot: number; instId: number; row: number; col: number },
+): void {
+  session.send(
+    new PacketWriter(181, S2C_MODE)
+      .u8(init.slot & 0xff)
+      .u8(init.instId & 0xff)
+      .u8(init.row & 0xff)
+      .u8(init.col & 0xff),
+  );
+}
+
+/**
  * S->C 144 player action broadcast (sub_4F267E): `u8 slot|act<<4, u16 px, u16 py`, then a tail
  * whose shape depends on `act` -- and in two cases on whether the recipient is the actor.
  *

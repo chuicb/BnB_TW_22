@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import type { Round } from '../src/game/round.ts';
+import { USE_ACTION_DART } from '../src/game/loadout.ts';
 import { Client, loginToChannel } from './harness.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -668,6 +669,66 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     chief.send(new PacketWriter(113, 2).u8(0x82).u16(0).u16(0));
     const seen = await guest.until(144, 400).then(() => true, () => false);
     expect(seen).toBe(false);
+    chief.end();
+    guest.end();
+  });
+});
+
+describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
+  async function twoUp(tag: string) {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `${tag}A`);
+    const guest = await joinRoom(ports, `${tag}B`, roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    return { chief, guest, round: gamesOf(room.roomId).round };
+  }
+
+  test('a dart needs the credit from act 0 and is not echoed to the thrower', async () => {
+    const { chief, guest, round } = await twoUp('dart');
+    // No credit yet: the throw must be dropped, so nothing reaches the peer.
+    chief.send(new PacketWriter(120, 2).u8(0).u16(120).u16(80).u8(2).u16(200));
+    expect(await guest.until(145, 400).then(() => true, () => false)).toBe(false);
+
+    // Grant the credit the same way act 0 does, then retry.
+    round.grantCredit(0, USE_ACTION_DART, Date.now());
+    chief.send(new PacketWriter(120, 2).u8(0).u16(120).u16(80).u8(2).u16(200));
+    const { pkt } = await guest.until(145);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0);
+    expect(r.u16()).toBe(120);
+    expect(r.u16()).toBe(80);
+    expect(r.u8()).toBe(2);
+    expect(r.u16()).toBe(200);
+    // The thrower must not receive its own dart: it spawned one locally already.
+    expect(chief.has(145)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('a carried-item scatter reaches every member including the reporter', async () => {
+    const { chief, guest } = await twoUp('scatter');
+    // Row/col here are cells, and 181 only ever reports a carried item -- never a box drop.
+    guest.send(new PacketWriter(142, 2).u8(1).u8(37).u8(4).u8(9));
+    for (const cli of [chief, guest]) {
+      const { pkt } = await cli.until(181);
+      const r = new PacketReader(pkt.payload, 3);
+      expect([r.u8(), r.u8(), r.u8(), r.u8()]).toEqual([1, 37, 4, 9]);
+      expect(r.remaining).toBe(0);
+    }
+    chief.end();
+    guest.end();
+  });
+
+  test('a scatter naming another slot is dropped', async () => {
+    const { chief, guest } = await twoUp('scatterbogus');
+    guest.send(new PacketWriter(142, 2).u8(0).u8(5).u8(3).u8(3));
+    expect(await chief.until(181, 400).then(() => true, () => false)).toBe(false);
     chief.end();
     guest.end();
   });

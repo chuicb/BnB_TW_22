@@ -15,7 +15,14 @@
  * room on the loading screen forever.
  */
 import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.ts';
-import { makeLoadout, Round, RoundError, type PlacedBomb } from '../game/round.ts';
+import {
+  DART_MAX_MS,
+  MAX_POOL_IDX,
+  makeLoadout,
+  Round,
+  RoundError,
+  type PlacedBomb,
+} from '../game/round.ts';
 import {
   SKIN_NEEDLE_IDS,
   STATUS_FRAME_SEC,
@@ -41,6 +48,8 @@ import {
   loadRequest,
   mapLoad,
   mapSelected,
+  carriedItemScatter,
+  dartSpawn,
   playerAction,
   playerDeath,
   playerLoadDone,
@@ -755,6 +764,79 @@ export class GameChannels {
       default:
         this.deps.log(`[${session.peer}] op113 unhandled act=${msg.act} (logged only)`);
         return;
+    }
+  }
+
+  /**
+   * C->S 120: throw a dart. Re-broadcast as S->C 145 to the *other* members only.
+   *
+   * The thrower spawned the dart locally when it consumed the item in act=0, so echoing the
+   * packet back gives them a duplicate. `flag == 1` is the control form and carries no body.
+   */
+  dartThrow(
+    room: Room,
+    session: Session,
+    msg: { flag: number; x: number; y: number; dir: number; dist: number; durationMs: number },
+  ): void {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return;
+    const now = this.deps.now();
+    // The dart is only legitimate if this slot spent the item moments ago. Without the credit,
+    // any client could spray darts.
+    if (!g.round.consumeCredit(session.slot, USE_ACTION_DART, now)) {
+      this.deps.log(`[${session.peer}] op120 without a dart credit; dropped`);
+      return;
+    }
+    // The reference caps the life of a dart; an out-of-range duration is a malformed packet
+    // rather than something to clamp silently.
+    if (msg.durationMs < 0 || msg.durationMs > DART_MAX_MS) {
+      this.deps.log(`[${session.peer}] op120 duration out of range: ${msg.durationMs}`);
+      return;
+    }
+    for (const m of room.all()) {
+      if (m.session === session) continue;
+      dartSpawn(
+        m.session,
+        msg.flag === 0
+          ? { flag: 0, x: msg.x, y: msg.y, dir: msg.dir, dist: msg.dist }
+          : { flag: msg.flag },
+      );
+    }
+  }
+
+  /**
+   * C->S 142: the *holder* reports that a carried item was knocked out of them.
+   *
+   * Re-broadcast as S->C 181 so every client spawns the same falling item at the same cell. The
+   * client names the pool index because it is the only side that knows which of the pool's items
+   * it was carrying.
+   */
+  carriedItemScatter(
+    room: Room,
+    session: Session,
+    msg: { slot: number; poolIdx: number; row: number; col: number },
+  ): void {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return;
+    if (msg.slot !== (session.slot & 0x0f)) {
+      this.deps.log(`[${session.peer}] op142 slot mismatch: got=${msg.slot} actual=${session.slot}`);
+      return;
+    }
+    if (msg.poolIdx > MAX_POOL_IDX) {
+      this.deps.log(`[${session.peer}] op142 pool index out of range: ${msg.poolIdx}`);
+      return;
+    }
+    if (msg.row >= g.round.map.height || msg.col >= g.round.map.width) {
+      this.deps.log(`[${session.peer}] op142 cell out of range: ${msg.row},${msg.col}`);
+      return;
+    }
+    for (const m of room.all()) {
+      carriedItemScatter(m.session, {
+        slot: msg.slot,
+        instId: msg.poolIdx,
+        row: msg.row,
+        col: msg.col,
+      });
     }
   }
 

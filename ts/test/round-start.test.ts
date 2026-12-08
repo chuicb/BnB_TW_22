@@ -16,6 +16,8 @@ import {
   bombBatch,
   bombKicked,
   bombPlaced,
+  carriedItemScatter,
+  dartSpawn,
   drillAck,
   itemPickedUp,
   playerAction,
@@ -472,5 +474,36 @@ describe('S->C 144 player action', () => {
     expect(sent[0]!.opcode).toBe(158);
     expect(sent[0]!.reader.u8()).toBe(5);
     expect(sent[0]!.reader.remaining).toBe(0);
+  });
+});
+
+describe('S->C 145 dart / S->C 181 scatter', () => {
+  test('145 flag 0 is eight bytes and flag 1 is the bodyless control form', () => {
+    const body = capture();
+    dartSpawn(body.session, { flag: 0, x: 200, y: 120, dir: 2, dist: 300 });
+    const r = body.sent[0]!.reader;
+    expect(body.sent[0]!.opcode).toBe(145);
+    expect(r.u8()).toBe(0);
+    expect(r.u16()).toBe(200);
+    expect(r.u16()).toBe(120);
+    expect(r.u8()).toBe(2);
+    expect(r.u16()).toBe(300);
+    expect(r.remaining).toBe(0);
+    expect(body.sent[0]!.raw.length).toBe(8);
+
+    const ctrl = capture();
+    dartSpawn(ctrl.session, { flag: 1 });
+    expect(ctrl.sent[0]!.raw.length).toBe(1);
+    expect(ctrl.sent[0]!.reader.u8()).toBe(1);
+  });
+
+  test('181 carries the pool index, not a type id', () => {
+    const { session, sent } = capture();
+    carriedItemScatter(session, { slot: 6, instId: 249, row: 12, col: 14 });
+    expect(sent[0]!.opcode).toBe(181);
+    const r = sent[0]!.reader;
+    expect([r.u8(), r.u8()]).toEqual([6, 249]);
+    expect([r.u8(), r.u8()]).toEqual([12, 14]);
+    expect(r.remaining).toBe(0);
   });
 });

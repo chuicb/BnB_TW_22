@@ -45,6 +45,12 @@ export const BOMB_FUSE_MS = 2500;
  */
 export const THROWN_FUSE_MS = 3000;
 
+/** Upper bound on a dart's life; the reference rejects anything longer. */
+export const DART_MAX_MS = 2000;
+
+/** The pool index ceiling for scattered items (0..249). */
+export const MAX_POOL_IDX = 249;
+
 /** How long a granted use credit stays valid (ACTIVE_CREDIT_TTL in the reference). */
 export const CREDIT_TTL_MS = 2000;
 
