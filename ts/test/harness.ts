@@ -52,6 +52,21 @@ export class Client {
   }
 
   /**
+   * Send a `u16 opcode, body` frame whose body is written one byte at a time.
+   *
+   * Needed to construct payloads a correct client would never send -- a string length past the
+   * end, a truncated tail. It deliberately does NOT use `raw()`: `raw()` is the 4/2/1 block
+   * transform, so bytes handed to it are regrouped and XOR'd as u32/u16 rather than emitted
+   * verbatim, which is what the server would then decode. Writing each byte through `u8()` is
+   * the only way to place an exact byte sequence on the wire.
+   */
+  sendRaw(opcode: number, body: Uint8Array): void {
+    const w = new PacketWriter(opcode, 2);
+    for (const b of body) w.u8(b);
+    this.socket!.write(w.build(this.crypto));
+  }
+
+  /**
    * Skip bytes until the buffer starts on a plausible frame boundary, or 0 if it already does.
    *
    * A frame boundary is not something this harness can assume: frames arrive in bursts (a

@@ -19,7 +19,15 @@
 import type { Socket, TCPSocketListener } from 'bun';
 
 import { PacketCodecError } from '../wire/errors.ts';
-import { MAX_SESSIONS, Session, describeCodecFailure } from './session.ts';
+import {
+  MAX_SESSIONS,
+  PARTIAL_FRAME_TIMEOUT_MS,
+  Session,
+  describeCodecFailure,
+} from './session.ts';
+
+/** How often to look for sessions stuck on an unfinished frame. */
+const SWEEP_INTERVAL_MS = 5_000;
 import type { Role } from './session.ts';
 
 export interface Dispatcher {
@@ -41,6 +49,7 @@ export interface TcpServerOptions {
 
 export class TcpServer {
   private listener: TCPSocketListener<Session> | null = null;
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private readonly sessions = new Set<Session>();
   private readonly log: (msg: string) => void;
 
@@ -71,9 +80,34 @@ export class TcpServer {
       },
     });
     this.log(`listening on ${this.opts.hostname ?? '0.0.0.0'}:${this.listener.port} (${this.opts.role})`);
+    // A peer can announce a frame body it never finishes sending, which parks every later byte
+    // behind an incomplete frame in `Session.ingest`. Sweeping is the only way to notice: there
+    // is no read timeout on the socket itself, so without this the session waits forever and the
+    // connection looks alive while processing nothing.
+    this.sweepTimer = setInterval(() => this.sweepStalled(), SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref?.();
+  }
+
+  /** Close sessions whose RX buffer has held an unfinished frame for too long. */
+  private sweepStalled(): void {
+    const now = Date.now();
+    for (const session of this.sessions) {
+      if (session.closed || session.rxPending === 0) continue;
+      if (session.lastRxAt === 0) session.lastRxAt = now;
+      if (now - session.lastRxAt < PARTIAL_FRAME_TIMEOUT_MS) continue;
+      this.log(
+        `[${session.peer}] closing: ${session.rxPending}B of an unfinished frame, ` +
+          `no input for ${now - session.lastRxAt}ms`,
+      );
+      session.close();
+    }
   }
 
   stop(): void {
+    if (this.sweepTimer !== null) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
     this.listener?.stop(true);
     this.listener = null;
     for (const session of this.sessions) session.close();

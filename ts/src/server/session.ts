@@ -57,6 +57,21 @@ export const C2S_MODE = 2;
 
 /** Hard caps, matching the reference's guards. */
 export const MAX_RX_BUFFER = 1 << 20;
+
+/**
+ * How long a partial frame may sit in the RX buffer before the peer is presumed stuck.
+ *
+ * TCP delivers a frame in arbitrarily many chunks, so "wait for the rest" is correct and must
+ * not be turned into an error on the first short read. But a client that announces a large body
+ * and then stops sending owns the connection's entire read path: `ingest` will not yield anything
+ * after the incomplete frame, so every later packet -- including a legitimate one -- queues
+ * behind it forever. A peer that has sent nothing for this long is either gone or not going to
+ * finish, and closing it is cheaper than holding the buffer indefinitely.
+ *
+ * Sized well above the 30 s round deadline so a real stall (a paused client, a slow link) is
+ * not mistaken for an attack.
+ */
+export const PARTIAL_FRAME_TIMEOUT_MS = 45_000;
 export const MAX_SESSIONS = 512;
 
 let nextSessionId = 1;
@@ -71,6 +86,14 @@ export class Session {
   rxBuf = new Uint8Array(0);
   phase: Phase = 'stage_a_connect';
   closed = false;
+
+  /** When the last byte arrived; drives the partial-frame timeout. */
+  lastRxAt = 0;
+
+  /** Bytes held back waiting for the rest of a frame. Zero means the stream is in sync. */
+  get rxPending(): number {
+    return this.rxBuf.length;
+  }
 
   uid = 0;
   account = '';
@@ -165,6 +188,7 @@ export class Session {
    * that is handled by the dispatcher, which catches PacketCodecError per packet.
    */
   *ingest(chunk: Uint8Array): Generator<DecodedPacket> {
+    if (chunk.length > 0) this.lastRxAt = Date.now();
     const merged = new Uint8Array(this.rxBuf.length + chunk.length);
     merged.set(this.rxBuf, 0);
     merged.set(chunk, this.rxBuf.length);
