@@ -196,6 +196,24 @@ export class ChannelDispatcher implements Dispatcher {
   // ------------------------------------------------------------------
 
   private dispatchAuth(session: Session, opcode: number, r: PacketReader): void {
+    if (opcode === 10) {
+      // Login_CheckIdOrKick, two variants on one opcode:
+      //   str account -> "is this id free?"  -> S->C 5 code 0
+      //   empty       -> "confirm the duplicate-session kick" -> S->C 5 code 0
+      // The client blocks until S->C 5 arrives, so dropping this silently leaves it stuck on
+      // the disconnect notice. There is no duplicate-session table to consult, so 0 (free/ok)
+      // is the honest answer in both cases -- the same conclusion the reference reaches.
+      const account = r.remaining > 0 ? safeCp950(r.stringBytes()).trim().slice(0, 32) : '';
+      this.log(
+        account === ''
+          ? `[${session.peer}] C->S 10 kick-dup confirm -> S->C 5 code=0`
+          : `[${session.peer}] C->S 10 check id '${account}' -> S->C 5 code=0`,
+      );
+      // S->C replies use the server mode, not the client one: writing C2S's 2 here would
+      // encrypt the reply with the wrong stream and the client could not decode it.
+      session.send(new PacketWriter(5, S2C_MODE).u8(0));
+      return;
+    }
     if (opcode !== 6) {
       this.log(`[${session.peer}] channel op ${opcode} before C->S 6 auth; ignored`);
       return;
@@ -245,6 +263,7 @@ export class ChannelDispatcher implements Dispatcher {
     session.phase = 'lobby';
     session.lobbyReady = false;
     this.log(`[${session.peer}] C->S 6 accepted account=${row.account} uid=${row.uid} flag=${flag}`);
+    this.dropStaleSessions(session);
     this.sendLobbyEnterInfo(session);
     this.broadcastLobbyUsers(session);
   }
@@ -278,6 +297,15 @@ export class ChannelDispatcher implements Dispatcher {
       }
       case 14: {
         // Heartbeat. Advances nothing but gives us a safe point to answer pings.
+        return;
+      }
+      case 7: {
+        // CrashInfo_Or_ServerReq: `str` carrying a client crash report or a server request.
+        // Not a channel select -- the reference calls this out explicitly because op 7 sits
+        // next to the lobby opcodes and is easy to misread. Nothing is applied; the payload is
+        // consumed so the frame is not left ambiguous and the length is logged.
+        const info = r.remaining > 0 ? r.string() : '';
+        this.log(`[${session.peer}] C->S 7 client report len=${info.length}`);
         return;
       }
       case 40: {
@@ -1497,6 +1525,30 @@ export class ChannelDispatcher implements Dispatcher {
     const w = new PacketWriter(12, S2C_MODE).u16(this.cfg.channels.length);
     for (let i = 0; i < this.cfg.channels.length; i += 1) w.u16(CHANNEL_MODE_NORMAL & 0xff);
     session.send(w);
+  }
+
+  /**
+   * Close any earlier channel session for the same account.
+   *
+   * A client that disconnects uncleanly never sends a leave, so the old socket can still be in
+   * `sessions` when the player reconnects. Keeping both would show the player twice in the lobby
+   * list, let one account occupy two room slots, and leave the stale socket receiving
+   * broadcasts it will never answer. The reference replaces the old session the same way, and
+   * leaves its room first so the slot is freed rather than orphaned.
+   *
+   * Matching on uid alone is not enough: the uid comes from the account store, so two different
+   * accounts cannot share one, but the *same* account reconnecting always gets the same uid.
+   */
+  private dropStaleSessions(session: Session): void {
+    for (const old of [...this.sessions]) {
+      if (old === session || old.closed) continue;
+      if (old.uid !== session.uid) continue;
+      this.log(`[${old.peer}] closing: superseded by ${session.peer} (uid ${session.uid})`);
+      // Free the room slot before dropping the socket, otherwise the room keeps a member that
+      // can never be removed by that client.
+      this.leaveRoom(old);
+      old.close();
+    }
   }
 
   private markLobbyReady(session: Session): void {
