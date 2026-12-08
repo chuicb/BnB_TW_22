@@ -45,6 +45,12 @@ export const BOMB_FUSE_MS = 2500;
  */
 export const THROWN_FUSE_MS = 3000;
 
+/** An enemy pop is only credited within this Chebyshev distance, in cells (96 px / 40). */
+export const KILL_REACH_CELLS = 2;
+
+/** A teammate touch-rescue reaches this far, in cells (64 px / 40, rounded up). */
+export const RESCUE_REACH_CELLS = 2;
+
 /** A drill is one hit per this interval, matching the client's own animation gate. */
 export const DRILL_INTERVAL_MS = 200;
 
@@ -101,7 +107,12 @@ export interface RoundPlayer {
   row: number;
   col: number;
   alive: boolean;
+  /** In a bubble: cannot act, can still be rescued, dies only when the bubble is popped. */
   trapped: boolean;
+  /** When the bubble started, for the timeout rule. 0 when not trapped. */
+  trappedAt: number;
+  /** Slot credited with the pop, or null for a timeout / NPC. */
+  killedBy: number | null;
 }
 
 export class RoundError extends Error {}
@@ -128,6 +139,8 @@ export class Round {
   private readonly movedBoxes = new Map<string, MapBox>();
   /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
   private readonly lastPushAt = new Map<number, number>();
+  /** The round's own clock in ms, advanced by every state-changing call. */
+  private clockMs = 0;
   /** Every unbroken box, keyed by cell. Lives here, not on the map: the map is shared. */
   private readonly liveBoxes = new Map<string, { row: number; col: number; name: string; hp: number }>();
   /** Per-slot last drill time, so a client cannot shred a StrongBox in one batch. */
@@ -157,6 +170,8 @@ export class Round {
         col: Math.floor(px / 40),
         alive: true,
         trapped: false,
+        trappedAt: 0,
+        killedBy: null,
       });
     }
     this.passable = buildPassableTable(init.map);
@@ -335,10 +350,16 @@ export class Round {
     }
     for (const player of this.players.values()) {
       if (!player.alive) continue;
-      if (flames.has(cellKey(player.row, player.col))) {
-        player.alive = false;
-        this.scatterOnDeath(player);
+      if (!flames.has(cellKey(player.row, player.col))) continue;
+      // A flame hit does not kill: it traps the player in a bubble, which is what gives them a
+      // chance to be rescued. Only an un-rescued bubble (or an explicit enemy pop) becomes a
+      // death, and that decision is made later by `popTrapped`.
+      if (player.loadout.hasStatus('shield', this.clockMs)) {
+        player.loadout.clearStatus('shield');
+        continue;
       }
+      player.trapped = true;
+      player.trappedAt = this.clockMs;
     }
   }
 
@@ -406,6 +427,74 @@ export class Round {
   /** Whether an unbroken box occupies a cell. */
   hasBox(row: number, col: number): boolean {
     return this.liveBoxes.has(cellKey(row, col));
+  }
+
+  /**
+   * Pop a trapped player's bubble: this is the only path from "trapped" to "dead".
+   *
+   * `killer` is the slot credited with the pop and is null for a timeout or an NPC. The
+   * reference validates that an enemy killer was genuinely close (<= 96 px) and genuinely an
+   * enemy; anything else degrades to "timeout" rather than inventing a killer.
+   */
+  popTrapped(slot: number, killer: number | null, now: number): boolean {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive || !player.trapped) return false;
+    if (killer !== null) {
+      const k = this.players.get(killer);
+      const valid =
+        k !== undefined && k.alive && !k.trapped && killer !== slot &&
+        k.team !== player.team &&
+        Math.max(Math.abs(k.row - player.row), Math.abs(k.col - player.col)) <= KILL_REACH_CELLS;
+      if (!valid) killer = null;
+    }
+    void now;
+    player.trapped = false;
+    player.alive = false;
+    player.killedBy = killer;
+    this.scatterOnDeath(player);
+    return true;
+  }
+
+  /**
+   * A bubble escaped alive: by the player's own needle, a teammate's touch, or a couple needle.
+   *
+   * The reference requires that a teammate rescue actually come from a living, untrapped
+   * same-team player within 64 px -- a client cannot rescue itself by naming itself.
+   */
+  escapeTrapped(
+    slot: number,
+    init: { rescuer?: number | null; now: number },
+  ): { ok: boolean; reason?: string } {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive || !player.trapped) {
+      return { ok: false, reason: 'not trapped' };
+    }
+    const rescuer = init.rescuer ?? null;
+    if (rescuer !== null) {
+      const r = this.players.get(rescuer);
+      const valid =
+        r !== undefined && r.alive && !r.trapped && rescuer !== slot &&
+        r.team === player.team &&
+        Math.max(Math.abs(r.row - player.row), Math.abs(r.col - player.col)) <= RESCUE_REACH_CELLS;
+      if (!valid) return { ok: false, reason: 'rescuer is not a valid teammate in reach' };
+    }
+    player.trapped = false;
+    player.trappedAt = 0;
+    void init.now;
+    return { ok: true };
+  }
+
+  /** Slots currently in a bubble, in slot order. */
+  trappedSlots(): number[] {
+    return [...this.players.values()].filter((p) => p.alive && p.trapped).map((p) => p.slot).sort((a, b) => a - b);
+  }
+
+  /** Move a player's reported position, clamped to the grid. */
+  setPosition(slot: number, row: number, col: number): void {
+    const player = this.players.get(slot);
+    if (player === undefined) return;
+    player.row = Math.max(0, Math.min(this.height - 1, row));
+    player.col = Math.max(0, Math.min(this.width - 1, col));
   }
 
   /** Death releases pool ownership only; stats are untouched (see `releaseItem`). */

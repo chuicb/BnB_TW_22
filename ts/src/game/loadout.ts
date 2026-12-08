@@ -58,7 +58,37 @@ export const MOUNT_ABILITY_BY_SELECTOR: ReadonlyMap<number, string> = new Map([
 export const MAX_QMARK_RECORDS = 8;
 
 export const PICKUP_EFFECT_QUESTION_MARK = 21;
+
+/**
+ * `ItemAttr.fields[2]` "use action" codes, from sub_586205's dispatch table.
+ *
+ * This is a *third* namespace: it shares numbers with the pickup-effect codes above and with
+ * nothing else, which is why each is named after the table it belongs to. 21 means "dart" here
+ * and "question mark" in the pickup table.
+ */
+export const USE_ACTION_DART = 21;
+export const USE_ACTION_SELF_NEEDLE = 23;
+export const USE_ACTION_POTION = 25;
+export const USE_ACTION_SPRING = 26;
+export const USE_ACTION_DRILL = 27;
+export const USE_ACTION_REMOTE_BOMB = 28;
+export const USE_ACTION_SHIELD = 29;
+export const USE_ACTION_HOLLOW_BOMB = 33;
+export const USE_ACTION_COUPLE_NEEDLE = 45;
+export const USE_ACTION_SKIN_NEEDLE = 46;
+export const USE_ACTION_RESCUE_COIN = 47;
+
+/** Type ids the action handlers compare against, so a caller does not hard-code them. */
+export const TYPE_ID_DART = 84;
+export const TYPE_ID_NIDDLE = 86;
+export const TYPE_ID_POTION = 88;
+export const TYPE_ID_SHIELD = 91;
+export const TYPE_ID_CP_NIDDLE = 94;
 export const TYPE_ID_RESCUE_COIN = 106;
+export const TYPE_ID_HOLLOW_BOMB = 114;
+export const TYPE_ID_SPRING = 117;
+export const TYPE_ID_DRILL = 118;
+export const TYPE_ID_REMOTE_BOMB = 119;
 
 /** Item names that enable auto-refill, mapped to the cash item they refill from. */
 export const RIDE_AUTOFILL_BY_NAME: ReadonlyMap<string, number> = new Map([

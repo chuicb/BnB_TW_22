@@ -379,6 +379,21 @@ export class ChannelDispatcher implements Dispatcher {
         this.games.kickBomb(room, session, { row, col });
         return;
       }
+      case 123: {
+        // Drill a box: u8 row, u8 col, u8 (slot<<4 | dir). Bits 2-3 are reserved and must be
+        // clear, which is also how a malformed packet is rejected.
+        const row = r.u8();
+        const col = r.u8();
+        const packed = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if ((packed >> 4) !== (session.slot & 0x0f) || (packed & 0x0c) !== 0) {
+          this.log(`[${session.peer}] op123 slot/dir nibble rejected: packed=${packed} actual=${session.slot}`);
+          return;
+        }
+        this.games.drillBox(room, session, { row, col, direction: packed & 0x03 });
+        return;
+      }
       case 16: {
         this.handleChat(session, r);
         return;

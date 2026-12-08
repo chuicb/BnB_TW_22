@@ -20,6 +20,7 @@ import type { MapData } from '../game/map.ts';
 import {
   bombBatch,
   bombKicked,
+  drillAck,
   bombPlaced,
   itemPickedUp,
   ghostDissolve,
@@ -509,6 +510,34 @@ export class GameChannels {
         row: kicked.rest.row,
         col: kicked.rest.col,
       });
+    }
+    return true;
+  }
+
+  /**
+   * C->S 123: drill an adjacent box.
+   *
+   * S->C 154 goes to every member including the sender (sub_4ECD11 runs the damage animation
+   * and the local drop spawn on each client). There is deliberately no S->C 123: CGameStage has
+   * no handler for it, and a client that received one would ignore it while the rest of the
+   * room saw a box that never changed.
+   */
+  drillBox(room: Room, session: Session, req: { row: number; col: number; direction: number }): boolean {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return false;
+    let result;
+    try {
+      result = g.round.drillBox(session.slot, req, this.deps.now());
+    } catch (err) {
+      if (err instanceof RoundError) {
+        this.deps.log(`[${session.peer}] op123 rejected: ${err.message}`);
+        return false;
+      }
+      throw err;
+    }
+    if (result === null) return false;
+    for (const m of room.all()) {
+      drillAck(m.session, { row: result.row, col: result.col, slot: session.slot, direction: result.direction });
     }
     return true;
   }

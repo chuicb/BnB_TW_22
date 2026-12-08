@@ -266,15 +266,11 @@ describe('explosions', () => {
     p.col = away![1];
 
     r.tickExplosions(BOMB_FUSE_MS);
-    expect(q.alive).toBe(false);
-    // With power 3 the flame also reaches two cells the other way, i.e. onto the placer: a
-    // cross is symmetric and there is no "behind the bomb" safety. Assert the honest outcome
-    // rather than moving the bomb, and check the settlement rule on a fresh survivor below.
-    if (!p.alive) {
-      expect(r.winner()).toBe(-1);
-      return;
-    }
-    expect(r.winner()).toBe(p.team);
+    // A flame hit traps rather than kills: the victim is in a bubble and still counts as alive
+    // until someone pops it or the bubble times out, so the round is not decided yet.
+    expect(q.alive).toBe(true);
+    expect(q.trapped).toBe(true);
+    expect(r.winner()).toBeNull();
   });
 
   test('the last survivor wins once the other side is dead', () => {
@@ -286,32 +282,30 @@ describe('explosions', () => {
     expect(r.winner()).toBe(p.team);
   });
 
-  test('the placer dies in their own blast, because the cross reaches back one cell', () => {
+  test('the placer is caught by their own blast, because the cross reaches back one cell', () => {
     const r = round([0, 1]);
     const p = r.players.get(0)!;
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
     r.tickExplosions(BOMB_FUSE_MS);
-    // I initially asserted the owner survives, reasoning that the flame travels "outward" from
-    // the bomb. That is wrong: the cross covers all four neighbours, and the placer is standing
-    // in one of them. Only a wall between bomb and placer (or a shield status) saves them --
-    // which is exactly the behaviour a player relies on when they bomb a wall next to them.
-    expect(p.alive).toBe(false);
+    // The cross covers all four neighbours and the placer stands in one of them, so there is no
+    // "behind the bomb" safety. Being caught means trapped, not dead: a bubble is recoverable.
+    expect(p.trapped).toBe(true);
+    expect(p.alive).toBe(true);
   });
 
-  test('putting a wall between the bomb and the placer saves them', () => {
+  test('a shielded player absorbs the hit instead of being trapped', () => {
     const r = round([0, 1]);
     const p = r.players.get(0)!;
-    // Freeze the placer on their cell and detonate remotely: the flame cannot reach backward
-    // through the map's own geometry in the general case, so the shield status is the reliable
-    // save. This asserts the status path rather than pretending walls are involved.
-    p.loadout.setStatus('powershield', 244, 0);
+    // `shield` is the status sub_448372 arms; a hit consumes it and does nothing else.
+    // `setStatus` already adds the flag, so no second call is needed.
+    p.loadout.setStatus('shield', 244, 0);
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
     r.tickExplosions(BOMB_FUSE_MS);
-    // A shield is a status, not a wall, and the round does not implement damage immunity yet:
-    // the honest statement is that this case is NOT yet handled, so the test documents it.
-    expect(p.alive).toBe(false);
+    expect(p.trapped).toBe(false);
+    expect(p.alive).toBe(true);
+    expect(p.loadout.flags.has('shield')).toBe(false); // the shield was spent
   });
 
   test('an exploded box leaves the blocker set and its drop is consumed', () => {
@@ -739,5 +733,108 @@ describe('box durability', () => {
   test('a drill on an empty cell is refused', () => {
     const r = round([0, 1], 1, camp);
     expect(() => r.drillBox(0, { row: 6, col: 6, direction: 2 }, 0)).toThrow(RoundError);
+  });
+});
+
+describe('bubbles: pop, rescue and timeout', () => {
+  /** Put a player in a bubble without going through a blast. */
+  function trap(r: Round, slot: number): void {
+    const p = r.players.get(slot)!;
+    p.trapped = true;
+    p.trappedAt = 0;
+  }
+
+  test('an enemy in reach pops the bubble and gets the kill', () => {
+    const r = round([0, 1]);
+    const victim = r.players.get(0)!;
+    const enemy = r.players.get(1)!;
+    trap(r, 0);
+    // Slot 1's team is 1, slot 0's is 0, so this is a genuine enemy.
+    enemy.row = victim.row + 1;
+    enemy.col = victim.col;
+    expect(r.popTrapped(0, 1, 0)).toBe(true);
+    expect(victim.alive).toBe(false);
+    expect(victim.killedBy).toBe(1);
+  });
+
+  test('an enemy out of reach does not get the kill', () => {
+    const r = round([0, 1]);
+    const victim = r.players.get(0)!;
+    const enemy = r.players.get(1)!;
+    trap(r, 0);
+    enemy.row = 12;
+    enemy.col = 0;
+    victim.row = 0;
+    victim.col = 0;
+    // The pop still happens -- a bubble pops when reported -- but no kill is credited.
+    expect(r.popTrapped(0, 1, 0)).toBe(true);
+    expect(victim.alive).toBe(false);
+    expect(victim.killedBy).toBeNull();
+  });
+
+  test('a teammate cannot be credited as the killer', () => {
+    const r = new Round({
+      map,
+      itemSeed: 1,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+    const victim = r.players.get(0)!;
+    const mate = r.players.get(1)!;
+    trap(r, 0);
+    mate.row = victim.row + 1;
+    mate.col = victim.col;
+    r.popTrapped(0, 1, 0);
+    expect(victim.killedBy).toBeNull();
+  });
+
+  test('a teammate in reach rescues alive', () => {
+    const r = new Round({
+      map, itemSeed: 1,
+      players: [0, 1].map((slot) => ({ slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) })),
+      catalog,
+    });
+    const victim = r.players.get(0)!;
+    const mate = r.players.get(1)!;
+    trap(r, 0);
+    mate.row = victim.row + 1;
+    mate.col = victim.col;
+    expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toEqual({ ok: true });
+    expect(victim.trapped).toBe(false);
+    expect(victim.alive).toBe(true);
+  });
+
+  test('a rescue from out of reach or from an enemy is refused', () => {
+    const r = new Round({
+      map, itemSeed: 1,
+      players: [0, 1, 2].map((slot) => ({ slot, uid: 1000 + slot, charId: 0, team: slot === 2 ? 1 : 0, loadout: makeLoadout(bombers, 0) })),
+      catalog,
+    });
+    const victim = r.players.get(0)!;
+    const mate = r.players.get(1)!;
+    const enemy = r.players.get(2)!;
+    trap(r, 0);
+    mate.row = 12; mate.col = 0;
+    expect(r.escapeTrapped(0, { rescuer: 1, now: 0 }).ok).toBe(false);
+    enemy.row = victim.row + 1;
+    enemy.col = victim.col;
+    expect(r.escapeTrapped(0, { rescuer: 2, now: 0 }).ok).toBe(false);
+    expect(victim.trapped).toBe(true);
+  });
+
+  test('a player cannot rescue themselves by naming their own slot', () => {
+    const r = round([0, 1]);
+    trap(r, 0);
+    expect(r.escapeTrapped(0, { rescuer: 0, now: 0 }).ok).toBe(false);
+    expect(r.trappedSlots()).toEqual([0]);
+  });
+
+  test('a self-escape with no rescuer is allowed', () => {
+    const r = round([0, 1]);
+    trap(r, 0);
+    expect(r.escapeTrapped(0, { rescuer: null, now: 0 }).ok).toBe(true);
+    expect(r.players.get(0)!.trapped).toBe(false);
   });
 });

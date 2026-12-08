@@ -494,3 +494,60 @@ describe('C->S 112 / S->C 139 over the wire', () => {
     guest.end();
   });
 });
+
+describe('C->S 123 / S->C 154 over the wire', () => {
+  test('a drill reaches every member including the sender', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'drillA');
+    const guest = await joinRoom(ports, 'drillB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const g = gamesOf(room.roomId);
+    // Find a live box and stand next to it: Village00's boxes are fixed but drilling does not
+    // require movable, only adjacency.
+    const p = g.round.players.get(0)!;
+    const boxKey = [...(g.round as unknown as { liveBoxes: Map<string, unknown> }).liveBoxes.keys()][0]!;
+    const [row, col] = boxKey.split(',').map(Number) as [number, number];
+    p.row = row;
+    p.col = Math.max(0, col - 1);
+
+    chief.send(new PacketWriter(123, 2).u8(row).u8(col).u8(0 << 4 | 2));
+    const { pkt } = await guest.until(154);
+    const { pkt: own } = await chief.until(154);
+    expect(own.payload.length).toBe(pkt.payload.length);
+
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(row);
+    expect(r.u8()).toBe(col);
+    expect(r.u8()).toBe(0x02); // slot 0, direction 2
+    expect(r.remaining).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
+  test('a drill with a spoofed slot nibble is dropped', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'drillC');
+    const guest = await joinRoom(ports, 'drillD', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    // Slot 0 claims to be slot 3.
+    chief.send(new PacketWriter(123, 2).u8(0).u8(8).u8((3 << 4) | 2));
+    await Bun.sleep(150);
+    expect(chief.has(154)).toBe(false);
+    expect(guest.has(154)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+});

@@ -16,6 +16,7 @@ import {
   bombBatch,
   bombKicked,
   bombPlaced,
+  drillAck,
   itemPickedUp,
   pushedObject,
   roundStart,
@@ -350,5 +351,30 @@ describe('S->C 140', () => {
     expect(r.u8()).toBe(3); // toCol
     expect(r.u8()).toBe(4); // slot
     expect(r.remaining).toBe(0);
+  });
+});
+
+describe('S->C 154', () => {
+  test('three bytes, and the third packs slot high / dir low', () => {
+    const { session, sent } = capture();
+    drillAck(session, { row: 2, col: 6, slot: 1, direction: 3 });
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(2);   // row
+    expect(r.u8()).toBe(6);   // col
+    expect(r.u8()).toBe(0x13); // slot 1 << 4 | dir 3
+    expect(r.remaining).toBe(0);
+  });
+
+  test('the first two bytes are not a raw block', () => {
+    // If these were written through raw(), the first two bytes would be packed into one
+    // 0xA569-XOR'd u16 and read back as unrelated values. Reading them as two u8s and getting
+    // (2, 6) is what proves the layout.
+    const { session, sent } = capture();
+    drillAck(session, { row: 2, col: 6, slot: 0, direction: 0 });
+    const raw = sent[0]!.reader.data;
+    // Two plain u8 writes differ from one raw-block write; check the total is exactly 3.
+    expect(raw.length).toBe(3);
+    const r = sent[0]!.reader;
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([2, 6, 0]);
   });
 });

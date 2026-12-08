@@ -655,6 +655,28 @@ export function pushedObject(
 }
 
 /**
+ * S->C 154 drill result (CGameStage::sub_4F672F case 154 -> sub_4ECD11): three single bytes.
+ *
+ * These must be written with three separate `u8` calls. The client reads three consecutive
+ * single-byte values; writing them through `raw()` packs the first two into one 0xA569-XOR'd
+ * u16, which the client's byte reader then returns as two unrelated numbers.
+ *
+ * `slotDir` puts the slot in the high nibble and the direction in the low two bits; bits 2-3
+ * are reserved and must be zero.
+ */
+export function drillAck(
+  session: Session,
+  init: { row: number; col: number; slot: number; direction: number },
+): void {
+  session.send(
+    new PacketWriter(154, S2C_MODE)
+      .u8(init.row & 0xff)
+      .u8(init.col & 0xff)
+      .u8(((init.slot & 0x0f) << 4) | (init.direction & 0x03)),
+  );
+}
+
+/**
  * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
  *
  * The server spawns one "Game/Ghost" object per player slot when the round starts. They are
