@@ -877,3 +877,150 @@ export function ghostSpawn(session: Session, ghostSlot: number): void {
 export function ghostDissolve(session: Session, ghostSlot: number): void {
   session.send(new PacketWriter(157, S2C_MODE).u8(ghostSlot & 0xff));
 }
+
+/**
+ * S->C 70 `PUserInfoResult` (sub_4368BF): the player-info window.
+ *
+ * A FIXED 52-field sequence, not a packed struct -- the client reads it positionally, so a
+ * single missing field shifts everything after it and the window shows garbage. Two branches
+ * that would add fields are dead in this TW build (`sub_5CDBF2(4)` and `sub_5CEA88(9)`): both
+ * read the feature-table pointer at 0x974D78, whose only writer has no callers, so the pointer
+ * stays NULL and neither serialises a byte. That is why the sequence below has no +77 string
+ * and no extra block.
+ */
+export function userInfoResult(
+  session: Session,
+  p: {
+    readonly uid: number;
+    readonly nick: string;
+    readonly grade: number;
+    readonly exp: number;
+    readonly lucci: number;
+    readonly wins: number;
+    readonly losses: number;
+  },
+): void {
+  const grade = Math.max(1, p.grade);
+  const exp = Math.max(0, p.exp);
+  const lucci = Math.max(0, p.lucci);
+  const games = p.wins + p.losses;
+  const w = new PacketWriter(70, S2C_MODE)
+    .u32(1) // record present; 0 means "no such user" and the panel stays empty
+    .u32(p.uid)
+    .u32(1) // == 1 -> emit the +8 byte
+    .u8(0)
+    .string(p.nick)
+    .u8(0)
+    .string('')
+    .string('')
+    .u8(0)
+    // sub_5CDBF2(4) == 0 in this build -> the +77 string is never written
+    .u32(grade)
+    .u32(exp)
+    .u32(lucci)
+    .u32(0)
+    .u32(0)
+    .u8(0)
+    .u32(games)
+    .string('')
+    .u16(0)
+    .string('')
+    .u32(p.wins)
+    .u8(0)
+    .u32(p.losses)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .string('')
+    .u16(0)
+    .string('')
+    .string('')
+    .string('')
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u32(0)
+    .u8(0)
+    .u32(0) // guild/clan id; 0 -> the next four are skipped
+    .u32(0)
+    .u32(0)
+    .u8(0)
+    .string('')
+    .u32(0)
+    .string('')
+    .string('');
+  session.send(w);
+}
+
+/**
+ * S->C 70 in its "no such user" form: a single `u32 0`.
+ *
+ * The client reads +9 == 0 and stops, leaving the result panel empty. Sending a full record
+ * instead would show a fabricated player; sending nothing leaves the window open forever.
+ */
+export function userInfoAbsent(session: Session): void {
+  session.send(new PacketWriter(70, S2C_MODE).u32(0));
+}
+
+/**
+ * S->C 71 `WhereIs` (sub_4ACB63).
+ *
+ * `u8 found` and, when found: `str nick, u8 state (10 = in channel), u32 world,
+ * str channelTitle, i16 where, str extra`.
+ *
+ * `where` is the value that actually tells the client where someone is: -1 lobby waiting room,
+ * -2 in a running game, >= 0 a room number. Reporting -1 for someone mid-match sends the
+ * requester to an empty lobby, which looks like the player left.
+ */
+export function whereIs(
+  session: Session,
+  found: {
+    readonly nick: string;
+    readonly world: number;
+    readonly channelTitle: string;
+    readonly where: number;
+  } | null,
+): void {
+  const w = new PacketWriter(71, S2C_MODE);
+  if (found === null) {
+    session.send(w.u8(0));
+    return;
+  }
+  session.send(
+    w
+      .u8(1)
+      .string(found.nick)
+      .u8(10) // in channel
+      .u32(found.world)
+      .string(found.channelTitle)
+      .i16(found.where)
+      .string(''),
+  );
+}
+
+/**
+ * S->C 25 `Room_InviteNotify` (u16 roomNo, u32 roomId, str nick, u8, str title, u8).
+ *
+ * The invitee's client pops a dialog and needs all three of those to answer it: without the
+ * roomId a same-numbered room in another channel is ambiguous, and without the title the
+ * dialog cannot say what they are being invited to.
+ */
+export function roomInviteNotify(
+  session: Session,
+  invite: { readonly roomNo: number; readonly roomId: number; readonly nick: string; readonly title: string },
+): void {
+  session.send(
+    new PacketWriter(25, S2C_MODE)
+      .u16(invite.roomNo)
+      .u32(invite.roomId)
+      .string(invite.nick)
+      .u8(1)
+      .string(invite.title)
+      .u8(0),
+  );
+}

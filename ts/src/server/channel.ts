@@ -27,6 +27,10 @@ import {
   roomCreateError,
   roomCreateResult,
   roomInfo,
+  roomInviteNotify,
+  userInfoAbsent,
+  whereIs,
+  userInfoResult,
   roomJoinResult,
   roomPage,
   roomRemove,
@@ -39,7 +43,7 @@ import {
   teamColorResult,
 } from './packets.ts';
 import type { LobbyUser } from './packets.ts';
-import { Lobby } from './room.ts';
+import { CHANNEL_MODE_NORMAL, Lobby } from './room.ts';
 import type { GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
 import type { BomberCatalog } from '../game/items.ts';
@@ -47,6 +51,7 @@ import type { MapGroup } from '../game/mapgroup.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
+import type { StageBResources } from './handshake.ts';
 
 /** Login -> channel transfer ticket, consumed by C->S 6. */
 export interface Ticket {
@@ -80,6 +85,14 @@ export interface ChannelConfig {
   readonly defaultMapName: string;
   readonly tickets: Map<string, Ticket>;
   readonly db: Database;
+  /**
+   * Channel resource blobs (the `channel2_%03d%s.ssd` family), keyed by index.
+   *
+   * Shared with the login server because C->S 9 can arrive on either listener: the spec puts
+   * the hash query in the channel stage, but a client that sends it during login must get the
+   * same answer or it will disagree with itself about whether its cache is current.
+   */
+  readonly resources: StageBResources;
   readonly log?: (msg: string) => void;
   /**
    * Character table, when the asset archive is available.
@@ -242,6 +255,27 @@ export class ChannelDispatcher implements Dispatcher {
 
   private dispatchLobby(session: Session, opcode: number, r: PacketReader): void {
     switch (opcode) {
+      case 9: {
+        // Channel_HashQuery: `u32 localChannelAdler32` for the client's cached
+        // `channel2_%03d%s.ssd`. Answered with S->C 76 (the hash echoed plus a hasUpdate flag)
+        // and then S->C 12 (the per-channel mode list).
+        //
+        // The spec puts this in the *channel* stage -- the client sends it at the tail of
+        // S->C 4 or on receiving S->C 75 -- but the same opcode is also documented as a
+        // ping challenge answered by C->S 8. Both readings are honoured: the hash reply is
+        // harmless when the client meant a ping, and skipping it leaves a client that meant
+        // a hash query with no prepare UI at all.
+        const clientHash = r.remaining >= 4 ? r.u32() : 0;
+        const payload = this.cfg.resources.payloads.get(1);
+        // Only claim an update when there is actually something to send; announcing hasUpdate=1
+        // with no payload would leave the client waiting for bytes that never come.
+        const need = payload !== undefined && clientHash !== 0;
+        const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(need ? 1 : 0);
+        if (need && payload !== undefined) w.smartstream(payload);
+        session.send(w);
+        this.sendChannelStatuses(session);
+        return;
+      }
       case 14: {
         // Heartbeat. Advances nothing but gives us a safe point to answer pings.
         return;
@@ -271,6 +305,60 @@ export class ChannelDispatcher implements Dispatcher {
       case 296:
       case 301: {
         this.markLobbyReady(session);
+        return;
+      }
+      case 71: {
+        // WhereIs: u8 localAccountIdx -> S->C 71. Only index 0 (the primary account) can be
+        // resolved against live sessions; anything else falls back to the requester himself,
+        // which matches the reference and avoids inventing a stranger's location.
+        const qtype = r.remaining > 0 ? r.u8() : 0;
+        const want = qtype === 0 ? session.nick : session.nick;
+        const target = this.findChannelUser(session, want);
+        if (target === null) {
+          whereIs(session, null);
+          return;
+        }
+        const targetRoom = this.roomOf(target);
+        let where = -1; // lobby waiting room
+        if (targetRoom !== null) {
+          // -2 while the match is running; otherwise the room number so the requester can
+          // actually follow them into that room.
+          where = targetRoom.started ? -2 : Math.min(0x7fff, targetRoom.roomNo);
+        }
+        whereIs(session, {
+          nick: target.nick,
+          world: target.world,
+          channelTitle: this.cfg.channels[target.channel]?.name ?? '',
+          where,
+        });
+        return;
+      }
+      case 70: {
+        // UserInfo_Request: u8 type (0 = self, 2 = by nick/account), str key.
+        // The profile window blocks until S->C 70 arrives, so "not found" must still be
+        // answered -- with the u32 0 form, not with silence.
+        const qtype = r.remaining > 0 ? r.u8() : 0;
+        const key = r.remaining > 0 ? sanitizeText(r.string(), 32) : '';
+        const target =
+          qtype !== 0 || key !== '' ? this.findChannelUser(session, key) : session;
+        if (target === null || target === undefined) {
+          userInfoAbsent(session);
+          return;
+        }
+        const row = this.store.get(target.account);
+        if (row === null) {
+          userInfoAbsent(session);
+          return;
+        }
+        userInfoResult(session, {
+          uid: row.uid,
+          nick: row.nick,
+          grade: row.grade,
+          exp: row.exp,
+          lucci: row.lucci,
+          wins: row.wins,
+          losses: row.losses,
+        });
         return;
       }
       case 13: {
@@ -632,6 +720,123 @@ export class ChannelDispatcher implements Dispatcher {
         }
         return;
       }
+      case 108:
+      case 134: {
+        // Slot-event queues. 108 is `u8 slot|a<<4, u16 b, 4*u8, u16 c` (9B) and 134 is
+        // `u8 slot|a<<4, 5*u8, u16 b` (8B). The exact sizes matter: an earlier reference
+        // version demanded >=10 and >=9, so a well-formed packet was never decoded at all.
+        // Recorded only -- the same-number S->C packet is a different structure entirely.
+        const head = r.remaining > 0 ? r.u8() : 0;
+        const slot = head & 0x0f;
+        const a = head >> 4;
+        if (opcode === 108) {
+          const b = r.remaining >= 2 ? r.u16() : 0;
+          const v: number[] = [];
+          for (let i = 0; i < 4; i += 1) if (r.remaining > 0) v.push(r.u8());
+          const c = r.remaining >= 2 ? r.u16() : 0;
+          this.log(`[${session.peer}] C->S 108 slot=${slot} a=${a} b=${b} v=${v.join(',')} c=${c}`);
+        } else {
+          const v: number[] = [];
+          for (let i = 0; i < 5; i += 1) if (r.remaining > 0) v.push(r.u8());
+          const b = r.remaining >= 2 ? r.u16() : 0;
+          this.log(`[${session.peer}] C->S 134 slot=${slot} a=${a} v=${v.join(',')} b=${b}`);
+        }
+        return;
+      }
+      case 129:
+      case 130: {
+        // Bonus/stage-change acknowledgements: u8 ack, always 1. They confirm the client
+        // rebuilt CGameContext after S->C 166. Nothing to apply and no reply exists.
+        const ack = r.remaining > 0 ? r.u8() : 0;
+        this.log(`[${session.peer}] C->S ${opcode} stage-change ack=${ack} phase=${session.phase}`);
+        return;
+      }
+      case 131: {
+        // Trap/trapped-cell sync list: u8 count, count * {u8 slot, u8 y, u8 x}.
+        // The server is authoritative on trapping, so this is corroboration, not input.
+        const n = r.remaining > 0 ? r.u8() : 0;
+        const cells: string[] = [];
+        for (let i = 0; i < Math.min(n, Math.floor(r.remaining / 3)); i += 1) {
+          cells.push(`${r.u8()},${r.u8()},${r.u8()}`);
+        }
+        this.log(`[${session.peer}] C->S 131 trap sync (slot,y,x)=[${cells.join(' ')}]`);
+        return;
+      }
+      case 138: {
+        // C->S 138 Game_SlotPairBatch: `u8 slot, u8 count, count * {u8 a, u8 b}`.
+        //
+        // S->C 138 is Game_BombPlaceAck -- a completely different packet that binds a bombId to
+        // a bombKey. Echoing this one would tell every client that a bomb was placed, with the
+        // pair bytes read as a kind and an id. This is the single most damaging opcode to mirror
+        // by accident, so it is parsed and dropped.
+        const slot = r.remaining > 0 ? r.u8() : 0;
+        const n = r.remaining > 0 ? r.u8() : 0;
+        const pairs: string[] = [];
+        for (let i = 0; i < Math.min(n, Math.floor(r.remaining / 2)); i += 1) {
+          pairs.push(`${r.u8()}/${r.u8()}`);
+        }
+        this.log(`[${session.peer}] C->S 138 slot pair batch slot=${slot} [${pairs.join(' ')}]`);
+        return;
+      }
+      case 136:
+      case 137:
+      case 141:
+      case 143: {
+        // Stage-13 script/entity events. Every same-number S->C opcode means something
+        // different (136 load-done, 137 bomb batch, 141 item pickup, 143 macro chat), so
+        // echoing these would fabricate game state. Parse, log, drop.
+        if (opcode === 137) {
+          const objId = r.remaining >= 2 ? r.u16() : 0;
+          const nParam = r.remaining >= 4 ? r.u32() : 0;
+          this.log(`[${session.peer}] C->S 137 obj destroy objId=${objId} n=${nParam}`);
+        } else if (opcode === 141) {
+          const a1 = r.remaining > 0 ? r.u8() : 0;
+          const a2 = r.remaining > 0 ? r.u8() : 0;
+          const a3 = r.remaining > 0 ? r.u8() : 0;
+          this.log(`[${session.peer}] C->S 141 obj grid sync (${a1},${a2},${a3})`);
+        } else if (opcode === 143) {
+          const text = r.remaining > 0 ? r.string() : '';
+          const kind = r.remaining > 0 ? r.u8() : 0;
+          const emoticon = r.remaining > 0 ? r.u8() : 0;
+          this.log(
+            `[${session.peer}] C->S 143 macro slot=${session.slot} kind=${kind} emoticon=${emoticon} ${JSON.stringify(text)}`,
+          );
+        } else {
+          const actionType = r.remaining >= 2 ? r.u16() : 0;
+          const head = r.remaining > 0 ? r.u8() : 0;
+          this.log(`[${session.peer}] C->S 136 map action type=${actionType} first=${head}`);
+        }
+        return;
+      }
+      case 329: {
+        // UserMarket_ExchangeLucci: u8 type, u32 amount. There is no marketplace inventory, so
+        // lucci cannot actually be converted. No S->C 329 exists in the protocol -- the dialog
+        // resolves locally -- so sending a reply would be inventing one.
+        const mtype = r.remaining > 0 ? r.u8() : 0;
+        const amount = r.remaining >= 4 ? r.u32() : 0;
+        const row = this.store.get(session.account);
+        this.log(
+          `[${session.peer}] C->S 329 market exchange type=${mtype} amount=${amount} ` +
+            `lucci=${row?.lucci ?? 0} (not hosted)`,
+        );
+        return;
+      }
+      case 320:
+      case 333: {
+        // Replies to the server-initiated challenges S->C 265 / S->C 284. This server never
+        // issues them, so a client can only get here by replaying old traffic. Log and drop:
+        // no reply is defined, and inventing one would look like a successful challenge answer.
+        if (opcode === 320) {
+          const a = r.remaining >= 4 ? r.u32() : 0;
+          const s2 = r.remaining > 0 ? r.string() : '';
+          const b = r.remaining >= 4 ? r.u32() : 0;
+          this.log(`[${session.peer}] C->S 320 challenge265 reply a=${a} s=${JSON.stringify(s2)} b=${b}`);
+        } else {
+          const a = r.remaining >= 4 ? r.u32() : 0;
+          this.log(`[${session.peer}] C->S 333 challenge284 reply a=${a}`);
+        }
+        return;
+      }
       case 146: {
         // Timebomb event command. This server does not host the event, so nothing is applied --
         // but the client stays in a waiting state until it is answered. S->C 146 is
@@ -827,7 +1032,50 @@ export class ChannelDispatcher implements Dispatcher {
         this.handleChat(session, r);
         return;
       }
-      case 20:
+      case 20: {
+        // Chat_Whisper: str targetNick, str msg. Delivered only to the target, and the reply on
+        // failure is S->C 24 so the sender learns the message did not arrive instead of
+        // assuming it did.
+        const target = r.remaining > 0 ? sanitizeText(r.string(), 32) : '';
+        const msg = r.remaining > 0 ? sanitizeText(r.string(), MAX_CHAT_CHARS) : '';
+        const dst = target === '' ? null : this.findChannelUser(session, target);
+        if (dst !== null && dst !== session && msg !== '') {
+          chatLine(dst, `${sanitizeText(session.nick, 32)} -> ${sanitizeText(dst.nick, 32)} : ${msg}`);
+        } else {
+          // NotInSameChannel: u8 code 0 + the nick that could not be reached.
+          session.send(new PacketWriter(24, S2C_MODE).u8(0).string(target));
+        }
+        return;
+      }
+      case 21: {
+        // Room_Invite: u16 roomNo, u32 roomId, str targetNick [, u8 flag] -> S->C 25.
+        //
+        // The roomId is authoritative when present; roomNo is a per-channel small index and two
+        // channels can both have a room 3, so resolving by number alone can invite someone to
+        // the wrong room.
+        const roomNo = r.remaining >= 2 ? r.u16() : 0;
+        const roomId = r.remaining >= 4 ? r.u32() : 0;
+        const targetNick = r.remaining > 0 ? sanitizeText(r.string(), 32) : '';
+        let inviteRoom = roomId !== 0 ? this.lobby.get(roomId) : undefined;
+        if (inviteRoom === undefined) {
+          inviteRoom = this.lobby
+            .directory(session.world, session.channel)
+            .find((x) => x.roomNo === roomNo);
+        }
+        const dst = targetNick === '' ? null : this.findChannelUser(session, targetNick);
+        this.log(
+          `[${session.peer}] C->S 21 invite target=${JSON.stringify(targetNick)} ` +
+            `roomId=${roomId} found=${dst !== null}`,
+        );
+        if (dst === null || dst === session || inviteRoom === undefined) return;
+        roomInviteNotify(dst, {
+          roomNo: inviteRoom.roomNo,
+          roomId: inviteRoom.roomId,
+          nick: sanitizeText(session.nick, 32),
+          title: inviteRoom.title,
+        });
+        return;
+      }
       case 72: {
         this.handleMegaphone(session, r, opcode === 72);
         return;
@@ -1165,6 +1413,24 @@ export class ChannelDispatcher implements Dispatcher {
   /** Set by BnbServer once the relay exists. */
   relayPruner?: (member: RoomMember) => void;
 
+  /**
+   * Resolve a nick or account name to a session in the same world/channel.
+   *
+   * Returns null rather than falling back to the caller: a "look up that player" request that
+   * silently answers with the requester's own profile is worse than an empty result, because
+   * the window looks like it worked.
+   */
+  private findChannelUser(session: Session, key: string): Session | null {
+    if (key === '') return session;
+    const want = key.toLowerCase();
+    for (const s of this.sessions) {
+      if (s.closed || s.phase === 'channel_auth') continue;
+      if (s.world !== session.world || s.channel !== session.channel) continue;
+      if (s.nick.toLowerCase() === want || s.account.toLowerCase() === want) return s;
+    }
+    return null;
+  }
+
   private channelPeers(session: Session): Session[] {
     return [...this.sessions].filter(
       (s) =>
@@ -1218,6 +1484,19 @@ export class ChannelDispatcher implements Dispatcher {
       if (s.closed || !s.lobbyReady) continue;
       roomRemove(s, roomNo, roomId);
     }
+  }
+
+  /**
+   * S->C 12 (sub_5D4139 -> sub_5D4025): `u16 count` + `count * u16 mode`.
+   *
+   * Not cosmetic: the low byte feeds sub_59DBD9, and 43..71 is what enables sub_59DC29 -- the
+   * standard eight-slot prepare UI and the S->C 113 slot loop. Without it the client builds no
+   * prepare stage, so a room looks entered but its slots never appear.
+   */
+  private sendChannelStatuses(session: Session): void {
+    const w = new PacketWriter(12, S2C_MODE).u16(this.cfg.channels.length);
+    for (let i = 0; i < this.cfg.channels.length; i += 1) w.u16(CHANNEL_MODE_NORMAL & 0xff);
+    session.send(w);
   }
 
   private markLobbyReady(session: Session): void {

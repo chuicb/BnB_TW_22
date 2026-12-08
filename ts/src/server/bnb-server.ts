@@ -73,9 +73,12 @@ export class BnbServer {
     this.accounts = new AccountStore(this.db);
     const channels = cfg.channels ?? DEFAULT_CHANNELS;
     const hostname = cfg.host ?? '0.0.0.0';
+    // One shared instance: both listeners answer C->S 9 from it, and two copies would let them
+    // disagree about whether the client's cached channel blob is current.
+    const resources = cfg.resources ?? { payloads: new Map(), versions: new Map() };
 
     this.loginDispatcher = new LoginDispatcher({
-      resources: cfg.resources ?? { payloads: new Map(), versions: new Map() },
+      resources,
       forceResourceSync: cfg.forceResourceSync ?? true,
       redirectIp: cfg.redirectIp,
       // Filled in by start(): binding port 0 lets the OS choose, so the advertised port
@@ -123,6 +126,7 @@ export class BnbServer {
       defaultMapName: cfg.defaultMapName ?? '',
       tickets: this.tickets,
       db: this.db,
+      resources,
       log: this.log,
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),

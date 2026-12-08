@@ -22,6 +22,7 @@ import type { StageBResources } from './handshake.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import { ipToWireU32 } from '../protocol/ip.ts';
+import { CHANNEL_MODE_NORMAL } from './room.ts';
 import type { Dispatcher } from './tcp.ts';
 
 export interface LoginConfig {
@@ -193,6 +194,19 @@ export class LoginDispatcher implements Dispatcher {
       w.string(ch.name).u8(ch.world).u16(ch.capacity).u16(ch.population);
     }
     session.send(w);
+
+    // S->C 12 (sub_5D4139 -> sub_5D4025): `u16 count` + `count * u16 mode`.
+    //
+    // This is not cosmetic. The low byte of each mode feeds sub_59DBD9, and 43..71 is what
+    // enables sub_59DC29 -- the standard eight-slot prepare UI and the S->C 113 slot loop.
+    // A client that never receives this packet builds no prepare stage, so the room looks
+    // entered but the slots never appear. The reference warns about this in the same words.
+    //
+    // Sent only when the list push actually happened (C->S 9 here, or the forced push at
+    // login); the reference does the same, so a cache-hit path stays silent.
+    const s = new PacketWriter(12, S2C_MODE).u16(this.cfg.channels.length);
+    for (let i = 0; i < this.cfg.channels.length; i += 1) s.u16(CHANNEL_MODE_NORMAL & 0xff);
+    session.send(s);
   }
 }
 

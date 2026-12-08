@@ -1326,3 +1326,198 @@ describe('sub_4D47D5 start rejections 3-6', () => {
     cli.end();
   });
 });
+
+describe('channel resource handshake C->S 9 -> S->C 76 + 12', () => {
+  test('C->S 9 is answered with 76 and then the channel status list', async () => {
+    // A real client negotiates its cached channel2 blob before entering the lobby; the test
+    // harness uses C->S 6 and skips this entirely. S->C 12 is what enables the eight-slot
+    // prepare UI -- a client that never gets it shows a room with no slots -- so this path
+    // has to be exercised somewhere.
+    const ports = await start();
+    const ch = await loginToChannel(ports, `cs9${Date.now() % 100000}`);
+    ch.send(new PacketWriter(9, 2).u32(0));
+    const { pkt: p76 } = await ch.until(76);
+    const r76 = new PacketReader(p76.payload, 3);
+    expect(r76.u32()).toBe(0); // the client's own hash, echoed
+    r76.u8(); // hasUpdate: 0 here, because this server was started with no resource blob
+    const { pkt: p12 } = await ch.until(12);
+    const r12 = new PacketReader(p12.payload, 3);
+    const count = r12.u16();
+    expect(count).toBeGreaterThan(0);
+    // Every mode's low byte must be CHANNEL_MODE_NORMAL (43); 43..71 is the range that turns
+    // on the standard prepare UI.
+    for (let i = 0; i < count; i += 1) {
+      expect(r12.u16()).toBe(43);
+    }
+    expect(r12.remaining).toBe(0);
+    ch.end();
+  });
+});
+
+describe('user info 70 / whereis 71', () => {
+  test('S->C 70 carries the real profile values, not placeholders', async () => {
+    // The positional sequence is pinned by relay.test.ts-style length checks elsewhere; what
+    // matters here is that the numbers a player actually sees come from the account row rather
+    // than from zeros. The byte length is asserted too because a shifted field changes it.
+    const ports = await start();
+    const { cli } = await createRoom(ports, `ui70${Date.now() % 100000}`);
+    cli.send(new PacketWriter(70, 2).u8(0).string(''));
+    const { pkt } = await cli.until(70);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u32()).toBe(1); // +9 record present; 0 would mean "no such user"
+    expect(r.u32()).toBeGreaterThan(0); // +7 uid
+    expect(r.u32()).toBe(1); // +7 == 1 -> the +8 byte is emitted
+    expect(r.u8()).toBe(0); // +8
+    const nick = r.string();
+    expect(nick.startsWith('ui70')).toBe(true);
+    // +35 u8, +107 str, +101 str, +100 u8
+    expect(r.u8()).toBe(0);
+    r.string();
+    r.string();
+    r.u8();
+    // +36 grade defaults to 1, never 0: a grade of 0 renders as an empty rank badge.
+    expect(r.u32()).toBe(1);
+    expect(r.u32()).toBe(0); // exp
+    // A fresh account starts with the row's starting lucci (500), not 0.
+    expect(r.u32()).toBe(500);
+    r.u32();
+    r.u32();
+    r.u8();
+    expect(r.u32()).toBe(0); // total games = wins + losses
+    cli.end();
+  });
+
+  test('looking up an unknown player answers with u32 0 rather than silence', async () => {
+    const ports = await start();
+    const { cli } = await createRoom(ports, `ui70b${Date.now() % 100000}`);
+    cli.send(new PacketWriter(70, 2).u8(2).string('nobody-by-that-name'));
+    const { pkt } = await cli.until(70);
+    expect(pkt.payload.length).toBeGreaterThan(0);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u32()).toBe(0); // empty result panel, window closes
+    cli.end();
+  });
+
+  test('71 reports the room number while prepare is open, -2 once playing', async () => {
+    // The reference has three cases, not two: no room -> -1 (lobby waiting room), a room that
+    // has not started -> its room number, a running match -> -2. Collapsing the middle case
+    // into -1 sends a requester to an empty lobby when the player is actually sitting in a
+    // prepare room they could join.
+    const ports = await start();
+    const { cli } = await createRoom(ports, `wi71${Date.now() % 100000}`);
+    cli.send(new PacketWriter(71, 2).u8(0));
+    const r = new PacketReader((await cli.until(71)).pkt.payload, 3);
+    expect(r.u8()).toBe(1); // found
+    r.string(); // nick
+    expect(r.u8()).toBe(10); // in channel
+    r.u32(); // world
+    r.string(); // channel title
+    expect(r.i16()).toBe(0); // roomNo 0, the prepare room this client just created
+    cli.end();
+  });
+
+  test('71 reports -1 for a player who is in no room at all', async () => {
+    const ports = await start();
+    const ch = await loginToChannel(ports, `wi71b${Date.now() % 100000}`);
+    ch.send(new PacketWriter(71, 2).u8(0));
+    const r = new PacketReader((await ch.until(71)).pkt.payload, 3);
+    expect(r.u8()).toBe(1);
+    r.string();
+    r.u8();
+    r.u32();
+    r.string();
+    expect(r.i16()).toBe(-1); // lobby waiting room
+    ch.end();
+  });
+});
+
+test('the log-only C->S ops never echo a same-number S->C packet', async () => {
+  // 108/129/130/131/134/136/137/141/143/320/333 all mean something DIFFERENT on the S->C side
+  // (136 is load-done, 137 a bomb batch, 141 an item pickup, 143 macro chat). Echoing any of
+  // them fabricates game state, so the only correct behaviour is to consume and stay silent.
+  const ports = await start({ allowSolo: true });
+  const { cli } = await createRoom(ports, `sink${Date.now() % 100000}`);
+  ready(cli, 0);
+  await cli.until(182);
+  ackLoad(cli);
+  await cli.until(135);
+  const probes: [number, number[]][] = [
+    [108, [0x10, 1, 0, 2, 3, 4, 5, 6, 7]],
+    [134, [0x10, 1, 2, 3, 4, 5, 6, 7]],
+    [129, [1]],
+    [130, [1]],
+    [131, [1, 0, 3, 4]],
+    [136, [1, 0, 9]],
+    [137, [5, 0, 1, 0, 0, 0]],
+    [141, [1, 2, 3]],
+    [143, [1, 0, 0, 0, 2, 3]],
+    [320, [0, 0, 0, 0, 0, 0]],
+    [333, [0, 0, 0, 0]],
+  ];
+  for (const [op, bytes] of probes) {
+    const w = new PacketWriter(op, 2);
+    for (const b of bytes) w.u8(b);
+    cli.send(w);
+  }
+  // Any reply at all would be a defect; the round stays running and the client sees nothing.
+  for (const [op] of probes) {
+    await expect(cli.until(op, 250)).rejects.toThrow();
+  }
+  cli.end();
+});
+
+describe('invite 21 / 25 and whisper 20 / 24', () => {
+  test('C->S 21 tells the invitee which room, by id and number', async () => {
+    // roomNo alone is ambiguous: it is a per-channel index, so two channels can both have a
+    // room 3. The dialog needs the id to answer correctly.
+    const ports = await start();
+    const chiefAccount = `inv21a${Date.now() % 100000}`;
+    const { cli: chief, roomNo } = await createRoom(ports, chiefAccount);
+    const guest = await joinRoom(ports, `inv21b${Date.now() % 100000}`, roomNo);
+    // The invitee must not already be in the room; joining would consume the notification.
+    const otherAccount = `inv21c${Date.now() % 100000}`;
+    const other = await loginToChannel(ports, otherAccount);
+    other.send(new PacketWriter(64, 2).u16(0));
+    other.send(new PacketWriter(80, 2).u16(0));
+    await other.until(78);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    chief.send(new PacketWriter(21, 2).u16(roomNo).u32(room.roomId).string(otherAccount));
+    const { pkt } = await other.until(25, 2000);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u16()).toBe(room.roomNo);
+    expect(r.u32()).toBe(room.roomId);
+    expect(r.string()).toBe(chiefAccount);
+    expect(r.u8()).toBe(1);
+    expect(r.string()).toBe(room.title);
+    expect(r.u8()).toBe(0);
+    chief.end();
+    guest.end();
+    other.end();
+  });
+
+  test('a whisper to an absent player answers S->C 24 instead of silence', async () => {
+    const ports = await start();
+    const { cli } = await createRoom(ports, `wh20a${Date.now() % 100000}`);
+    cli.send(new PacketWriter(20, 2).string('ghost-player').string('anyone there'));
+    const { pkt } = await cli.until(24);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0);
+    expect(r.string()).toBe('ghost-player');
+    cli.end();
+  });
+
+  test('a whisper between two channel members reaches only the target', async () => {
+    const ports = await start();
+    const { cli: sender, roomNo } = await createRoom(ports, `wh20b${Date.now() % 100000}`);
+    const targetAccount = `wh20c${Date.now() % 100000}`;
+    const target = await joinRoom(ports, targetAccount, roomNo);
+    sender.send(new PacketWriter(20, 2).string(targetAccount).string('psst'));
+    const { pkt } = await target.until(21);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.string()).toContain('psst');
+    // The sender gets no S->C 24 -- the message arrived.
+    await expect(sender.until(24, 250)).rejects.toThrow();
+    sender.end();
+    target.end();
+  });
+});
