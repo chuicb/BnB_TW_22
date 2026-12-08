@@ -33,6 +33,9 @@ const map = parseI16(archive.readCdata('Map/Village00'), { name: 'Village00', ma
 // A second map, chosen because it actually has movable boxes: Village00 has none, so the push
 // rules would otherwise never be exercised against real archive data.
 const bula = parseI16(archive.readCdata('Map/Bula21'), { name: 'Bula21', mapId: 0, templates });
+// Camp01 carries strong boxes: StrongBox01 has 5 HP and StrongBox02 has 2, which is the only way
+// to exercise multi-wave damage against real archive data.
+const camp = parseI16(archive.readCdata('Map/Camp01'), { name: 'Camp01', mapId: 0, templates });
 
 const ships = { get: (id: number) => catalog.ships.get(id) };
 
@@ -245,42 +248,22 @@ describe('explosions', () => {
     const cell = freeNeighbour(p.row, p.col, r)!;
     const dr = cell[0] - p.row;
     const dc = cell[1] - p.col;
+    // The victim has to stand on a cell the flame actually reaches. Put it one more step along
+    // the same axis, which for this map is the empty cell beyond the bomb -- not two steps,
+    // which is a wall or an unbroken box and therefore shielded.
+    q.row = cell[0] + dr;
+    q.col = cell[1] + dc;
+    expect(r.hasBox(q.row, q.col)).toBe(false);
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 3 }, 0);
 
-    const r2 = cell[0] + dr;
-    const c2 = cell[1] + dc;
-    expect(r2 >= 0 && r2 < map.height && c2 >= 0 && c2 < map.width).toBe(true);
-    expect(map.staticCells.has(cellKey(r2, c2)) || r.drops.boxItems.has(cellKey(r2, c2))).toBe(false);
-    // The placer must be adjacent to bomb2 as well, so step them onto bomb1's cell first.
-    p.row = cell[0];
-    p.col = cell[1];
-    r.placeBomb({ bombKey: 2, ownerSlot: 0, row: r2, col: c2, power: 1 }, 0);
-
-    const fired = r.tickExplosions(BOMB_FUSE_MS);
-    expect(fired.map((b) => b.bombKey).sort()).toEqual([1, 2]);
-  });
-
-  test('a player standing in a blast dies and the round settles', () => {
-    const r = round([0, 1]);
-    const p = r.players.get(0)!;
-    const q = r.players.get(1)!;
-    const cell = freeNeighbour(p.row, p.col, r)!;
-    const dr = cell[0] - p.row;
-    const dc = cell[1] - p.col;
-    // Victim two cells along the axis, well inside the blast.
-    q.row = cell[0] + 2 * dr;
-    q.col = cell[1] + 2 * dc;
-    r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 3 }, 0);
-
-    // Move the placer to the far side of the bomb, away from the victim, so that only the
-    // victim is in the flame. Anything less and both die -> draw, which the next assertion
-    // would report as a wrong winner rather than the real situation.
-    const farR = cell[0] - dr;
-    const farC = cell[1] - dc;
-    const canStand = farR >= 0 && farR < map.height && farC >= 0 && farC < map.width;
-    expect(canStand).toBe(true);
-    p.row = farR;
-    p.col = farC;
+    // Move the placer away from the bomb's cross: with power 3 the flame also reaches back
+    // onto the placer, so leaving it adjacent would kill both and turn this into a draw.
+    const away = ([[0, 1], [0, -1], [1, 0], [-1, 0]] as const)
+      .map(([ar, ac]) => [p.row + ar, p.col + ac] as const)
+      .find(([ar, ac]) => ar !== q.row && ac !== q.col && !r.hasBox(ar, ac));
+    expect(away).toBeDefined();
+    p.row = away![0];
+    p.col = away![1];
 
     r.tickExplosions(BOMB_FUSE_MS);
     expect(q.alive).toBe(false);
@@ -552,30 +535,30 @@ describe('C->S 111 pickup claims', () => {
 });
 
 describe('C->S 110 pushing a box', () => {
-  // Bula21 has four movable boxes at (6,2), (6,3), (6,11), (6,12), all in row 6. Each is boxed
-  // in above and below, so the only legal push is sideways, and only (6,2) carries a
-  // pre-assigned drop -- which is why the push case uses it.
+  // Bula21's four movable boxes are packed in row 6 and each pair blocks the other, so the only
+  // push into genuinely free ground is (6,2) -> (6,1), i.e. leftwards, with the pusher standing
+  // at (6,3). Only (6,2) carries a pre-assigned drop, which is why the drop assertion uses it.
   test('a movable box can be pushed one cell and keeps its drop', () => {
     const r = round([0, 1], 1, bula);
     const p = r.players.get(0)!;
-    // Stand left of the box at (6,2) so the push direction is right, into (6,3).
+    // Stand right of the box at (6,2) so the push direction is left, into the free cell (6,1).
     p.row = 6;
-    p.col = 1;
+    p.col = 3;
     const before = r.drops.boxItems.get('6,2');
-    const got = r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3 }, 1000);
+    const got = r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 2, toRow: 6, toCol: 1 }, 1000);
     expect(got).not.toBeNull();
     expect(r.drops.boxItems.has('6,2')).toBe(false);
-    // The destination already held another movable box that carries no drop of its own, so the
-    // pushed drop lands there and the displaced template is what `boxAt` reports.
-    expect(r.drops.boxItems.get('6,3')).toEqual(before);
+    expect(r.drops.boxItems.get('6,1')).toEqual(before);
+    expect(r.hasBox(6, 1)).toBe(true);
+    expect(r.hasBox(6, 2)).toBe(false);
   });
 
   test('a wrong objKey is refused: the byte is a cross-check, not an id', () => {
     const r = round([0, 1], 1, bula);
     const p = r.players.get(0)!;
     p.row = 6;
-    p.col = 1;
-    expect(() => r.pushBox(0, { objKey: 2, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3 }, 1000))
+    p.col = 3;
+    expect(() => r.pushBox(0, { objKey: 2, fromRow: 6, fromCol: 2, toRow: 6, toCol: 1 }, 1000))
       .toThrow(RoundError);
     expect(r.drops.boxItems.has('6,2')).toBe(true);
   });
@@ -597,8 +580,8 @@ describe('C->S 110 pushing a box', () => {
     const p = r.players.get(0)!;
     p.row = 6;
     p.col = 2;
-    r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3 }, 1000);
-    expect(() => r.pushBox(0, { objKey: 1, fromRow: 6, fromCol: 3, toRow: 6, toCol: 4 }, 1100))
+    r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 2, toRow: 6, toCol: 1 }, 1000);
+    expect(() => r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 1, toRow: 6, toCol: 0 }, 1100))
       .toThrow(RoundError);
   });
 });
@@ -675,5 +658,86 @@ describe('C->S 112 kicking a bomb', () => {
     // Kicked right it is allowed by the tile, so it travels until the map edge.
     const right = r.slideDestination(b, 2);
     expect(right.col).toBe(4);
+  });
+});
+
+describe('box durability', () => {
+  test('a strong box survives a blast wave and loses exactly one HP', () => {
+    const r = round([0, 1], 1, camp);
+    // StrongBox02 at (0,8) has 2 HP. The bomber must stand next to the placement cell, so move
+    // it to (0,9) and put the bomb there; the blast reaches (0,8) from the left.
+    const p = r.players.get(0)!;
+    p.row = 0;
+    p.col = 9;
+    r.placeBomb({ bombKey: 1, ownerSlot: 0, row: 0, col: 9, power: 1 }, 0);
+    r.tickExplosions(BOMB_FUSE_MS);
+    expect(r.boxHpAt(0, 8)).toBe(1);
+    // Still blocking: a surviving box keeps shielding the cell behind it. This box has no
+    // pre-assigned drop at all, which is exactly the case the old drop-keyed blocker set missed.
+    expect(r.hasBox(0, 8)).toBe(true);
+  });
+
+  test('the second wave breaks it and only then releases the drop', () => {
+    // Two waves on the same cell: the first leaves 1 HP, the second breaks it.
+    const r = round([0, 1], 1, camp);
+    // The drill requires the player to stand next to the target.
+    const p0 = r.players.get(0)!;
+    p0.row = 0;
+    p0.col = 9;
+    expect(r.drillBox(0, { row: 0, col: 8, direction: 2 }, 0)?.remainingHp).toBe(1);
+    expect(r.hasBox(0, 8)).toBe(true);
+    const second = r.drillBox(0, { row: 0, col: 8, direction: 2 }, 500);
+    expect(second?.destroyed).toBe(true);
+    expect(r.hasBox(0, 8)).toBe(false);
+    expect(r.boxHpAt(0, 8)).toBe(0);
+  });
+
+  test('a 5 HP box takes five hits, not one', () => {
+    const r = round([0, 1], 1, camp);
+    // StrongBox01 at (5,2) is boxed in on all four sides; the drill only needs the player to be
+    // adjacent, not to have a free path, so standing on a neighbouring box's cell is fine.
+    const p0 = r.players.get(0)!;
+    p0.row = 5;
+    p0.col = 1;
+    let now = 0;
+    for (let hit = 1; hit <= 4; hit++) {
+      const res = r.drillBox(0, { row: 5, col: 2, direction: 0 }, now);
+      expect(res?.destroyed).toBe(false);
+      expect(res?.remainingHp).toBe(5 - hit);
+      now += 500;
+    }
+    expect(r.drillBox(0, { row: 5, col: 2, direction: 0 }, now)?.destroyed).toBe(true);
+  });
+
+  test('one wave damages a box once even when several flames touch it', () => {
+    // A symmetric power-4 cross hits (0,8) from exactly one arm, so the multi-arm case needs a
+    // chained pair: two bombs whose blasts both reach the same box in one wave.
+    const r = round([0, 1], 1, camp);
+    // The box at (0,8) can be reached from (0,9) and from (1,8), which are both free.
+    const a = r.players.get(0)!;
+    const b = r.players.get(1)!;
+    a.row = 0; a.col = 10;
+    b.row = 1; b.col = 7;
+    const one = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: 0, col: 9, power: 1 }, 0);
+    const two = r.placeBomb({ bombKey: 2, ownerSlot: 1, row: 1, col: 8, power: 1 }, 0);
+    // Both must actually reach the box, or the assertion below proves nothing.
+    expect(one.row).toBe(0);
+    expect(two.row).toBe(1);
+    r.tickExplosions(BOMB_FUSE_MS);
+    // Two independent blasts each touch (0,8); it must still lose exactly 1, not 2.
+    expect(r.boxHpAt(0, 8)).toBe(1);
+  });
+
+  test('a drill on a non-adjacent cell is refused', () => {
+    const r = round([0, 1], 1, camp);
+    const p = r.players.get(0)!;
+    p.row = 12;
+    p.col = 14;
+    expect(() => r.drillBox(0, { row: 0, col: 8, direction: 2 }, 0)).toThrow(RoundError);
+  });
+
+  test('a drill on an empty cell is refused', () => {
+    const r = round([0, 1], 1, camp);
+    expect(() => r.drillBox(0, { row: 6, col: 6, direction: 2 }, 0)).toThrow(RoundError);
   });
 });

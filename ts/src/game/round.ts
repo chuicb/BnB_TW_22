@@ -45,6 +45,9 @@ export const BOMB_FUSE_MS = 2500;
  */
 export const THROWN_FUSE_MS = 3000;
 
+/** A drill is one hit per this interval, matching the client's own animation gate. */
+export const DRILL_INTERVAL_MS = 200;
+
 /** A box may be pushed once per this interval (sub_4EE0B1 needs ~5 frames of walking). */
 export const PUSH_INTERVAL_MS = 150;
 
@@ -125,6 +128,10 @@ export class Round {
   private readonly movedBoxes = new Map<string, MapBox>();
   /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
   private readonly lastPushAt = new Map<number, number>();
+  /** Every unbroken box, keyed by cell. Lives here, not on the map: the map is shared. */
+  private readonly liveBoxes = new Map<string, { row: number; col: number; name: string; hp: number }>();
+  /** Per-slot last drill time, so a client cannot shred a StrongBox in one batch. */
+  private readonly lastDrillAt = new Map<number, number>();
   /** Cached passable-tile direction table, built once because it never changes mid-round. */
   private readonly passable: Map<string, BlastTileDirections>;
   private readonly blastMap: BlastMap;
@@ -160,6 +167,11 @@ export class Round {
       objectStaticCells: buildBlastBlockers(init.map),
     };
     this.drops = planMapDrops(init.map, init.catalog, this.itemSeed);
+    // Every box on the map is live from the start; the drop plan only decides which of them
+    // carry something. Seeding separately keeps "is there a box" and "does it drop" independent.
+    for (const [key, box] of init.map.boxes) {
+      this.liveBoxes.set(key, { row: box.row, col: box.col, name: box.name, hp: box.hp });
+    }
   }
 
   get width(): number {
@@ -170,10 +182,16 @@ export class Round {
     return this.map.height;
   }
 
-  /** Cells that currently stop a blast: object statics plus unbroken boxes. */
+  /**
+   * Cells that currently stop a blast: object statics plus every *unbroken* box.
+   *
+   * Driven by `liveBoxes`, not by `drops.boxItems`: a box with no pre-assigned drop is still a
+   * box -- it blocks, it takes damage, and it breaks. Keying blocks off the drop table made
+   * 49 of Camp01's 87 boxes pass-through geometry that no explosion could ever break.
+   */
   private objectBlockers(): Set<string> {
     const out = new Set<string>(this.map.objectStaticCells);
-    for (const key of this.drops.boxItems.keys()) out.add(key);
+    for (const key of this.liveBoxes.keys()) out.add(key);
     return out;
   }
 
@@ -300,13 +318,20 @@ export class Round {
     return ignited;
   }
 
-  /** Kill players standing in flame and break boxes that were hit. */
+  /**
+   * Apply one flame wave: every hit blocker loses exactly 1 HP, players in flame die.
+   *
+   * `visited == 2` is a *set*, so a box touched by three arms of the same blast -- or by two
+   * chained bombs in one wave -- still takes a single point. Applying damage per flame cell
+   * instead would make a power-5 cross shred a StrongBox01 in one shot.
+   *
+   * Damage is dealt only after the whole expansion finished: a box destroyed mid-expansion
+   * would stop shielding the bomb behind it, which the reference does not do.
+   */
   private applyFlames(flames: ReadonlySet<string>, result: { visited: ReadonlyMap<string, number> }): void {
     for (const [key, value] of result.visited) {
       if (value !== 2) continue;
-      // Only boxes are destructible; static walls report value 2 as well but carry no drop.
-      if (!this.drops.boxItems.has(key)) continue;
-      this.drops.boxItems.delete(key);
+      this.damageBoxAt(key, 1);
     }
     for (const player of this.players.values()) {
       if (!player.alive) continue;
@@ -315,6 +340,72 @@ export class Round {
         this.scatterOnDeath(player);
       }
     }
+  }
+
+  /**
+   * sub_45DA62 / sub_45DB25: take HP off the box on a cell, breaking it at zero.
+   *
+   * The drop leaves only on the breaking hit, and the box stays in `boxItems` (and therefore in
+   * the blocker set) until then -- that is the whole point of a strong box: it keeps shielding
+   * the cell behind it for as many waves as it has HP.
+   */
+  private damageBoxAt(key: string, amount: number): boolean {
+    const box = this.liveBoxes.get(key);
+    if (box === undefined) return false;
+    box.hp -= Math.max(1, amount);
+    if (box.hp > 0) return false;
+    this.liveBoxes.delete(key);
+    // The drop leaves only now, on the breaking hit.
+    this.drops.boxItems.delete(key);
+    return true;
+  }
+
+  /**
+   * C->S 123: the drill damages an adjacent box by one point.
+   *
+   * Unlike a blast this is a direct hit, so it is a request that must be validated: the cell has
+   * to hold a box, the player has to be next to it, and the direction nibble has to agree with
+   * where the player actually stands.
+   */
+  drillBox(
+    slot: number,
+    req: { row: number; col: number; direction: number },
+    now: number,
+  ): { row: number; col: number; direction: number; destroyed: boolean; remainingHp: number } | null {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive || player.trapped) return null;
+    if (!this.inBounds(req.row, req.col)) throw new RoundError('drill out of bounds');
+    if (!this.liveBoxes.has(cellKey(req.row, req.col))) throw new RoundError('no box on that cell');
+    if (Math.abs(player.row - req.row) + Math.abs(player.col - req.col) > 1) {
+      throw new RoundError('drill target is not adjacent');
+    }
+    if (req.direction < 0 || req.direction > 3) throw new RoundError('drill direction out of range');
+    const last = this.lastDrillAt.get(slot);
+    if (last !== undefined && now - last < DRILL_INTERVAL_MS) throw new RoundError('drilling too fast');
+    this.lastDrillAt.set(slot, now);
+
+    const key = cellKey(req.row, req.col);
+    const destroyed = this.damageBoxAt(key, 1);
+    // A surviving box has any stray ground item cleared: the client plays the "damaged" anim and
+    // would otherwise leave an item floating on a cell it still treats as solid.
+    if (!destroyed) this.drops.groundItems.delete(key);
+    return {
+      row: req.row,
+      col: req.col,
+      direction: req.direction,
+      destroyed,
+      remainingHp: destroyed ? 0 : (this.liveBoxes.get(key)?.hp ?? 0),
+    };
+  }
+
+  /** Remaining HP of the box on a cell, or 0 when there is no box. */
+  boxHpAt(row: number, col: number): number {
+    return this.liveBoxes.get(cellKey(row, col))?.hp ?? 0;
+  }
+
+  /** Whether an unbroken box occupies a cell. */
+  hasBox(row: number, col: number): boolean {
+    return this.liveBoxes.has(cellKey(row, col));
   }
 
   /** Death releases pool ownership only; stats are untouched (see `releaseItem`). */
@@ -407,7 +498,7 @@ export class Round {
     if (
       req.row >= 0 && req.row < this.height && req.col >= 0 && req.col < this.width &&
       !this.map.staticCells.has(cellKey(req.row, req.col)) &&
-      !this.drops.boxItems.has(cellKey(req.row, req.col)) &&
+      !this.liveBoxes.has(cellKey(req.row, req.col)) &&
       this.bombsAt(req.row, req.col).every((b) => b === bomb) &&
       (bomb.thrown || Math.abs(req.row - bomb.row) + Math.abs(req.col - bomb.col) <= 1)
     ) {
@@ -456,8 +547,8 @@ export class Round {
 
     const fromKey = cellKey(fromRow, fromCol);
     const toKey = cellKey(toRow, toCol);
-    const box = this.drops.boxItems.get(fromKey);
-    if (box === undefined) throw new RoundError('no box on that cell');
+    const live = this.liveBoxes.get(fromKey);
+    if (live === undefined) throw new RoundError('no box on that cell');
     const template = this.map.boxes.get(fromKey);
     if (template === undefined || !template.movable) throw new RoundError('box is not movable');
     if (template.objKey !== req.objKey) {
@@ -476,8 +567,13 @@ export class Round {
 
     // The pre-assigned drop travels with the box, which is why it is keyed by cell and has to
     // be moved rather than looked up again on arrival.
-    this.drops.boxItems.delete(fromKey);
-    this.drops.boxItems.set(toKey, box);
+    const drop = this.drops.boxItems.get(fromKey);
+    if (drop !== undefined) {
+      this.drops.boxItems.delete(fromKey);
+      this.drops.boxItems.set(toKey, drop);
+    }
+    this.liveBoxes.delete(fromKey);
+    this.liveBoxes.set(toKey, live);
     this.movedBoxes.delete(fromKey);
     this.movedBoxes.set(toKey, template);
     this.lastPushAt.set(slot, now);
@@ -598,7 +694,7 @@ export class Round {
     if (toRow < 0 || toRow >= this.height || toCol < 0 || toCol >= this.width) return false;
     const key = cellKey(toRow, toCol);
     if (this.map.staticCells.has(key)) return false;
-    if (this.drops.boxItems.has(key)) return false;
+    if (this.liveBoxes.has(key)) return false;
     if (this.bombsAt(toRow, toCol).length > 0) return false;
     player.row = toRow;
     player.col = toCol;
