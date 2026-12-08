@@ -1606,6 +1606,52 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             r.string()                                     # extra
             self.assertEqual(r.remaining, 0, "op 71 reply must be fully consumed")
 
+    def test_verified_layout_cites_real_function_starts(self):
+        """Every address in a `verified_layout` must be an actual decompiled function start.
+
+        `verified_layout` is the spec's strongest evidence marker, so its citations have to
+        hold up: 169 addresses across 122 segments, all confirmed starts.
+
+        A shared `func` across opcodes is legitimate, not a mistake -- CGameStage::sub_4ECF93
+        is a 200-line UDP dispatcher that branches on packet length (`a2[6] == 9` -> the 9-byte
+        op-2 layout, `a2[6] == 13` -> the 13-byte op-1 layout). Several fields entries therefore
+        name the same function while describing different frames. Verified by hand; do not
+        "deduplicate" them.
+
+        The `A/B` and `X:opcode` separators are also intentional -- they record a dispatcher
+        plus its per-opcode handler.
+        """
+        import json, re, pathlib
+        root = pathlib.Path(__file__).resolve().parent.parent
+        src = (root / "CA.exe.c").read_text(errors="replace")
+        starts = {int(m, 16) for m in re.findall(r"^//----- \(0([0-9A-F]{7})\)", src, re.M)}
+        self.assertGreater(len(starts), 1000)
+        doc = json.loads((root / "protocol" / "opcodes.json").read_text(encoding="utf-8"))
+
+        checked, bad = 0, []
+        for k, e in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for x in (e.get(side) or []):
+                    if not isinstance(x, dict) or "verified_layout" not in x:
+                        continue
+                    vl = x["verified_layout"]
+                    for key in ("func", "helper"):
+                        ref = vl.get(key)
+                        if not ref or isinstance(ref, list):
+                            continue
+                        for part in re.split(r"[/,]", str(ref)):
+                            part = part.strip().split(":")[0]
+                            m = re.fullmatch(r"0x([0-9A-Fa-f]{5,8})", part)
+                            if not m:
+                                bad.append((int(k), side, key, part, "unparsable"))
+                                continue
+                            checked += 1
+                            if int(m.group(1), 16) not in starts:
+                                bad.append((int(k), side, key, part,
+                                            x.get("name", "")[:24]))
+        self.assertGreater(checked, 100, "expected many verified_layout citations")
+        self.assertEqual(bad, [], f"verified_layout cites non-functions: {bad}")
+
     def test_specific_spec_claims_carry_re_evidence(self):
         """Any segment making a concrete claim must cite RE evidence.
 
