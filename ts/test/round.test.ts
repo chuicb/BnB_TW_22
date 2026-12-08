@@ -11,7 +11,16 @@ import { describe, expect, test } from 'bun:test';
 import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, parseI16, cellKey } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
-import { BOMB_FUSE_MS, DART_AUTHORITY_MS, KICK_AUTHORITY_MS, RE_FUSE_MAX_MS, Round, RoundError, makeLoadout } from '../src/game/round.ts';
+import {
+  BOMB_FUSE_MS,
+  BUBBLE_TIMEOUT_MS,
+  DART_AUTHORITY_MS,
+  KICK_AUTHORITY_MS,
+  RE_FUSE_MAX_MS,
+  Round,
+  RoundError,
+  makeLoadout,
+} from '../src/game/round.ts';
 import { PlayerLoadout } from '../src/game/loadout.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -299,10 +308,16 @@ describe('explosions', () => {
     const p = r.players.get(0)!;
     // `shield` is the status sub_448372 arms; a hit consumes it and does nothing else.
     // `setStatus` already adds the flag, so no second call is needed.
-    p.loadout.setStatus('shield', 244, 0);
+    //
+    // The status must be armed against the same clock the explosion runs on. This test used to
+    // arm at t=0 and detonate at BOMB_FUSE_MS, which passed only because the round never
+    // advanced its clock -- the shield had already expired and the hit was absorbed by
+    // accident. `applyFlames` now advances it, so the assertion below is meaningful.
+    const now = 1_000;
+    p.loadout.setStatus('shield', 244, now);
     const cell = freeNeighbour(p.row, p.col, r)!;
-    r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, now);
+    r.tickExplosions(now + BOMB_FUSE_MS);
     expect(p.trapped).toBe(false);
     expect(p.alive).toBe(true);
     expect(p.loadout.flags.has('shield')).toBe(false); // the shield was spent
@@ -836,5 +851,54 @@ describe('bubbles: pop, rescue and timeout', () => {
     trap(r, 0);
     expect(r.escapeTrapped(0, { rescuer: null, now: 0 }).ok).toBe(true);
     expect(r.players.get(0)!.trapped).toBe(false);
+  });
+});
+
+describe('round clock and bubble timeout', () => {
+  test('a timed status is armed in frames of 60 ms, not 60 ms total', () => {
+    // The starting bug: a 244-frame status expired 14 ms after it was set, because a
+    // seconds-valued constant was added to a millisecond clock.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    p.loadout.setStatus('moonwalk', 244, 1_000);
+    expect(p.loadout.statusUntil.get('moonwalk')).toBe(1_000 + 244 * 60);
+    expect(p.loadout.hasStatus('moonwalk', 5_000)).toBe(true);
+    expect(p.loadout.hasStatus('moonwalk', 1_000 + 244 * 60 + 1)).toBe(false);
+  });
+
+  test('a shield armed before a real explosion survives long enough to matter', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const now = 10_000;
+    // The fuse is 2.5 s, so the shield must outlast it: 4 s is 67 frames of 60 ms.
+    p.loadout.setStatus('shield', 67, now);
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, now);
+    r.tickExplosions(now + BOMB_FUSE_MS);
+    expect(p.trapped).toBe(false);
+    expect(p.loadout.flags.has('shield')).toBe(false);
+  });
+
+  test('a bubble left alone kills its occupant once the timeout passes', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    p.trapped = true;
+    p.trappedAt = 1_000;
+    expect(r.expireBubbles(1_000 + BUBBLE_TIMEOUT_MS - 1)).toEqual([]);
+    expect(p.alive).toBe(true);
+    expect(r.expireBubbles(1_000 + BUBBLE_TIMEOUT_MS)).toEqual([0]);
+    expect(p.alive).toBe(false);
+    expect(p.killedBy).toBeNull(); // a timeout credits nobody
+  });
+
+  test('an expired bubble can decide the round', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    p.trapped = true;
+    p.trappedAt = 0; // never stamped: must not expire by accident
+    expect(r.expireBubbles(BUBBLE_TIMEOUT_MS * 10)).toEqual([]);
+    p.trappedAt = 1;
+    expect(r.expireBubbles(1 + BUBBLE_TIMEOUT_MS)).toEqual([0]);
+    expect(r.winner()).toBe(r.players.get(1)!.team);
   });
 });

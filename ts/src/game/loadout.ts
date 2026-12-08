@@ -40,7 +40,18 @@ export const EFFECT_STATUS: ReadonlyMap<number, readonly [string, StatusFrames]>
 ]);
 
 /** One status frame. The client ticks at 60.06 Hz, so a frame is this many seconds. */
-export const STATUS_FRAME_SEC = 0.06;
+/**
+ * Length of one status frame, in **milliseconds**.
+ *
+ * This started life as `0.06` with a `_SEC` name, added straight onto a millisecond clock: 244
+ * frames produced a deadline 14 ms in the future instead of 14.6 s, so every timed status
+ * expired on the next check. It went unnoticed because nothing advanced the round's clock, so
+ * the `now` reaching the comparison was always 0.
+ */
+export const STATUS_FRAME_MS = 60;
+
+/** @deprecated Kept for the existing tests; milliseconds, despite the name. */
+export const STATUS_FRAME_SEC = STATUS_FRAME_MS / 1000;
 
 /** States a potion cures (`sub_44B38F`), and that a mount or death clears. */
 export const NEGATIVE_STATUS: ReadonlySet<string> = new Set(['skeleton0', 'skeleton1', 'moonwalk', 'slow']);
@@ -186,7 +197,7 @@ export class PlayerLoadout {
 
   setStatus(name: string, frames: StatusFrames, now = 0): void {
     this.flags.add(name);
-    if (frames !== null) this.statusUntil.set(name, now + frames * STATUS_FRAME_SEC);
+    if (frames !== null) this.statusUntil.set(name, now + frames * STATUS_FRAME_MS);
     else this.statusUntil.delete(name);
   }
 

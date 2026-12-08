@@ -25,7 +25,7 @@ import {
 } from '../game/round.ts';
 import {
   SKIN_NEEDLE_IDS,
-  STATUS_FRAME_SEC,
+  STATUS_FRAME_MS,
   TYPE_ID_CP_NIDDLE,
   TYPE_ID_NIDDLE,
   TYPE_ID_RESCUE_COIN,
@@ -365,7 +365,20 @@ export class GameChannels {
     const g = this.games.get(room.roomId);
     if (g?.round == null) return [];
     const fired = g.round.tickExplosions(now);
-    if (fired.length > 0) {
+    // A bubble left alone must still resolve: without this, being trapped is a safe hiding
+    // place that also keeps the round from ever being decided.
+    const expired = g.round.expireBubbles(now);
+    for (const slot of expired) {
+      for (const m of room.all()) {
+        // Same shape as a client-reported pop: 144 act=4 to everyone, then 158.
+        playerAction(m.session, {
+          slot, px: 0, py: 0, tail: { act: 4, killerSlot: 255, entries: [] },
+          isActor: false,
+        });
+        playerDeath(m.session, slot);
+      }
+    }
+    if (fired.length > 0 || expired.length > 0) {
       const winner = g.round.winner();
       if (winner !== null) this.finishRound(room, winner);
     }
@@ -719,8 +732,9 @@ export class GameChannels {
         if (p.loadout.hasStatus('shield_pending', now)) {
           p.loadout.clearStatus('shield_pending');
           const ms = p.loadout.eventItems.get('shield_ms') ?? 2000;
-          // Frames are 60 ms each (STATUS_FRAME_SEC), so the duration is expressed in frames.
-          p.loadout.setStatus('shield', Math.max(1, Math.round(ms / 1000 / STATUS_FRAME_SEC)), now);
+          // The status is expressed in frames of 60 ms each, so a duration in ms converts by
+          // division -- and the result is in frames, not milliseconds.
+          p.loadout.setStatus('shield', Math.max(1, Math.round(ms / STATUS_FRAME_MS)), now);
         } else if (!p.loadout.hasStatus('shield', now)) {
           return; // never used a shield: nothing to apply
         }

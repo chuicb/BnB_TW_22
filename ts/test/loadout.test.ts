@@ -14,7 +14,7 @@ import {
   MOUNT_ABILITY_BY_SELECTOR,
   NEGATIVE_STATUS,
   PlayerLoadout,
-  STATUS_FRAME_SEC,
+  STATUS_FRAME_MS,
   TYPE_ID_RESCUE_COIN,
   applyPickup,
   consumeActive,
@@ -328,9 +328,9 @@ describe('status and lifecycle', () => {
   test('a timed status expires at its frame count', () => {
     const l = freshC00();
     l.setStatus('skeleton0', 144, 0);
-    expect(l.statusUntil.get('skeleton0')).toBeCloseTo(144 * STATUS_FRAME_SEC, 6);
+    expect(l.statusUntil.get('skeleton0')).toBe(144 * STATUS_FRAME_MS);
     expect(l.hasStatus('skeleton0', 1)).toBe(true);
-    expect(l.hasStatus('skeleton0', 144 * STATUS_FRAME_SEC)).toBe(false);
+    expect(l.hasStatus('skeleton0', 144 * STATUS_FRAME_MS)).toBe(false);
   });
 
   test('a potion cures exactly the negative states', () => {

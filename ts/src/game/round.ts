@@ -45,6 +45,9 @@ export const BOMB_FUSE_MS = 2500;
  */
 export const THROWN_FUSE_MS = 3000;
 
+/** How long a bubble waits before it kills on its own. See `expireBubbles` for the caveat. */
+export const BUBBLE_TIMEOUT_MS = 7500;
+
 /** Upper bound on a dart's life; the reference rejects anything longer. */
 export const DART_MAX_MS = 2000;
 
@@ -346,7 +349,7 @@ export class Round {
     // Apply kills and box damage only after every bomb has expanded: a box that is destroyed
     // mid-expansion would otherwise stop shielding a bomb behind it, which the reference does
     // not do (sub_4E6AB4 handles visited==2 last).
-    this.applyFlames(flameCells(result), result);
+    this.applyFlames(flameCells(result), result, now);
     return ignited;
   }
 
@@ -360,7 +363,14 @@ export class Round {
    * Damage is dealt only after the whole expansion finished: a box destroyed mid-expansion
    * would stop shielding the bomb behind it, which the reference does not do.
    */
-  private applyFlames(flames: ReadonlySet<string>, result: { visited: ReadonlyMap<string, number> }): void {
+  private applyFlames(
+    flames: ReadonlySet<string>,
+    result: { visited: ReadonlyMap<string, number> },
+    now: number,
+  ): void {
+    // Every state change advances the round's own clock, so the status and bubble timestamps
+    // below are compared against the same time base the caller used.
+    this.clockMs = now;
     for (const [key, value] of result.visited) {
       if (value !== 2) continue;
       this.damageBoxAt(key, 1);
@@ -588,6 +598,31 @@ export class Round {
       player.loadout.cashItems.set(req.typeId, (player.loadout.cashItems.get(req.typeId) ?? 0) - req.cashUsed);
     }
     return { ok: true, useAction };
+  }
+
+  /**
+   * Pop every bubble that has been waiting too long.
+   *
+   * A trapped player who is neither rescued nor popped still dies; without this a bubble is a
+   * safe hiding place. The reference arms a timer when the bubble starts and kills on expiry
+   * with no killer credit.
+   *
+   * NOTE: the duration is not settled. The spec's decision table says "200 tick timeout", while
+   * the reference server defaults to 7.5 s. Those disagree (200 ticks is 6.67 s at 30 Hz and
+   * 3.33 s at 60 Hz), so this uses the reference's 7.5 s and the discrepancy is recorded in
+   * docs/盤點_缺失與疑慮.md rather than quietly picking whichever number is convenient.
+   */
+  expireBubbles(now: number): number[] {
+    this.clockMs = now;
+    const expired: number[] = [];
+    for (const [slot, p] of [...this.players].sort((a, b) => a[0] - b[0])) {
+      if (!p.alive || !p.trapped) continue;
+      if (p.trappedAt === 0) continue; // never stamped: not a real bubble
+      if (now - p.trappedAt < BUBBLE_TIMEOUT_MS) continue;
+      expired.push(slot);
+      this.popTrapped(slot, null, now);
+    }
+    return expired;
   }
 
   /** Slots currently in a bubble, in slot order. */
