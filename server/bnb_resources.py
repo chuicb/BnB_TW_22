@@ -257,6 +257,30 @@ _CHANNEL_READERS = {
     "f60432": lambda r: r.u16(),
 }
 
+# Writer counterpart of _CHANNEL_READERS, keyed by the same names so the two cannot
+# drift apart. Before this existed, encode_channel_list spelled all eleven fields out by
+# hand: CHANNEL_FIELDS was the single source of truth for *reading* only, and nothing tied
+# the hand-written writer to it. A field added to CHANNEL_FIELDS would have been read and
+# silently not written.
+_CHANNEL_WRITERS = {
+    "name": None,          # handled specially: CP950 clamp to 32 bytes (_mbsncpy buffer)
+    "f37900": lambda w, v: w.u16(v),
+    "f41996": lambda w, v: w.u32(v),
+    "capacity": lambda w, v: w.u32(v),
+    "world": lambda w, v: w.u16(v),
+    "f46092": lambda w, v: w.u32(v),
+    "population": lambda w, v: w.u32(v),
+    "f48144": lambda w, v: w.u8(v),
+    "f52240": lambda w, v: w.u8(v),
+    "f56336": lambda w, v: w.u16(v),
+    "f60432": lambda w, v: w.u16(v),
+}
+
+# Neutral fill for an absent field. Not a business default: the emulator invents channel
+# records and has no real channel2_*.ssd to copy from, so it writes zeros rather than
+# silently asserting a capacity/world it cannot know.
+_CHANNEL_ZERO = 0
+
 
 def decode_channel_list(payload: bytes, apply_client_quirk: bool = False) -> List[Dict[str, object]]:
     r = LEReader(payload)
@@ -283,23 +307,17 @@ def encode_channel_list(channels: List[Dict[str, object]]) -> bytes:
         raise ResourceFormatError("client channel arrays hold at most 64 entries (stride 0x400)")
     w = LEWriter().u16(len(channels))
     for ch in channels:
-        raw_name = bc.to_cp950_bytes(str(ch["name"]))
-        if len(raw_name) > 32:
-            # Clamp on a CP950 character boundary (client uses a 32-byte _mbsncpy buffer).
-            name_b = bc.to_cp950_bytes(raw_name, max_len=32)
-        else:
-            name_b = raw_name
-        w.raw_str(name_b)
-        w.u16(int(ch.get("f37900", 0)))
-        w.u32(int(ch.get("f41996", 0)))
-        w.u32(int(ch.get("capacity", 300)))
-        w.u16(int(ch.get("world", 1)))
-        w.u32(int(ch.get("f46092", 0)))
-        w.u32(int(ch.get("population", 0)))
-        w.u8(int(ch.get("f48144", 0)))
-        w.u8(int(ch.get("f52240", 0)))
-        w.u16(int(ch.get("f56336", 0)))
-        w.u16(int(ch.get("f60432", 0)))
+        for field in CHANNEL_FIELDS:
+            if field == "name":
+                raw_name = bc.to_cp950_bytes(str(ch["name"]))
+                if len(raw_name) > 32:
+                    # Clamp on a CP950 character boundary (client uses a 32-byte _mbsncpy buffer).
+                    name_b = bc.to_cp950_bytes(raw_name, max_len=32)
+                else:
+                    name_b = raw_name
+                w.raw_str(name_b)
+                continue
+            _CHANNEL_WRITERS[field](w, int(ch.get(field, _CHANNEL_ZERO)))
     return w.bytes()
 
 

@@ -234,17 +234,6 @@ DEFAULT_BOMBER_ATTR = BomberAttr(
 # sub_4490D0 (fed CItemAttr name1 via sub_587055) -> sub_4489CD: mounting a ride / skeleton
 # enables AUTO-REFILL from the player's OWN cash inventory (sub_459F55) ONLY; it NEVER grants
 # a free active item out of thin air.
-RIDE_AUTOFILL_BY_NAME: Dict[str, int] = {
-    "item/itemturtle0": 110,      # Item/ItemCan
-    "item/itemoctopus0": 110,     # Item/ItemCan
-    "item/itemrailcar": 111,      # Item/ItemMotor
-    "item/itemairshipbroken": 109,  # Item/ItemSpanner
-    "item/itemkart": 127,         # Nitro
-    "item/itemkart0": 127,        # Nitro
-    "item/itemskeleton0": 88,     # Item/ItemPotion
-    "item/itemskeleton1": 88,     # Item/ItemPotion
-}
-
 # ItemAttr.fields[2] use-action categories dispatched by sub_586205 (verified in CA.exe):
 #   11 -> sub_44B89A: ground traps / bananas (107 Bond, 108 Trap, 120 Pin, 121..124 Banana)
 #   21 -> sub_44B172: ItemDart (84) — spawns CGODart + queues C->S 120 (200ms flush)
@@ -272,6 +261,10 @@ USE_ACTION_HOLLOW_BOMB = 33
 USE_ACTION_COUPLE_NEEDLE = 45
 USE_ACTION_SKIN_NEEDLE = 46
 USE_ACTION_RESCUE_COIN = 47
+# Pickup *effect* code 21 (sub_587178 case 21, QuestionMark). Distinct space from
+# use-action but numerically collides with USE_ACTION_DART -- named separately so a
+# reader can tell which table an `eff ==` comparison is consulting.
+PICKUP_EFFECT_QUESTION_MARK = 21
 
 TYPE_ID_DART = 84
 TYPE_ID_NIDDLE = 86
@@ -284,6 +277,60 @@ TYPE_ID_SPRING = 117
 TYPE_ID_DRILL = 118
 TYPE_ID_REMOTE_BOMB = 119
 TYPE_ID_QUESTION_MARK = 129
+
+RIDE_AUTOFILL_BY_NAME: Dict[str, int] = {
+    "item/itemturtle0": 110,      # Item/ItemCan
+    "item/itemoctopus0": 110,     # Item/ItemCan
+    "item/itemrailcar": 111,      # Item/ItemMotor
+    "item/itemairshipbroken": 109,  # Item/ItemSpanner
+    "item/itemkart": 127,         # Nitro
+    "item/itemkart0": 127,        # Nitro
+    "item/itemskeleton0": TYPE_ID_POTION,   # Item/ItemPotion
+    "item/itemskeleton1": TYPE_ID_POTION,   # Item/ItemPotion
+}
+
+
+# Reverse index over the tables above. Keeping the constants and this mapping in the same
+# module means the names are actually read by running code, not just declared for the
+# reader's benefit -- and a test can assert the mapping is total and injective.
+ITEM_TYPE_IDS: Dict[int, str] = {
+    TYPE_ID_DART: "DART",
+    TYPE_ID_NIDDLE: "NIDDLE",
+    TYPE_ID_POTION: "POTION",
+    TYPE_ID_SHIELD: "SHIELD",
+    TYPE_ID_CP_NIDDLE: "CP_NIDDLE",
+    TYPE_ID_RESCUE_COIN: "RESCUE_COIN",
+    TYPE_ID_HOLLOW_BOMB: "HOLLOW_BOMB",
+    TYPE_ID_SPRING: "SPRING",
+    TYPE_ID_DRILL: "DRILL",
+    TYPE_ID_REMOTE_BOMB: "REMOTE_BOMB",
+    TYPE_ID_QUESTION_MARK: "QUESTION_MARK",
+}
+
+USE_ACTIONS: Dict[int, str] = {
+    USE_ACTION_GROUND_TRAP: "GROUND_TRAP",
+    USE_ACTION_DART: "DART",
+    USE_ACTION_SELF_NEEDLE: "SELF_NEEDLE",
+    USE_ACTION_POTION: "POTION",
+    USE_ACTION_SPRING: "SPRING",
+    USE_ACTION_DRILL: "DRILL",
+    USE_ACTION_REMOTE_BOMB: "REMOTE_BOMB",
+    USE_ACTION_SHIELD: "SHIELD",
+    USE_ACTION_HOLLOW_BOMB: "HOLLOW_BOMB",
+    USE_ACTION_COUPLE_NEEDLE: "COUPLE_NEEDLE",
+    USE_ACTION_SKIN_NEEDLE: "SKIN_NEEDLE",
+    USE_ACTION_RESCUE_COIN: "RESCUE_COIN",
+}
+
+
+def item_type_name(type_id: int) -> str:
+    """Human name for a typeId, or a stable placeholder for ones the table does not cover."""
+    return ITEM_TYPE_IDS.get(int(type_id), f"TYPE_{int(type_id)}")
+
+
+def use_action_name(action: int) -> str:
+    return USE_ACTIONS.get(int(action), f"ACT_{int(action)}")
+
 
 TOUCH_NEEDLE_TYPE_IDS: Set[int] = frozenset({TYPE_ID_NIDDLE})
 SKIN_NEEDLE_TYPE_IDS: Set[int] = frozenset(range(95, 106))
@@ -478,7 +525,7 @@ def apply_pickup(loadout: PlayerLoadout, item: ItemAttr, catalog: Optional[ItemC
     - fields[2] == 2: ride; sets ships[f3..f6] ability switches (sub_585800); no free item grant.
     - fields[2] == 99: Lucci += lucci_multiplier * fields[3] (sub_447E6C: a6 * a3).
     - fields[2] in (97, 98): Treasure / Alphabet counters.
-    - eff==21 (QuestionMark): CGOEatQuestionMarkEffect + <=8 local QMark log (no item grant).
+    - eff==PICKUP_EFFECT_QUESTION_MARK (QuestionMark): CGOEatQuestionMarkEffect + <=8 local QMark log (no item grant).
     - eff==22 (Basket00): "BasketSysMsg" only (no stat change).
     """
     _ = rng  # retained for call-site compatibility; client uses no RNG on pickup
@@ -548,7 +595,7 @@ def apply_pickup(loadout: PlayerLoadout, item: ItemAttr, catalog: Optional[ItemC
                     if tid is not None and loadout.cash_items.get(tid, 0) > 0:
                         loadout.autofill_type = tid
                         changes.append(f"autofill_enabled={tid}")
-            elif eff == 21:  # QuestionMark (sub_587178 case 21): event log only, NO item grant
+            elif eff == PICKUP_EFFECT_QUESTION_MARK:  # QuestionMark (sub_587178 case 21): event log only, NO item grant
                 if loadout.qmark_count < MAX_QMARK_RECORDS:
                     loadout.qmark_count += 1
                 changes.append(f"qmark={loadout.qmark_count}")

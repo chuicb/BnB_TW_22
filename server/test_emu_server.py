@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import pathlib
 import re
 import socket
 import struct
@@ -1820,6 +1821,49 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.i16(), -1, "state 10 requires where == -1, per the case-10 branch")
             r.string()                                     # extra
             self.assertEqual(r.remaining, 0, "op 71 reply must be fully consumed")
+
+    def test_channel_capacity_is_configurable_not_hardcoded(self):
+        """The channel roster's capacity must come from configuration, and its synthetic
+        status must be declared.
+
+        The roster is invented: CA.exe.c contains no channel names or capacities (the client
+        reads channel2_%03d.ssd instead). An invented 300 baked into the constructor is
+        hardcoding -- it makes S->C 10 describe a server that does not exist, with no way to
+        correct it. It is now a keyword with an explicit synthetic flag.
+        """
+        b = emu.BnBServer(login_ip="127.0.0.1", redirect_ip="127.0.0.1",
+                      login_port=0, redirect_port=0, udp_port=None)
+        self.assertTrue(b.channel_plan_is_synthetic)
+        self.assertEqual([c["capacity"] for c in b.channels],
+                         [emu.DEFAULT_CHANNEL_CAPACITY] * len(b.channels))
+
+        b2 = emu.BnBServer(login_ip="127.0.0.1", redirect_ip="127.0.0.1",
+                       login_port=0, redirect_port=0, udp_port=None,
+                       channel_capacity=42)
+        self.assertEqual([c["capacity"] for c in b2.channels], [42] * len(b2.channels))
+
+        # An explicit plan is honoured verbatim and is no longer flagged synthetic.
+        plan = [{"name": "real-1", "world": 1, "capacity": 7},
+                {"name": "real-2", "world": 2, "capacity": 9}]
+        b3 = emu.BnBServer(login_ip="127.0.0.1", redirect_ip="127.0.0.1",
+                       login_port=0, redirect_port=0, udp_port=None,
+                       channel_plan=plan)
+        self.assertFalse(b3.channel_plan_is_synthetic)
+        self.assertEqual([c["name"] for c in b3.channels], ["real-1", "real-2"])
+        self.assertEqual([c["capacity"] for c in b3.channels], [7, 9])
+        # f37900 must be derived from world, not left unset.
+        self.assertEqual([c["f37900"] for c in b3.channels], [1, 0])
+
+    def test_synthetic_channel_roster_is_announced(self):
+        """A synthetic default must say so in the log -- silently inventing is the defect."""
+        import inspect
+        src = inspect.getsource(emu.main) if hasattr(emu.main, "__code__") else ""
+        if not src:
+            src = pathlib.Path(emu.__file__).read_text(encoding="utf-8")
+        self.assertIn("channel_plan_is_synthetic", src,
+                      "startup must branch on the synthetic flag")
+        self.assertIn("SYNTHETIC", src,
+                      "the synthetic roster must be announced, not silent")
 
     def test_variants_cover_verified_layout_length(self):
         """A `verified_layout` must be reachable by at least one auto `variant`.

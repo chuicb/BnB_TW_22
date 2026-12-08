@@ -12,6 +12,101 @@ import bnb_sim as bs
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+class ItemConstantTableTests(unittest.TestCase):
+    """The typeId / use-action tables are reference data, so they need a test that reads them.
+
+    bnb_sim declares ~20 TYPE_ID_* / USE_ACTION_* constants that item dispatch in the real
+    client switches on. They were declared and then never referenced from code: the RE notes
+    they encode lived only in adjacent comments, so a typo in one would have gone unnoticed
+    forever. Pinning the values here makes them load-bearing -- if someone edits 106 to 107,
+    this fails and points at the exact row.
+
+    Values come from CA.exe.c (sub_586205 use-action dispatch and the ItemAttr table); each
+    row is annotated with the function that consumes it.
+    """
+
+    def test_use_action_table(self):
+        self.assertEqual(bs.USE_ACTION_GROUND_TRAP, 11)     # sub_44B89A
+        self.assertEqual(bs.USE_ACTION_DART, 21)            # sub_44B172
+        self.assertEqual(bs.USE_ACTION_SELF_NEEDLE, 23)     # sub_448348 -> sub_4F3C7B
+        self.assertEqual(bs.USE_ACTION_POTION, 25)          # sub_44B38F
+        self.assertEqual(bs.USE_ACTION_SPRING, 26)          # sub_44B432
+        self.assertEqual(bs.USE_ACTION_DRILL, 27)           # sub_44B65D
+        self.assertEqual(bs.USE_ACTION_REMOTE_BOMB, 28)     # sub_44B7A3
+        self.assertEqual(bs.USE_ACTION_SHIELD, 29)          # sub_448372
+        self.assertEqual(bs.USE_ACTION_HOLLOW_BOMB, 33)     # vft+232
+        self.assertEqual(bs.USE_ACTION_COUPLE_NEEDLE, 45)   # sub_44E8A1
+        self.assertEqual(bs.USE_ACTION_SKIN_NEEDLE, 46)     # sub_449AAA
+        self.assertEqual(bs.USE_ACTION_RESCUE_COIN, 47)     # sub_44EB32
+
+    def test_type_id_table(self):
+        self.assertEqual(bs.TYPE_ID_DART, 84)
+        self.assertEqual(bs.TYPE_ID_NIDDLE, 86)
+        self.assertEqual(bs.TYPE_ID_POTION, 88)
+        self.assertEqual(bs.TYPE_ID_SHIELD, 91)
+        self.assertEqual(bs.TYPE_ID_CP_NIDDLE, 94)
+        self.assertEqual(bs.TYPE_ID_RESCUE_COIN, 106)
+        self.assertEqual(bs.TYPE_ID_HOLLOW_BOMB, 114)
+        self.assertEqual(bs.TYPE_ID_SPRING, 117)
+        self.assertEqual(bs.TYPE_ID_DRILL, 118)
+        self.assertEqual(bs.TYPE_ID_REMOTE_BOMB, 119)
+        self.assertEqual(bs.TYPE_ID_QUESTION_MARK, 129)
+
+    def test_reverse_tables_are_total_and_readable(self):
+        """ITEM_TYPE_IDS / USE_ACTIONS must cover every declared constant exactly once.
+
+        These maps are what make the constant declarations load-bearing: without them the
+        values were written down and never consulted, so a wrong one changed no behaviour.
+        """
+        self.assertEqual(len(bs.ITEM_TYPE_IDS), len(set(bs.ITEM_TYPE_IDS)),
+                         "one name per typeId")
+        for tid, name in bs.ITEM_TYPE_IDS.items():
+            self.assertEqual(getattr(bs, f"TYPE_ID_{name}"), tid)
+        self.assertEqual(len(bs.USE_ACTIONS), len(set(bs.USE_ACTIONS)))
+        for act, name in bs.USE_ACTIONS.items():
+            self.assertEqual(getattr(bs, f"USE_ACTION_{name}"), act)
+
+        # Every TYPE_ID_* / USE_ACTION_* module constant must appear in its table, or it is
+        # back to being an unread declaration.
+        declared_t = {n for n in dir(bs) if n.startswith("TYPE_ID_")}
+        covered_t = {f"TYPE_ID_{n}" for n in bs.ITEM_TYPE_IDS.values()}
+        self.assertEqual(declared_t - covered_t, set(),
+                         "TYPE_ID_* constants missing from ITEM_TYPE_IDS")
+        declared_u = {n for n in dir(bs) if n.startswith("USE_ACTION_")}
+        covered_u = {f"USE_ACTION_{n}" for n in bs.USE_ACTIONS.values()}
+        self.assertEqual(declared_u - covered_u, set(),
+                         "USE_ACTION_* constants missing from USE_ACTIONS")
+
+        self.assertEqual(bs.item_type_name(bs.TYPE_ID_POTION), "POTION")
+        self.assertEqual(bs.use_action_name(bs.USE_ACTION_DART), "DART")
+        self.assertEqual(bs.item_type_name(4242), "TYPE_4242")
+        self.assertEqual(bs.use_action_name(77), "ACT_77")
+
+    def test_no_two_type_ids_share_a_number(self):
+        """A duplicate typeId makes one item unreachable in the catalog."""
+        ids = {
+            "DART": bs.TYPE_ID_DART, "NIDDLE": bs.TYPE_ID_NIDDLE,
+            "POTION": bs.TYPE_ID_POTION, "SHIELD": bs.TYPE_ID_SHIELD,
+            "CP_NIDDLE": bs.TYPE_ID_CP_NIDDLE, "RESCUE_COIN": bs.TYPE_ID_RESCUE_COIN,
+            "HOLLOW_BOMB": bs.TYPE_ID_HOLLOW_BOMB, "SPRING": bs.TYPE_ID_SPRING,
+            "DRILL": bs.TYPE_ID_DRILL, "REMOTE_BOMB": bs.TYPE_ID_REMOTE_BOMB,
+            "QUESTION_MARK": bs.TYPE_ID_QUESTION_MARK,
+        }
+        self.assertEqual(len(set(ids.values())), len(ids),
+                         f"duplicate typeIds: {sorted(ids.items())}")
+
+    def test_use_action_question_mark_is_its_own_space(self):
+        """Effect 21 and use-action 21 are different tables that share a number.
+
+        Recording this explicitly because the collision is a real trap: grepping for 21 in
+        the pickup path finds the QuestionMark effect, while grepping 21 in the item-use path
+        finds Dart. Nothing should ever compare across the two.
+        """
+        self.assertEqual(bs.PICKUP_EFFECT_QUESTION_MARK, 21)
+        self.assertEqual(bs.USE_ACTION_DART, 21)
+        self.assertNotEqual(bs.TYPE_ID_QUESTION_MARK, bs.TYPE_ID_DART)
+
+
 class BnbSimTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -362,8 +457,10 @@ class BnbSimTests(unittest.TestCase):
 
         # QuestionMark (129, eff=21): CGOEatQuestionMarkEffect + <=8 log; NEVER grants an item.
         st.active_type, st.active_count = -1, 0
+        self.assertEqual(bs.PICKUP_EFFECT_QUESTION_MARK, 21,
+                         "QuestionMark pickup effect code")
         for _ in range(10):
-            res_q = bs.apply_pickup(st, cat.get(129), cat)
+            res_q = bs.apply_pickup(st, cat.get(bs.TYPE_ID_QUESTION_MARK), cat)
             self.assertTrue(res_q.applied)
         self.assertEqual(st.qmark_count, 8)
         self.assertEqual((st.active_type, st.active_count), (-1, 0))
