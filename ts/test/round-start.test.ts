@@ -11,7 +11,7 @@ import { parseFrame } from '../src/wire/frame.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../src/protocol/ip.ts';
 import { PacketReader } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
-import { ROUND_START_CANDIDATES, roundStart } from '../src/server/packets.ts';
+import { ROUND_START_CANDIDATES, bombPlaced, roundStart } from '../src/server/packets.ts';
 import { Session } from '../src/server/session.ts';
 
 interface Sent {
@@ -184,5 +184,71 @@ describe('S->C 135', () => {
     // they coincide, so a test using loopback alone would prove nothing.
     expect(ipToWireU32('10.20.30.40')).toBe(0x0a141e28);
     expect(ipToNetworkU32('10.20.30.40')).toBe(0x281e140a);
+  });
+});
+
+describe('S->C 138', () => {
+  test('22-byte base layout for a plain placement', () => {
+    const { session, sent } = capture();
+    bombPlaced(session, {
+      slot: 3,
+      bombId: 0xdeadbeef,
+      row: 11,
+      col: 12,
+      bombType: 0,
+      flags: 0x41, // remote, power 1
+      bombKey: 7,
+    });
+    expect(sent[0]!.opcode).toBe(138);
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(3);          // kind = player slot
+    expect(r.u32()).toBe(0xdeadbeef); // bombId, echoed for prediction binding
+    expect(r.u32()).toBe(0);          // t0
+    expect(r.u32()).toBe(0);          // t1, a no-op in the reference
+    expect(r.u8()).toBe(11);          // row
+    expect(r.u8()).toBe(12);          // col
+    expect(r.u8()).toBe(0);           // bomb type
+    expect(r.u8()).toBe(0x41);        // flags
+    expect(r.u16()).toBe(7);          // bombKey, server-assigned
+    expect(r.u16()).toBe(0);          // extra10
+    expect(r.u8()).toBe(0);           // sub = 0: no subVal follows
+    expect(r.remaining).toBe(0);
+  });
+
+  test('a thrown placement appends row2/col2/moveVal', () => {
+    const { session, sent } = capture();
+    bombPlaced(session, {
+      slot: 0,
+      bombId: 1,
+      row: 2,
+      col: 3,
+      bombType: 0,
+      flags: 0x21, // thrown, power 1
+      ext: { row2: 4, col2: 5, moveVal: 6 },
+      bombKey: 2,
+    });
+    const r = sent[0]!.reader;
+    r.u8(); r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u8();
+    expect(r.u8()).toBe(0x21); // flags before the optional block
+    expect(r.u8()).toBe(4);    // row2
+    expect(r.u8()).toBe(5);    // col2
+    expect(r.u8()).toBe(6);    // moveVal
+    expect(r.u16()).toBe(2);   // bombKey
+    expect(r.remaining).toBe(3); // extra10, sub
+  });
+
+  test('sub is a value, not a flag: only 1 and 2 add a trailing byte', () => {
+    for (const [sub, extra] of [[0, 0], [1, 1], [2, 1]] as const) {
+      const { session, sent } = capture();
+      bombPlaced(session, {
+        slot: 0, bombId: 1, row: 2, col: 3, bombType: 0, flags: 1, bombKey: 2,
+        sub, subVal: 9,
+      });
+      const r = sent[0]!.reader;
+      r.u8(); r.u32(); r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u8();
+      r.u16(); r.u16();
+      expect(r.u8()).toBe(sub); // v13[11] holds the value itself
+      expect(r.remaining).toBe(extra);
+    }
   });
 });

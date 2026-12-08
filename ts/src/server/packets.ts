@@ -536,7 +536,14 @@ export function bombPlaced(
     ext?: { row2: number; col2: number; moveVal: number };
     bombKey: number;
     extra10?: number;
+    /**
+     * v13[11]. This is a value, not a flag: 0 for a plain placement, and 1 or 2 additionally
+     * append `subVal`. Writing 0 here and appending the value instead was a misreading of
+     * "u8 sub, [if sub==1|2: u8 subVal]".
+     */
     sub?: number;
+    /** Only written when `sub` is 1 or 2. */
+    subVal?: number;
   },
 ): void {
   const w = new PacketWriter(138, S2C_MODE);
@@ -551,8 +558,9 @@ export function bombPlaced(
   if (init.ext !== undefined) {
     w.u8(init.ext.row2 & 0xff).u8(init.ext.col2 & 0xff).u8(init.ext.moveVal & 0xff);
   }
-  w.u16(init.bombKey & 0xffff).u16((init.extra10 ?? 0) & 0xffff).u8(0);
-  if (init.sub === 1 || init.sub === 2) w.u8(init.sub);
+  const sub = init.sub ?? 0;
+  w.u16(init.bombKey & 0xffff).u16((init.extra10 ?? 0) & 0xffff).u8(sub & 0xff);
+  if (sub === 1 || sub === 2) w.u8((init.subVal ?? 0) & 0xff);
   session.send(w);
 }
 
