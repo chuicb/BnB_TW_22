@@ -21,6 +21,7 @@ import { replyStageB, sendStageA } from './handshake.ts';
 import type { StageBResources } from './handshake.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
+import { ipToWireU32 } from '../protocol/ip.ts';
 import type { Dispatcher } from './tcp.ts';
 
 export interface LoginConfig {
@@ -52,27 +53,6 @@ export interface ChannelEntry {
   readonly world: number;
   readonly capacity: number;
   readonly population: number;
-}
-
-/**
- * Encode an IPv4 address for S->C 7 so the client dials the right host.
- *
- * PacketWriter.u32 writes big-endian, so the *value* must be the address in reading order:
- * 10.20.30.40 -> 0x0A141E28, which goes on the wire as 0a 14 1e 28. Using the
- * little-endian dword from inet_aton (0x281E140A) would emit 28 1e 14 0a and the client
- * would dial 40.30.20.10. The wire bytes, not the numeric value, are what must match.
- */
-export function ipToWireU32(ip: string): number {
-  const parts = ip.split('.').map((p) => Number.parseInt(p, 10));
-  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
-    throw new Error(`invalid IPv4 address: ${ip}`);
-  }
-  const [a, b, c, d] = parts as [number, number, number, number];
-  // The u32 is written big-endian by PacketWriter, so the *value* must be the address in
-  // reading order: a<<24 | b<<16 | c<<8 | d. Writing the little-endian inet_aton dword
-  // instead would put 10.20.30.40 on the wire as 28 1e 14 0a and the client would dial
-  // 40.30.20.10.
-  return ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
 }
 
 /** Result codes for S->C 7; anything not in this set means "redirect". */

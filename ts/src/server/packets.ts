@@ -336,11 +336,21 @@ export interface RoundStartInit {
   localSlot: number;
   /** Round length in seconds; the client multiplies by 1000. Sent twice for timer1/timer2. */
   roundSeconds: number;
-  /** Relay address as it goes on the wire (reading order, not an inet_aton dword). */
+  /**
+   * Relay address, in `ipToWireU32` form -- i.e. the dotted-quad read in order, the same
+   * encoding S->C 7 uses. NOT the same as the candidate IPs below.
+   */
   relayIp: number;
   /** Relay port, or 0 to tell the client match traffic is peer-to-peer only. */
   relayPort: number;
-  /** Slot -> candidate endpoints. Missing or empty means the slot is not advertised. */
+  /**
+   * Slot -> candidate endpoints. Missing or empty means the slot is not advertised.
+   *
+   * `ip` is a big-endian network-order u32 (127.0.0.1 -> 0x7f000001), which is a *different*
+   * convention from `relayIp`: the candidates are passed straight to sub_693B50 with no
+   * htonl, while the relay address above is byte-swapped. Sending the same encoding in both
+   * places makes the client punch the wrong address and the match never starts.
+   */
   peers: ReadonlyMap<number, ReadonlyArray<{ ip: number; port: number }>>;
 }
 

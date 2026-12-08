@@ -11,7 +11,8 @@ import { parseFrame, peekFrameLength } from '../src/wire/frame.ts';
 import type { DecodedPacket } from '../src/wire/frame.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
-import { LoginDispatcher, ipToWireU32 } from '../src/server/login.ts';
+import { LoginDispatcher } from '../src/server/login.ts';
+import { ipToWireU32 } from '../src/protocol/ip.ts';
 import { TcpServer } from '../src/server/tcp.ts';
 
 /** Minimal client: buffers bytes and yields whole frames. */

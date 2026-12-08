@@ -8,6 +8,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { parseFrame } from '../src/wire/frame.ts';
+import { ipToNetworkU32, ipToWireU32 } from '../src/protocol/ip.ts';
 import { PacketReader } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
 import { ROUND_START_CANDIDATES, roundStart } from '../src/server/packets.ts';
@@ -155,5 +156,33 @@ describe('S->C 135', () => {
     // candidate list without a relay is not addressable.
     expect(present.every((p) => p === 0)).toBe(true);
     expect(r.remaining).toBe(0);
+  });
+
+  test('the relay address and the candidate addresses use different byte orders', () => {
+    const { session, sent } = capture();
+    roundStart(session, {
+      clockSeed: 0,
+      localSlot: 0,
+      roundSeconds: 60,
+      // 127.0.0.1 in ipToWireU32 form: dotted quad read in order.
+      relayIp: ipToWireU32('127.0.0.1'),
+      relayPort: 9000,
+      // The same host as a peer candidate, in network order. The reference passes these to
+      // sub_693B50 without htonl, unlike the relay address which is byte-swapped first, so
+      // the two fields must hold different numbers for the same address.
+      peers: new Map([[0, [{ ip: 0x7f000001, port: 9000 }]]]),
+    });
+    const r = sent[0]!.reader;
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8();
+    expect(r.u32()).toBe(0x7f000001); // relay address, reading order
+    r.u16(); r.u8();
+    expect(r.u8()).toBe(1);
+    expect(r.u32()).toBe(0x7f000001); // candidate, network order
+    expect(ipToWireU32('127.0.0.1')).toBe(0x7f000001);
+    // For 10.20.30.40 the two encodings genuinely differ, which is what makes this test
+    // meaningful: reading order is 0x0A141E28, network order is 0x281E140A. For 127.0.0.1
+    // they coincide, so a test using loopback alone would prove nothing.
+    expect(ipToWireU32('10.20.30.40')).toBe(0x0a141e28);
+    expect(ipToNetworkU32('10.20.30.40')).toBe(0x281e140a);
   });
 });
