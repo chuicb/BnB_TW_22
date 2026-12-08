@@ -328,21 +328,30 @@ export interface LobbyUser {
  * reference O(N^2 log N).
  */
 export function writeLobbyUserList(w: PacketWriter, users: LobbyUser[], startIdx = 0, pageSize = 12): void {
+  // Wire format (spec L3305, matched by the reference's _write_lobby_page):
+  //   u32 count, count * { u8 pageSlot, u32 uid, str nick }
+  //
+  // The client allocates a fixed 12-entry x 28B vector, so pageSlot must stay in 0..11 and
+  // count must stay <= 12 -- beyond either the client writes past its own array.
+  //
+  // An earlier version of this port wrote a different shape entirely (u16 startIdx, u8 count,
+  // then uid/nick/grade/exp/lucci/wins per entry). It was self-consistent, and the reference's
+  // own test only ever asserted the opcode, so nothing caught it. The profile fields belong to
+  // S->C 16's separate user-info block, not to this occupant vector.
   const sorted = [...users].sort((a, b) => a.uid - b.uid);
-  const page = sorted.slice(startIdx, startIdx + pageSize);
-  w.u16(startIdx);
-  w.u8(page.length);
-  for (const u of page) {
-    w.u32(u.uid);
+  const start = Math.max(0, startIdx);
+  const page = start < sorted.length ? sorted.slice(start, start + pageSize) : [];
+  const count = Math.min(page.length, 12);
+  w.u32(count);
+  for (let i = 0; i < count; i += 1) {
+    const u = page[i]!;
+    w.u8(i % 12);
+    w.u32(u.uid >>> 0);
     w.string(sanitizeText(u.nick, 32));
-    w.u8(Math.max(1, Math.min(255, u.grade)));
-    w.u32(Math.max(0, u.exp) >>> 0);
-    w.u32(Math.max(0, u.lucci) >>> 0);
-    w.u16(u.wins & 0xffff);
   }
 }
 
-/** S->C 78 standalone user list. */
+/** S->C 78 Lobby_UserList: the answer to C->S 80, and the push after a lobby change. */
 export function lobbyUserList(session: Session, users: LobbyUser[], startIdx = 0): void {
   const w = new PacketWriter(78, S2C_MODE);
   writeLobbyUserList(w, users, startIdx);
@@ -350,10 +359,11 @@ export function lobbyUserList(session: Session, users: LobbyUser[], startIdx = 0
 }
 
 /**
- * S->C 16 lobby entry info (sub_4BB82A) followed by S->C 13.
+ * S->C 16 Lobby_EnterInfo: who you are, and the channel occupant vector.
  *
- * S->C 16 alone does NOT leave stage 10; S->C 13 calls vtbl+192 ->
- * CSelectServerStage::sub_56A9DA -> CStage::sub_4B96B1 and switches to stage 11. Both are
+ * The reference sends this then S->C 13 in the same batch; S->C 13 (sub_4C99DC) is what takes
+ * the client out of CSelectServerSt
+ * age::sub_56A9DA -> CStage::sub_4B96B1 and switches to stage 11. Both are
  * dispatched in stage 10, then OnEnter fires and the client pulls the directory with
  * C->S 64 / 80 / 301.
  */
