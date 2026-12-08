@@ -59,6 +59,17 @@ export const C2S_MODE = 2;
 export const MAX_RX_BUFFER = 1 << 20;
 
 /**
+ * Outbound backlog watermarks, mirroring the Python server's WRITE_HIGH/LOW_WATER_BYTES.
+ *
+ * A client that stops reading cannot be fixed by buffering harder: the backlog would grow until
+ * the process dies. Past the high mark the only useful response is to stop consuming input, which
+ * stops producing replies, which lets the client's own TCP window do the throttling. Reads resume
+ * once the backlog drains under the low mark, so the pause is not sticky.
+ */
+export const WRITE_HIGH_WATER_BYTES = 1 << 20;
+export const WRITE_LOW_WATER_BYTES = 256 << 10;
+
+/**
  * How long a partial frame may sit in the RX buffer before the peer is presumed stuck.
  *
  * TCP delivers a frame in arbitrarily many chunks, so "wait for the rest" is correct and must
@@ -89,6 +100,14 @@ export class Session {
 
   /** When the last byte arrived; drives the partial-frame timeout. */
   lastRxAt = 0;
+
+  /** True while input is paused because the peer is not draining our output. */
+  readPaused = false;
+
+  /** Bytes the sink refused and that are still waiting to go out. */
+  get writeBacklogBytes(): number {
+    return this.writeBacklog.length;
+  }
 
   /** Bytes held back waiting for the rest of a frame. Zero means the stream is in sync. */
   get rxPending(): number {
@@ -129,7 +148,10 @@ export class Session {
    * Where encoded bytes go. A function rather than the Bun socket so that tests can drive a
    * real session without a network, and so the socket dependency stays in one place.
    */
-  private sink: ((bytes: Uint8Array) => void) | null = null;
+  private sink: ((bytes: Uint8Array) => number | void) | null = null;
+
+  /** Bytes the sink accepted only partially; retried before the next write. */
+  private writeBacklog: Uint8Array = new Uint8Array(0);
 
   /** Diagnostics for a rejected sink write; see `write`. */
   lastWriteError: string | null = null;
@@ -147,13 +169,21 @@ export class Session {
 
   attach(socket: Socket<Session>): void {
     this.socket = socket;
-    this.attachSink((bytes) => {
-      socket.write(bytes);
-    });
+    // Bun's write() returns the byte count and may return less than asked under backpressure,
+    // or -1 once the socket is shutting down. Reporting that through the sink is what lets
+    // `write` hold the tail instead of dropping it: a dropped tail does not just lose one
+    // packet, it desynchronises the cipher stream for every packet after it.
+    this.attachSink((bytes) => socket.write(bytes));
   }
 
-  /** Attach a bare byte sink. Used by the TCP layer's tests and by the flow harness. */
-  attachSink(sink: (bytes: Uint8Array) => void): void {
+  /**
+   * Attach a bare byte sink. Used by the TCP layer's tests and by the flow harness.
+   *
+   * The sink returns how many bytes it accepted; a sink that transmits everything can simply
+   * return the array length. Returning fewer is treated as backpressure and the remainder is
+   * retried on the next write.
+   */
+  attachSink(sink: (bytes: Uint8Array) => number | void): void {
     this.sink = sink;
   }
 
@@ -161,7 +191,23 @@ export class Session {
   write(bytes: Uint8Array): boolean {
     if (this.closed || this.sink === null) return false;
     try {
-      this.sink(bytes);
+      this.flushBacklog();
+      // An earlier frame is still partly unwritten, so this one has to queue behind it. Writing
+      // now would put the newer bytes on the wire ahead of the older tail and the peer would
+      // resume mid-frame.
+      if (this.writeBacklog.length > 0) {
+        this.appendBacklog(bytes);
+        return true;
+      }
+      const accepted = this.sink(bytes);
+      // `void` means "the sink transmits everything" -- the common case for tests.
+      const took = accepted === undefined ? bytes.length : accepted;
+      if (took < 0) {
+        this.lastWriteError = 'socket closed';
+        this.writeFailures += 1;
+        return false;
+      }
+      if (took < bytes.length) this.writeBacklog = bytes.slice(took);
       return true;
     } catch (err) {
       // A write failure is not necessarily fatal: the frame is already built and encrypted,
@@ -172,6 +218,35 @@ export class Session {
       this.writeFailures += 1;
       return false;
     }
+  }
+
+  /**
+   * Retry a previously truncated write.
+   *
+   * Called at the head of every `write` so ordering is preserved: whatever the sink refused last
+   * time is offered again before the new frame rather than after it.
+   */
+  private flushBacklog(): void {
+    if (this.writeBacklog.length === 0 || this.sink === null) return;
+    const pending = this.writeBacklog;
+    const accepted = this.sink(pending);
+    const took = accepted === undefined ? pending.length : accepted;
+    if (took < 0) {
+      this.lastWriteError = 'socket closed';
+      this.writeFailures += 1;
+      return;
+    }
+    // `slice`, not `subarray`: the source may be a large frame buffer that must not be pinned.
+    this.writeBacklog = took >= pending.length ? new Uint8Array(0) : pending.slice(took);
+  }
+
+  /** Queue bytes behind an existing backlog, preserving order. */
+  private appendBacklog(bytes: Uint8Array): void {
+    if (bytes.length === 0) return;
+    const merged = new Uint8Array(this.writeBacklog.length + bytes.length);
+    merged.set(this.writeBacklog, 0);
+    merged.set(bytes, this.writeBacklog.length);
+    this.writeBacklog = merged;
   }
 
   /** Send one packet built by `writer`, honouring its own mode. */

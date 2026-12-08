@@ -23,6 +23,8 @@ import {
   MAX_SESSIONS,
   PARTIAL_FRAME_TIMEOUT_MS,
   Session,
+  WRITE_HIGH_WATER_BYTES,
+  WRITE_LOW_WATER_BYTES,
   describeCodecFailure,
 } from './session.ts';
 
@@ -88,6 +90,25 @@ export class TcpServer {
     this.sweepTimer.unref?.();
   }
 
+  /**
+   * Pause input while the peer is not draining output, and resume once it is.
+   *
+   * Checked after a batch rather than per packet: a single reply is normally far below the
+   * watermark, so checking every frame would just add a comparison to the hot path.
+   */
+  private applyBackpressure(session: Session): void {
+    if (session.readPaused) {
+      if (session.writeBacklogBytes <= WRITE_LOW_WATER_BYTES) session.readPaused = false;
+      return;
+    }
+    if (session.writeBacklogBytes > WRITE_HIGH_WATER_BYTES) {
+      session.readPaused = true;
+      this.log(
+        `[${session.peer}] read paused: ${session.writeBacklogBytes}B backed up (high water ${WRITE_HIGH_WATER_BYTES}B)`,
+      );
+    }
+  }
+
   /** Close sessions whose RX buffer has held an unfinished frame for too long. */
   private sweepStalled(): void {
     const now = Date.now();
@@ -132,6 +153,10 @@ export class TcpServer {
   private data(socket: Socket<Session>, chunk: Uint8Array): void {
     const session = socket.data;
     if (session.closed) return;
+    // Reads stay paused until the backlog drains, so anything still in flight is dropped rather
+    // than expanded into more output. The peer re-sends nothing (TCP), so this is only reached
+    // for bytes already queued in the socket when the pause took effect.
+    if (session.readPaused) return;
     let frames: IterableIterator<import('../wire/frame.ts').DecodedPacket>;
     try {
       frames = session.ingest(chunk);
@@ -153,6 +178,7 @@ export class TcpServer {
           this.packetFailed(session, pkt.opcode, err);
         }
       }
+      this.applyBackpressure(session);
     } catch (err) {
       this.fatal(session, err);
     }
