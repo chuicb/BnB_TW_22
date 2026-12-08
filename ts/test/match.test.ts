@@ -34,8 +34,11 @@ async function start(): Promise<{ loginPort: number; channelPort: number }> {
   return await server.start();
 }
 
-afterEach(() => {
-  server?.stop();
+afterEach(async () => {
+  // Await the stop: without this the next test's `start()` can overlap the previous server's
+  // shutdown, and both bind the same handlers. The symptom is not a bind error -- it is a
+  // perfectly plausible server that never answers, with the old one winning the race.
+  await server?.stop();
   server = null;
 });
 
@@ -840,27 +843,27 @@ describe('C->S 125 / 126 and the relay acts', () => {
 /**
  * Prepare-room edits: 86, 88, 89, 90.
  *
- * Scope note, stated rather than glossed over: these assert the *server state* each opcode
- * produces. The packet layouts live in round-start.test.ts, field by field, including a round
- * trip through the real cipher (S->C 107 comes back out as `op=107 len=1` with the right byte),
- * and PKTRACE confirms both 107s leave the server with `ok=true`.
- *
- * What is NOT asserted here is their *arrival*. After the ready burst the client's socket holds
- * unread bytes (measured: 24) that `peekFrameLength` will not advance past, so `next` blocks
- * until the deadline and no 107 ever reaches `received`. That is a defect in this harness's
- * frame peeling, not in the server -- but until it is fixed, an end-to-end assertion here would
- * be a test of the harness rather than of the protocol, so it is left out on purpose.
+ * These assert both halves: the server state each opcode produces, and the S->C broadcast that
+ * carries it. Getting the second half to work required fixing this harness -- see `Client.resync`
+ * -- because the ready burst is the first place where several short frames arrive back to back
+ * and the reader was resuming mid-frame, which looked exactly like "the packet never arrived".
  */
 describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
   test('90 broadcasts one 107 per member and leaves the chief unready', async () => {
     const ports = await start();
-    const { cli: chief, roomNo } = await createRoom(ports, 'prepA');
-    const guest = await joinRoom(ports, 'prepB', roomNo);
+    const { cli: chief, roomNo } = await createRoom(ports, `prepA${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `prepB${Date.now() % 100000}`, roomNo);
     guest.send(new PacketWriter(90, 2).u8((1 << 4) | 1));
-    // State only: the broadcast itself is proven at the encoder (round-start.test.ts) and by
-    // the write trace, but this harness cannot reliably de-frame the ready burst -- see the
-    // note above `describe`.
-    await Bun.sleep(250);
+    // Two members, so two 107s reach each client in slot order: the chief's own clear bit and
+    // then the guest's. `nthOpcode` counts occurrences because `until` returns the first match
+    // on every call.
+    const chiefFirst = new PacketReader(await chief.nthOpcode(107, 0), 3);
+    expect(chiefFirst.u8()).toBe(0x00);
+    expect(chiefFirst.remaining).toBe(0);
+    const chiefSecond = new PacketReader(await chief.nthOpcode(107, 1), 3);
+    expect(chiefSecond.u8()).toBe(0x11);
+    expect(chiefSecond.remaining).toBe(0);
+
     const room = server!.channelDispatcher.lobby.all()[0]!;
     expect(room.memberAt(1)?.ready).toBe(true);
     expect(room.memberAt(0)?.ready).toBe(false); // the chief never becomes "ready"
@@ -951,11 +954,12 @@ describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
 
   test('86 sets a non-chief ready and refuses the chief', async () => {
     const ports = await start();
-    const { cli: chief, roomNo } = await createRoom(ports, 'prepM');
-    const guest = await joinRoom(ports, 'prepN', roomNo);
+    const { cli: chief, roomNo } = await createRoom(ports, `prepM${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `prepN${Date.now() % 100000}`, roomNo);
     // flag 1 is an explicit "ready", not a toggle.
     guest.send(new PacketWriter(86, 2).u8(1).u32(0));
-    await Bun.sleep(250);
+    expect(new PacketReader(await chief.nthOpcode(107, 0), 3).u8()).toBe(0x00);
+    expect(new PacketReader(await chief.nthOpcode(107, 1), 3).u8()).toBe(0x11);
     const room = server!.channelDispatcher.lobby.all()[0]!;
     expect(room.memberAt(1)?.ready).toBe(true);
     // The chief's own button starts the match, so it must not set the chief ready.

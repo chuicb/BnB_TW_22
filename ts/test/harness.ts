@@ -13,10 +13,14 @@ import { parseFrame, peekFrameLength } from '../src/wire/frame.ts';
 import type { DecodedPacket } from '../src/wire/frame.ts';
 import { PacketWriter } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
+import { layoutFor, overhead } from '../src/wire/layout.ts';
+import { MAX_FRAME_BYTES, XOR_U16, XOR_U32 } from '../src/wire/constants.ts';
 
 /** A client that speaks both directions with the correct modes and counters. */
 export class Client {
   private buf = new Uint8Array(0);
+  /** Total bytes skipped while resyncing; exposed so a test can assert it stayed at zero. */
+  resyncDrops = 0;
   private wake: Array<() => void> = [];
   /** Every opcode received so far, in order. Lets a test assert an absence. */
   readonly seen: number[] = [];
@@ -48,6 +52,43 @@ export class Client {
   }
 
   /**
+   * Skip bytes until the buffer starts on a plausible frame boundary, or 0 if it already does.
+   *
+   * A frame boundary is not something this harness can assume: frames arrive in bursts (a
+   * player joining emits 93/102/104/85 back to back) and the reader only drains while a test is
+   * awaiting, so a partially-consumed frame can leave the buffer starting mid-frame. Without
+   * this, `peekFrameLength` reads a length out of payload bytes and either returns an absurd
+   * size or a `null` that never resolves -- which looks exactly like "the packet never arrived".
+   *
+   * The test for "plausible" is cheap and specific: the decoded body length must be at least the
+   * opcode size and the whole frame must fit the ceiling. A random offset almost never satisfies
+   * both, so scanning a few bytes is enough in practice.
+   */
+  private resync(mode: number, isConnect: boolean): number {
+    const lay = layoutFor(mode, isConnect);
+    const opBytes = isConnect ? 1 : 2;
+    const overheadBytes = overhead(lay);
+    for (let skip = 0; skip < this.buf.length; skip += 1) {
+      const view = this.buf.subarray(skip);
+      let blen: number;
+      try {
+        if (view.length < lay.lenOff + lay.lenSize) return skip;
+        if (mode === 0) blen = (view[lay.lenOff]! << 8) | view[lay.lenOff + 1]!;
+        else if (mode === 1 || mode === 2) {
+          blen = (((view[lay.lenOff]! << 8) | view[lay.lenOff + 1]!) ^ XOR_U16) & 0xffff;
+        } else {
+          blen = (((view[lay.lenOff]! << 24) | (view[lay.lenOff + 1]! << 16) |
+                   (view[lay.lenOff + 2]! << 8) | view[lay.lenOff + 3]!) ^ XOR_U32) >>> 0;
+        }
+      } catch {
+        return skip;
+      }
+      if (blen >= opBytes && overheadBytes + blen <= MAX_FRAME_BYTES) return skip;
+    }
+    return 0;
+  }
+
+  /**
    * Read the next frame of a given direction.
    *
    * The first server->client frame on a socket teaches keyA from its check byte, so mode 0
@@ -56,6 +97,13 @@ export class Client {
   async next(mode: number, isConnect: boolean, timeoutMs = 2000): Promise<DecodedPacket> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
+      const resynced = this.resync(mode, isConnect);
+      if (resynced > 0) {
+        // Bytes were discarded to reach a plausible frame boundary. This happens after a
+        // short frame follows a burst: the reader stops calling `next`, the socket keeps
+        // appending, and the next `peek` starts mid-frame.
+        this.resyncDrops += resynced;
+      }
       const total = peekFrameLength(this.buf, mode, isConnect);
       if (total !== null && this.buf.length >= total) {
         const frame = this.buf.subarray(0, total);

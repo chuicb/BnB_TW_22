@@ -793,8 +793,15 @@ export class ChannelDispatcher implements Dispatcher {
    * start condition is evaluated in exactly one place.
    */
   private broadcastReady(room: Room): void {
-    for (const m of room.all()) readyResult(m.session, m.slot, m.ready);
-    for (const m of room.all()) memberFlags(m.session, m, room);
+    // Every member needs the *whole* room's ready state, not just its own: the prepare screen
+    // shows a ready tick per slot, so a client that only learns about itself leaves every other
+    // player looking un-ready. Cross the recipients with the members.
+    for (const recipient of room.all()) {
+      for (const member of room.all()) readyResult(recipient.session, member.slot, member.ready);
+    }
+    for (const recipient of room.all()) {
+      for (const member of room.all()) memberFlags(recipient.session, member, room);
+    }
     this.broadcastRoomUpdate(room, ROOM_MASK.full);
     if (this.games === null || !room.allReady()) return;
     const chief = room.all().find((m) => m.uid === room.chiefUid);
