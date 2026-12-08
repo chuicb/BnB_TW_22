@@ -2,7 +2,7 @@
  * Mode-aware scalar primitives.
  *
  * sub_669010..sub_669280 are big-endian writers; the XOR variants (sub_669220/230/250/280)
- * apply the scalar XOR *before* writing. Modes 1 and 2 XOR, modes 0 and 3 do not -- that is
+ * apply the scalar XOR *before* writing. Modes 1, 2 and 3 XOR; mode 0 does not -- that is
  * `usesScalarXor` below, and it is the single place the rule lives.
  *
  * The opcode itself goes through the same path (sub_696070 / sub_696100), so it is XOR'd

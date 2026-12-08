@@ -7,7 +7,10 @@
   "scripts": {
     "start": "bun run src/index.ts",
     "self-test": "bun run src/selftest.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "oracle": "python3 ../tools/gen_oracle_vectors.py",
+    "cp950": "python3 ../tools/gen_cp950.py"
   },
   "devDependencies": {
     "@types/bun": "latest",
