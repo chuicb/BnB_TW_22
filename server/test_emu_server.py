@@ -69,6 +69,46 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(struct.pack("<I", decoded), socket.inet_aton(ip))
         self.assertEqual(struct.pack("<I", decoded).hex(), "c0a8012d")
 
+    async def test_stage_a_connect_packet_matches_documented_layout(self):
+        """S->C op 0 (Connect, sub_5D86DD): u8 status, i16 a3, i16 a4, u32 keyA, str, u8 ext.
+
+        op 0 is the one S->C frame this server sends whose shape ties straight back to RE, and
+        send_stage_a() documents sub_5D86DD for it. It is also the *only* op-0 emitter inside
+        BnBServer -- the other PacketWriter(0, ...) sites in this file are self-test client
+        traffic carrying the C->S UDP handshake. Conflating the two is exactly the mistake that
+        makes a naive spec-vs-emit diff report false mismatches, which is what sent me looking
+        here.
+
+        Field types are asserted individually against the RE ids rather than by raw byte count,
+        so a silent widening (i16 -> u32) cannot slip through.
+        """
+        async with RunningServer() as srv:
+            c = emu.ProtocolTestClient()
+            c.reader, c.writer = await asyncio.open_connection(HOST, srv.login_port)
+            c.crypto = bc.SocketCipherState(is_server=False)
+            try:
+                pkt = await c._read_one(0, is_connect=True)
+                self.assertEqual(pkt.opcode, 0, "a fresh connection must open with S->C 0")
+                # Assert the exact frame length first. An empty str carries a u16 length
+                # prefix, so u8 + i16 + i16 + u32 + u16 + u8 = 12 bytes. A width change
+                # (i16 -> u32) shifts this and is reported as a layout failure rather than a
+                # decode crash.
+                self.assertEqual(len(pkt.payload), 12,
+                                 "S->C 0 is 12 bytes: u8,i16,i16,u32,str(empty, u16 len),u8 "
+                                 "per sub_5D86DD -- widening a field must fail here")
+                r = bc.PacketReader(pkt.payload, 0)
+                self.assertEqual(r.u8(), 0)   # status: 0 = accepted
+                r.i16()                       # a3
+                r.i16()                       # a4
+                key_a = r.u32()
+                self.assertEqual(r.string(), "")   # msg empty on a healthy connect
+                self.assertEqual(r.u8(), 0)   # extFlag
+                self.assertEqual(r.remaining, 0,
+                                 "S->C 0 must be exactly u8,i16,i16,u32,str,u8 per sub_5D86DD")
+                self.assertTrue(1 <= key_a <= 255, "keyA must be a nonzero 1-byte key")
+            finally:
+                c.writer.close()
+
     async def test_login_failures_and_redirect_error_codes(self):
         """Real guards (no magic-account backdoors): op31/op11 account check -> S->C 4 code 1;
         op5 unknown world/channel & live-capacity full channel -> S->C 7 code 0 (ErrCannotConnect);
