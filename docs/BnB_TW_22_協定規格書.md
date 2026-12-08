@@ -3929,8 +3929,10 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 ok
   if ok==1: u8 f, u32 arg, u32 ipLE(inet_aton), u16 port
   ```
-- **變體 1**（0 個讀取點；來源：CChatting, CLobby, CPrepare, CSession）：
-  （空負載，僅 u16 opcode）
+- **變體 1**（1 個讀取點；來源：CShop）：
+  `u8`
+- **變體 2**（5 個讀取點；來源：CShop）：
+  `u8` → `u8` → `u32` → `u32` → `u16`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 49 (`0x31`)
@@ -5236,8 +5238,12 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   if mode in 2..5: u16 id, u8 subMode (read inside sub_4F574C -> C2S 130 u8=1)
   ```
   - 備註：mode==0: 5B total (sub_4F439E, no ack).
-- **變體 1**（0 個讀取點；來源：CGame）：
-  （空負載，僅 u16 opcode）
+- **變體 1**（2 個讀取點；來源：CGame）：
+  `u8` → `u32`
+- **變體 2**（4 個讀取點；來源：CGame）：
+  `u8` → `u32` → `u16` → `raw`
+- **變體 3**（4 個讀取點；來源：CGame）：
+  `u8` → `u32` → `u16` → `u8`
 
 #### S→C 167 (`0xA7`)
 

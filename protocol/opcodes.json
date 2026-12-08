@@ -2552,7 +2552,8 @@
           "owner_classes": [
             "CLobbyStage",
             "CLobbyStageGuild"
-          ]
+          ],
+          "payload_note": "sub_4C1944 is a pure CSendPacket site (ctor 13 -> sub_57B757); the peer reads no fields."
         }
       ],
       "s2c": [
@@ -5185,12 +5186,43 @@
           ],
           "variants": [
             {
-              "fields": [],
+              "fields": [
+                {
+                  "idx": 1,
+                  "type": "u8",
+                  "pc": "0x529E8D"
+                }
+              ],
               "stages": [
-                "CChattingStage",
-                "CLobbyStage",
-                "CPrepareStage",
-                "CSessionStage"
+                "CShopStage_TCP"
+              ]
+            },
+            {
+              "fields": [
+                {
+                  "idx": 1,
+                  "type": "u8",
+                  "pc": "0x529E8D"
+                },
+                {
+                  "idx": 2,
+                  "type": "u8"
+                },
+                {
+                  "idx": 3,
+                  "type": "u32"
+                },
+                {
+                  "idx": 4,
+                  "type": "u32"
+                },
+                {
+                  "idx": 5,
+                  "type": "u16"
+                }
+              ],
+              "stages": [
+                "CShopStage_TCP"
               ]
             }
           ],
@@ -19222,7 +19254,8 @@
           ],
           "owner_classes": [
             "CPrepareStageGuild"
-          ]
+          ],
+          "payload_note": "sub_4D2D9E calls CStage::sub_4B8F0E + sub_4879BC without reading the payload; empty by design."
         }
       ],
       "s2c": [
@@ -19875,9 +19908,65 @@
           ],
           "variants": [
             {
-              "fields": [],
+              "fields": [
+                {
+                  "idx": 1,
+                  "type": "u8",
+                  "pc": "0x4F59E4"
+                },
+                {
+                  "idx": 2,
+                  "type": "u32"
+                }
+              ],
               "stages": [
-                "CGameStage"
+                "CGameStage_TCP"
+              ]
+            },
+            {
+              "fields": [
+                {
+                  "idx": 1,
+                  "type": "u8"
+                },
+                {
+                  "idx": 2,
+                  "type": "u32"
+                },
+                {
+                  "idx": 3,
+                  "type": "u16"
+                },
+                {
+                  "idx": 4,
+                  "type": "raw"
+                }
+              ],
+              "stages": [
+                "CGameStage_TCP"
+              ]
+            },
+            {
+              "fields": [
+                {
+                  "idx": 1,
+                  "type": "u8"
+                },
+                {
+                  "idx": 2,
+                  "type": "u32"
+                },
+                {
+                  "idx": 3,
+                  "type": "u16"
+                },
+                {
+                  "idx": 4,
+                  "type": "u8"
+                }
+              ],
+              "stages": [
+                "CGameStage_TCP"
               ]
             }
           ],

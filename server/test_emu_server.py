@@ -1865,6 +1865,39 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SYNTHETIC", src,
                       "the synthetic roster must be announced, not silent")
 
+    def test_verified_layout_is_reachable_by_a_variant(self):
+        """A hand-audited layout with no auto variant is undecodable by bnb_inspect.
+
+        opcodes.json carries two field descriptions per segment: `variants` (machine
+        extracted, what bnb_inspect walks) and `verified_layout` (hand audited, the spec's
+        evidence). When a segment has verified_layout fields but every variant is empty, the
+        pretty-printer cannot render real traffic even though the field list is known --
+        exactly the state op 48 and op 166 were in.
+
+        Segments whose verified_layout is legitimately empty (`fields: []`) are signal-only
+        packets and are exempt: there is nothing to decode.
+        """
+        import json
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        doc = json.load(open(os.path.join(root, "protocol", "opcodes.json"),
+                             encoding="utf-8"))
+        orphan = []
+        for k, entry in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for e in (entry.get(side) or []):
+                    if not isinstance(e, dict) or "verified_layout" not in e:
+                        continue
+                    if e.get("proto") != "TCP":
+                        continue
+                    fields = e["verified_layout"].get("fields") or []
+                    if not fields:
+                        continue          # signal-only packet, nothing to decode
+                    has = any((v.get("fields") or []) for v in e.get("variants", []))
+                    if not has:
+                        orphan.append((int(k), side, e.get("name", "")[:28]))
+        self.assertEqual(orphan, [],
+                         f"verified_layout present but no variant can decode it: {orphan}")
+
     def test_variants_cover_verified_layout_length(self):
         """A `verified_layout` must be reachable by at least one auto `variant`.
 
