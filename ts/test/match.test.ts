@@ -864,6 +864,12 @@ describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
     expect(chiefSecond.u8()).toBe(0x11);
     expect(chiefSecond.remaining).toBe(0);
 
+    // The resync must not have had to skip anything: a non-zero drop means the reader was
+    // resynchronising, i.e. silently discarding bytes, and the assertions above would then be
+    // reading a stream that is not the real one.
+    expect(chief.resyncDrops).toBe(0);
+    expect(guest.resyncDrops).toBe(0);
+
     const room = server!.channelDispatcher.lobby.all()[0]!;
     expect(room.memberAt(1)?.ready).toBe(true);
     expect(room.memberAt(0)?.ready).toBe(false); // the chief never becomes "ready"
@@ -894,11 +900,14 @@ describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
     const { cli: chief, roomNo } = await createRoom(ports, 'prepE');
     const guest = await joinRoom(ports, 'prepF', roomNo);
     guest.send(new PacketWriter(88, 2).u8((1 << 4) | 1));
-    const { pkt } = await chief.until(105);
-    const r = new PacketReader(pkt.payload, 3);
+    const r = new PacketReader((await chief.until(105)).pkt.payload, 3);
     expect(r.u8()).toBe((1 << 4) | 1);
     expect(r.u8()).toBe(0);        // chief is slot 0
     expect(r.u8() & 0xf0).toBe(0xf0); // no partner in that colour yet
+    expect(r.remaining).toBe(0);
+    // Also to the sender, which is what makes the colour change stick on their screen.
+    const own = new PacketReader((await guest.until(105)).pkt.payload, 3);
+    expect(own.u8()).toBe((1 << 4) | 1);
     const room = server!.channelDispatcher.lobby.all()[0]!;
     expect(room.memberAt(1)?.team).toBe(1);
     chief.end();
@@ -926,11 +935,14 @@ describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
     const { cli: chief, roomNo } = await createRoom(ports, 'prepI');
     const guest = await joinRoom(ports, 'prepJ', roomNo);
     guest.send(new PacketWriter(89, 2).u8(1).u8(7));
-    const { pkt } = await chief.until(106);
-    const r = new PacketReader(pkt.payload, 3);
+    const r = new PacketReader((await chief.until(106)).pkt.payload, 3);
     expect(r.u8()).toBe(1);
     expect(r.u8()).toBe(7);
     expect(r.u8()).toBe(0);
+    expect(r.remaining).toBe(0);
+    // The sender gets it too: the client does not apply its own character change locally.
+    const own = new PacketReader((await guest.until(106)).pkt.payload, 3);
+    expect([own.u8(), own.u8(), own.u8()]).toEqual([1, 7, 0]);
     chief.end();
     guest.end();
   });
