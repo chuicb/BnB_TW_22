@@ -31,6 +31,39 @@ class TestCDataPrimitives(unittest.TestCase):
             self.assertNotEqual(bm.cdata_crypt(enc, key ^ 1), plain)
 
 
+    def test_cdat_xor_const_matches_re_literal(self):
+        """sub_6731A0 XORs every word with the literal 0x9C6C95CE -- pinned by value.
+
+        The roundtrip test above cannot catch a wrong constant, because cdata_crypt and
+        cdata_encrypt share it and stay mutually consistent. This is the same blind spot
+        that let the ROLL_STEP typo survive in bnb_codec, so assert the constant itself.
+        """
+        self.assertEqual(bm.CDAT_XOR_CONST, 0x9C6C95CE,
+                         "sub_6731A0 line `*a2 = MaskId ^ *(_DWORD *)a1 ^ 0x9C6C95CE`")
+        self.assertEqual(bm.CRC32_POLY, 0x04C11DB7, "sub_668DE0 polynomial table")
+
+    def test_cdata_crypt_matches_hand_computed_re_arithmetic(self):
+        """Recompute one word-chain by hand from the decompiled sub_6731A0, without
+        calling cdata_crypt's loop, and compare byte-for-byte.
+
+        sub_6731A0: *a2 = MaskId ^ *(u32*)a1 ^ 0x9C6C95CE
+                    then for v8 = 1,2,...: v11 = D[v8-1] ^ (S[v8] ^ v8*v8*(v8+966)*(v8+2020))
+                                           D[v8] = v11 ^ 0x9C6C95CE
+        """
+        key = 0x00000000
+        raw = bytes.fromhex("0102030405060708090A0B0C")   # 3 words, no tail
+        M = 0xFFFFFFFF
+        w = [int.from_bytes(raw[i:i + 4], "little") for i in range(0, 12, 4)]
+        d0 = (key ^ w[0] ^ 0x9C6C95CE) & M
+        d1 = (d0 ^ w[1] ^ ((1 * 1 * (1 + 966) * (1 + 2020)) & M) ^ 0x9C6C95CE) & M
+        d2 = (d1 ^ w[2] ^ ((2 * 2 * (2 + 966) * (2 + 2020)) & M) ^ 0x9C6C95CE) & M
+        expect = b"".join(x.to_bytes(4, "little") for x in (d0, d1, d2))
+        self.assertEqual(bm.cdata_crypt(raw, key), expect)
+        # And the first word uses no polynomial factor at all (v8 starts at 1 for the 2nd).
+        self.assertEqual(bm.cdata_crypt(raw, key)[:4],
+                         (key ^ w[0] ^ 0x9C6C95CE).to_bytes(4, "little"))
+
+
 class TestMapRepository(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
