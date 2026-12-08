@@ -353,7 +353,7 @@
        "u8 f32",
        "u8 f36"
       ],
-      "note": "total len = 13"
+      "note": "total len = 13; CGameStage::sub_4ECF93 為多 opcode 分派器，依封包長度分支（a2[6]==9 → op2 版面，a2[6]==13 → op1 版面），故此 func 與其他 opcode 共用屬正常，不可去重。"
      }
     },
     {
@@ -570,7 +570,7 @@
        "u16 x",
        "u16 y"
       ],
-      "note": "total len = 9; CGameStage only (CLoginStage UDP 2 is unrelated)"
+      "note": "total len = 9; CGameStage::sub_4ECF93 為多 opcode 分派器，依封包長度分支（a2[6]==9 → op2 版面，a2[6]==13 → op1 版面），故此 func 與其他 opcode 共用屬正常，不可去重。"
      }
     },
     {
