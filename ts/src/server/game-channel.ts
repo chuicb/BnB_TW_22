@@ -563,10 +563,26 @@ export class GameChannels {
       round.setPosition(slot, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
     }
 
-    /** Send one 144 to every member, choosing the actor-specific tail per recipient. */
-    const broadcast = (tail: Parameters<typeof playerAction>[1]['tail']): void => {
+    /**
+     * Send one 144, choosing the actor-specific tail per recipient.
+     *
+     * The recipient set is *not* uniform across acts, and this is the detail the spec is explicit
+     * about: act 4 and act 12 go to everyone including the sender, every other act goes to the
+     * others only. The reason is visible in what each act means. The sender of act 8 already
+     * moved itself, the sender of act 0 already spent the item, the sender of act 3 already ran
+     * its own local escape -- echoing those back makes the client replay an effect it has
+     * already applied. act 4 is the opposite: the dying client ran only its local item scatter
+     * and has *not* yet been through `sub_44A253`, so it needs the broadcast too, and act 12
+     * names a third party whose bubble the sender has no local copy of.
+     */
+    const broadcast = (
+      tail: Parameters<typeof playerAction>[1]['tail'],
+      toAll = false,
+    ): void => {
       for (const m of room.all()) {
-        playerAction(m.session, { slot, px: msg.px, py: msg.py, tail, isActor: m.session === session });
+        const isActor = m.session === session;
+        if (isActor && !toAll) continue;
+        playerAction(m.session, { slot, px: msg.px, py: msg.py, tail, isActor });
       }
     };
 
@@ -625,7 +641,7 @@ export class GameChannels {
         // reference lets both through with no killer credit.
         const credited = killer !== 255 ? killer : null;
         round.popTrapped(slot, credited, now);
-        broadcast({ act: 4, killerSlot: credited ?? 255, entries });
+        broadcast({ act: 4, killerSlot: credited ?? 255, entries }, true);
         for (const m of room.all()) playerDeath(m.session, slot);
         const winner = round.winner();
         if (winner !== null) this.finishRound(room, winner);
@@ -715,7 +731,7 @@ export class GameChannels {
         if (!consumeActive(p.loadout, new Set([TYPE_ID_CP_NIDDLE]))) return;
         round.setPosition(target, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
         round.escapeTrapped(target, { rescuer: null, now });
-        broadcast({ act: 12, targetSlot: target, msgId });
+        broadcast({ act: 12, targetSlot: target, msgId }, true);
         return;
       }
       case 13: {

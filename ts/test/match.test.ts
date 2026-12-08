@@ -584,6 +584,9 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     expect(r.remaining).toBe(0);
     expect(round.players.get(0)!.row).toBe(row);
     expect(round.players.get(0)!.col).toBe(col);
+    // act 8 goes to the others only: the sender already applied its own move locally, and an
+    // echo makes it replay the effect. Contrast with act 4 below, which must reach everyone.
+    expect(chief.has(144)).toBe(false);
     chief.end();
     guest.end();
   });
@@ -639,6 +642,11 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     // Then 158, which is the only packet that actually sets the client's death flag.
     const { pkt: death } = await chief.until(158);
     expect(new PacketReader(death.payload, 3).u8()).toBe(1);
+    // act 4 is one of the two acts that also reach the sender: the dying client has not run
+    // sub_44A253 yet, so it needs the broadcast as much as its peers do.
+    await guest.until(144);
+    const { pkt: guestDeath } = await guest.until(158);
+    expect(new PacketReader(guestDeath.payload, 3).u8()).toBe(1);
     expect(victim.alive).toBe(false);
     expect(victim.killedBy).toBe(0);
     expect(round.winner()).toBe(killer.team);
