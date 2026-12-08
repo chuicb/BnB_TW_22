@@ -170,7 +170,11 @@ def render(db: dict) -> str:
                 lines.append(f"- **RTTI 類別歸屬**：{', '.join('`' + c + '`' for c in e['owner_classes'])}")
             if e.get("verified_layout"):
                 vl = e["verified_layout"]
-                lines.append(f"- **人工審計線路版面（TW，`{vl['func']}`）**：")
+                # A layout may omit `func` when the receiver could not be located in the dump.
+                if vl.get("func"):
+                    lines.append(f"- **人工審計線路版面（TW，`{vl['func']}`）**：")
+                else:
+                    lines.append("- **人工審計線路版面（TW，接收者未在本次 dump 中定位）**：")
                 lines.append("  ```text\n  " + ("\n  ".join(vl["fields"]) if vl["fields"] else "(empty payload)") + "\n  ```")
                 if vl.get("note"):
                     lines.append(f"  - 備註：{vl['note']}")

@@ -615,7 +615,15 @@ def main():
             'u8 acctCount', 'acctCount * {str accountId, u32 uid_v18 (from S2C 4 v18), u32 v23 (from S2C 4 v23)}',
             'u8 flag', 'u32 clientLocalSk1 ([dword_92AAEC+888])', 'u32 clientLocalSk2 ([dword_92AAEC+892])'],
             'note': 'Sent in stage 10 right after Stage A on redirected channel server (no Stage B). Trailing two u32 are client-local state, NOT S2C 4 session keys. Server matches ticket by (acct[0], uid_v18[0]) and replies S2C 16 + S2C 13(u8). Room-server variant 0x4C55BA omits per-acct v23 and trailing fields.'},
-        ('C2S', 9): {'func': '0x566E08', 'fields': ['u32 localChannelAdler32']},
+        # C2S 9's receiver could not be located in the dump. An earlier revision attributed
+        # it to 0x566E08, but that is CLoginStage's S2C-4 *login result* parser (it reads 14
+        # fields, u16/u8/u32..., not a single u32). The single-u32 shape below comes from the
+        # client *sender* (sub_5D3C81 is a getter returning +48140, not a parser) and from
+        # emu_server's echo behaviour, which the S2C 76 round-trip confirms. `func` is omitted
+        # rather than pointed at an unrelated function.
+        ('C2S', 9): {'fields': ['u32 localChannelAdler32'],
+                     'note': 'receiver unlocated in this dump; field shape confirmed by the '
+                             'S2C 76 hashEcho round-trip, not by a decompiled reader'},
         ('C2S', 14): {'func': '0x5AA9CC', 'fields': ['u32 timeGetTime', 'u32 counter ([*dword_974D8C+24])'],
                       'note': '4B short form (single u32) also occurs; 8B full heartbeat marks end of the client batch that processed a stage-switch packet.'},
         ('C2S', 40): {'func': '0x56DBA5/0x4A29A1', 'fields': ['u8 zero'],

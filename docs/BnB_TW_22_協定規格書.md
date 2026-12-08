@@ -1479,10 +1479,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **協定／名稱**：`TCP` · **Channel_HashQuery**（Mode 2，共 4 個發送點）
 - **說明**：回報本地 channel2_%03d%s.ssd 的 Adler32(init=0)（u32 sub_5D3C81 → 伺服器回 S→C 76；於 S→C 4 尾端或收到 S→C 75 時送出）
 - **RTTI 類別歸屬**：`CLoginStage`, `CLoginStageChina`, `CStage`
-- **人工審計線路版面（TW，`0x566E08`）**：
+- **人工審計線路版面（TW，接收者未在本次 dump 中定位）**：
   ```text
   u32 localChannelAdler32
   ```
+  - 備註：receiver not located in this dump; the single u32 is the client sender shape, confirmed by the S2C 76 hashEcho round-trip
 - **變體 1** ：`u32`(ret(sub_5D3C81))
   - 呼叫者：`CStage::void __stdcall sub_4B94A6@0x4B94A6`, `CLoginStageChina::void __thiscall sub_563721@0x563721`, `CLoginStage::void __thiscall sub_566E08@0x566E08`, `void __thiscall sub_5B21B5@0x5B21B5`
 

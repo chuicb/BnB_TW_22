@@ -200,6 +200,157 @@ class TestRenderedSpecIsCurrent(unittest.TestCase):
         self.assertEqual(sorted(present), list(range(len(present))),
                          f"subsection numbering has a gap: {sorted(nums)}")
 
+    def test_verified_layout_func_reads_the_documented_fields(self):
+        """A cited `func` must actually read the fields the layout claims.
+
+        This is the check that catches a layout pointed at the wrong routine. C2S 9 used to
+        cite 0x566E08 while documenting a single u32; 0x566E08 is CLoginStage's S2C-4 login
+        result parser and reads fourteen fields (u16, u8, u32 x4, u8, u32 x2, u8, u16, u8 x3).
+        Nothing noticed, because `verified_layout` citations were only checked for being a
+        real function start -- never for being the *relevant* one.
+
+        Scope: only layouts whose func is one plain address and whose fields are all scalars,
+        and only when the reader calls in that function form an unambiguous prefix. Senders,
+        multi-address dispatchers (the `A/B` and `X:opcode` forms) and conditional layouts are
+        skipped rather than guessed at.
+        """
+        import re
+        with open(os.path.join(ROOT, "CA.exe.c"), "r", encoding="utf-8",
+                  errors="replace") as fp:
+            lines = fp.read().splitlines()
+        starts = [(i, int(m.group(1), 16)) for i, l in enumerate(lines)
+                  if (m := re.match(r"^//----- \(0([0-9A-F]{7})\)", l))]
+        pos = {a: i for i, (_, a) in enumerate(starts)}
+
+        def readers(addr):
+            i = pos.get(addr)
+            if i is None:
+                return None
+            end = starts[i + 1][0] if i + 1 < len(starts) else len(lines)
+            out = []
+            for line in lines[starts[i][0]:end]:
+                for m in re.finditer(r"sub_(6974B0|697510|697580)", line):
+                    out.append({"6974B0": "u8", "697510": "u16", "697580": "u32"}[m.group(1)])
+            return out
+
+        SIZE = {"u8", "u16", "u32"}
+        doc = json.loads(_read(OPCODES))
+        checked, bad = 0, []
+        for k, entry in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for e in (entry.get(side) or []):
+                    if e.get("proto") != "TCP":
+                        continue      # UDP layouts are length-dispatched in sub_4ECF93
+                    vl = e.get("verified_layout")
+                    if not vl:
+                        continue
+                    m = re.fullmatch(r"0x([0-9A-Fa-f]{6,8})", (vl.get("func") or "").strip())
+                    if not m:
+                        continue
+                    docseq = []
+                    ok = True
+                    for f in (vl.get("fields") or []):
+                        if not isinstance(f, str):
+                            ok = False
+                            break
+                        head = f.strip().split()[0] if f.strip() else ""
+                        if head not in SIZE:
+                            ok = False
+                            break
+                        docseq.append(head)
+                    if not ok or not docseq:
+                        continue
+                    got = readers(int(m.group(1), 16))
+                    if not got:
+                        continue          # not a parsing function at all (sender/getter)
+                    checked += 1
+                    if got[:len(docseq)] != docseq:
+                        bad.append((int(k), side, vl.get("func"), docseq, got[:len(docseq)]))
+        self.assertGreater(checked, 10,
+                           f"too few layouts had an unambiguous single-address reader "
+                           f"sequence ({checked}); the check would be toothless")
+        self.assertEqual(bad, [], f"func/fields disagree: {bad}")
+
+    def test_owner_classes_and_stages_are_real_class_names(self):
+        """`owner_classes` / `stages` must name classes that actually appear in CA.exe.c.
+
+        These fields tell a reader which class owns an opcode, and they are the only
+        orientation available for the 103 unnamed opcodes. An invented class name would look
+        exactly as convincing as a real one and send the next researcher hunting for a
+        function that does not exist.
+        """
+        with open(os.path.join(ROOT, "CA.exe.c"), "r", encoding="utf-8",
+                  errors="replace") as fp:
+            src = fp.read()
+        doc = json.loads(_read(OPCODES))
+
+        names = set()
+        for entry in doc["opcodes"].values():
+            for side in ("c2s", "s2c"):
+                for e in (entry.get(side) or []):
+                    names.update(e.get("owner_classes") or [])
+                    names.update(e.get("stages") or [])
+
+        self.assertGreater(len(names), 50, f"expected many class names, saw {len(names)}")
+        missing = sorted(n for n in names if (n + "::") not in src)
+        self.assertEqual(missing, [],
+                         f"attributed to classes that are not in CA.exe.c: {missing[:10]}")
+
+    def test_csys_hints_are_real_string_literals(self):
+        """Every `csys_hints` key must appear verbatim in CA.exe.c.
+
+        The hints tell a reader which client error string an opcode leads to, which is the
+        main clue for the 103 still-unnamed opcodes. Nothing verified them, so a typo or an
+        invented key would have survived indefinitely while looking authoritative.
+
+        Checking against CA.exe.c rather than csysstr.ssd is deliberate: 30 of the keys are
+        absent from the TW string table (the client falls back to the key itself, or the
+        string only ships in other regional builds) yet all 30 are genuine literals in the
+        decompiled binary. Pinning to csysstr.ssd would have produced 30 false alarms.
+        """
+        spec = _read(SPEC_INTRO) + "\n" + _read(SPEC_OUTRO)
+        # CA.exe.c is a Hex-Rays dump with mixed encodings; replace rather than fail.
+        with open(os.path.join(ROOT, "CA.exe.c"), "r", encoding="utf-8",
+                  errors="replace") as fp:
+            src = fp.read()
+        doc = json.loads(_read(OPCODES))
+
+        checked, bad = 0, []
+        for k, entry in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for e in (entry.get(side) or []):
+                    for h in (e.get("csys_hints") or []):
+                        key = h.get("key")
+                        if not key:
+                            bad.append((int(k), side, "<empty>"))
+                            continue
+                        checked += 1
+                        if f'"{key}"' not in src:
+                            bad.append((int(k), side, key))
+        self.assertGreater(checked, 100, f"expected many csys hints, saw {checked}")
+        self.assertEqual(bad, [], f"csys_hints key not found in CA.exe.c: {bad[:8]}")
+
+    def test_csys_hint_text_matches_string_table_when_present(self):
+        """When a hint key IS in csysstr.ssd, the quoted text must be that table's text.
+
+        Otherwise the doc quotes a translation that no client would ever display.
+        """
+        table = json.loads(_read(os.path.join(ROOT, "protocol", "csysstr.json")))
+        doc = json.loads(_read(OPCODES))
+        checked, bad = 0, []
+        for k, entry in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for e in (entry.get(side) or []):
+                    for h in (e.get("csys_hints") or []):
+                        key, text = h.get("key"), h.get("text") or ""
+                        if key not in table or not text:
+                            continue
+                        checked += 1
+                        if table[key] != text:
+                            bad.append((int(k), side, key, text[:24], table[key][:24]))
+        self.assertGreater(checked, 50, f"too few resolvable hints: {checked}")
+        self.assertEqual(bad, [], f"csys hint text disagrees with csysstr: {bad[:5]}")
+
     def test_rendered_spec_matches_sources(self):
         """docs/...md must be the render of the current intro+outro, not a stale copy."""
         sys.path.insert(0, os.path.join(ROOT, "tools"))
