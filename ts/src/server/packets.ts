@@ -514,7 +514,27 @@ export function returnToPrepare(session: Session, init: { slot: number; leaveUid
   );
 }
 
-/** S->C 157 mid-game room sync: the room info the client shows when returning to prepare. */
-export function midGameSync(session: Session, room: Room): void {
-  roomInfo(session, room);
+/**
+ * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
+ *
+ * The server spawns one "Game/Ghost" object per player slot when the round starts. They are
+ * the targets C->S 126 reports contact with, and S->C 157 sets anim=17 to dissolve them. They
+ * are not player actors: the real player is driven over UDP.
+ */
+export function ghostSpawn(session: Session, ghostSlot: number): void {
+  session.send(new PacketWriter(156, S2C_MODE).u8(ghostSlot & 0xff));
+}
+
+/**
+ * S->C 157 ghost dissolve (sub_4ECEF0): `u8 ghostSlot`.
+ *
+ * Sent for every *other* member when a player leaves or disconnects mid-round. The old name
+ * here was `midGameSync` and it sent S->C 93 room info, which is a different packet entirely
+ * -- the client would have read the first byte of a CP950 title as a ghost slot.
+ *
+ * The client also clears its UDP peer mapping for `ownerSlot` unless sub_4567CE says the ghost
+ * is an orphan, which is why the slot number is the whole message.
+ */
+export function ghostDissolve(session: Session, ghostSlot: number): void {
+  session.send(new PacketWriter(157, S2C_MODE).u8(ghostSlot & 0xff));
 }

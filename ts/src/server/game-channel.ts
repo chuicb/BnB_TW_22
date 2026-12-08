@@ -17,7 +17,16 @@
 import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.ts';
 import { makeLoadout, Round, RoundError, type PlacedBomb } from '../game/round.ts';
 import type { MapData } from '../game/map.ts';
-import { loadRequest, mapLoad, mapSelected, playerLoadDone, roundStart, type SlotSpawn } from './packets.ts';
+import {
+  ghostDissolve,
+  ghostSpawn,
+  loadRequest,
+  mapLoad,
+  mapSelected,
+  playerLoadDone,
+  roundStart,
+  type SlotSpawn,
+} from './packets.ts';
 import type { Session } from './session.ts';
 import type { Room } from './room.ts';
 
@@ -54,6 +63,8 @@ interface RoomGame {
   readonly loadRequested: Set<number>;
   round: Round | null;
   itemSeed: number;
+  /** CK game-clock base for S->C 135. Distinct from `itemSeed` by design. */
+  clockSeed: number;
   timeout: { cancel(): void } | null;
   /** Pending S->C 182 flush, cancelled when the round starts early or the room empties. */
   flush: { cancel(): void } | null;
@@ -95,7 +106,7 @@ export class GameChannels {
   private game(room: Room): RoomGame {
     let g = this.games.get(room.roomId);
     if (g === undefined) {
-      g = { loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0, timeout: null, flush: null };
+      g = { loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0, clockSeed: 0, timeout: null, flush: null };
       this.games.set(room.roomId, g);
     }
     return g;
@@ -131,6 +142,9 @@ export class GameChannels {
     // A seed of 0 is legal for the LCG but reads as "unset" in the reference, which would
     // re-roll per client and desynchronise the drops.
     g.itemSeed = (Math.random() * 0x100000000) >>> 0 || 1;
+    // Independent of the drop seed; the client uses it only to seed its clock, and sharing one
+    // value across two meanings is how a later change to either silently breaks the other.
+    g.clockSeed = (Math.random() * 0x100000000) >>> 0;
     room.started = true;
     room.roundStarted = false;
 
@@ -178,7 +192,7 @@ export class GameChannels {
     if (!ack) {
       // A client that reports a load failure cannot be carried; drop it and let the rest go.
       this.deps.log(`[${session.peer}] load failed; removing from the match`);
-      this.leave(room, session);
+      this.leave(room, session, session.slot);
       return;
     }
     const slot = session.slot;
@@ -232,10 +246,18 @@ export class GameChannels {
     if (relay !== null) {
       for (const m of room.all()) peers.set(m.slot, [{ ip: relay.ip, port: relay.port }]);
     }
+    // One "Game/Ghost" per occupied slot, spawned before any 135 so the objects exist when the
+    // first C->S 126 contact report could arrive. Every member is told about every slot,
+    // including its own: the ghost pool is indexed by slot, not by viewer.
+    for (const m of room.all()) {
+      for (const p of players) ghostSpawn(m.session, p.slot);
+    }
     for (const m of room.all()) {
       m.session.phase = 'game';
       roundStart(m.session, {
-        clockSeed: g.itemSeed,
+        // The clock base is NOT the drop seed: CGameClock+20 is its own value (map+209188) and
+        // reusing the item seed here would make two unrelated clocks move together.
+        clockSeed: g.clockSeed,
         localSlot: m.slot,
         roundSeconds: ROUND_SECONDS,
         relayIp: relay?.ip ?? 0,
@@ -251,25 +273,36 @@ export class GameChannels {
     if (g === undefined || !room.started || room.roundStarted) return;
     const stuck = room.all().filter((m) => !g.loadAcked.has(m.slot));
     this.deps.log(`[room ${room.roomId}] load timeout; dropping slots ${stuck.map((m) => m.slot).join(',')}`);
-    for (const m of stuck) this.leave(room, m.session);
+    for (const m of stuck) this.leave(room, m.session, m.slot);
     // Whoever is left and loaded can still play; nobody loaded means the match is abandoned.
     const remaining = room.all();
     if (remaining.length > 0 && remaining.every((m) => g.loadAcked.has(m.slot))) this.startRound(room);
     else if (remaining.length === 0) this.abandon(room);
   }
 
-  /** A player left mid-match: end the round for the others rather than leaving them stuck. */
-  leave(room: Room, session: Session): void {
+  /**
+   * A player left mid-match: end the round for the others rather than leaving them stuck.
+   *
+   * `slot` is passed in rather than read off `session`, because the lobby has already vacated
+   * it by the time this runs -- `session.slot` is 0xFF, which is not a ghost slot.
+   */
+  leave(room: Room, session: Session, slot: number): void {
     const g = this.games.get(room.roomId);
     if (g === undefined) return;
     const round = g.round;
     if (round !== null) {
-      round.players.delete(session.slot);
+      // The departing player's ghost must be dissolved for everyone still in the room, and the
+      // packet must reach them *before* the room state changes out from under them.
+      for (const m of room.all()) {
+        if (m.session === session) continue;
+        ghostDissolve(m.session, slot);
+      }
+      round.players.delete(slot);
       const winner = round.winner();
       if (winner !== null) this.finishRound(room, winner);
     }
-    g.loadAcked.delete(session.slot);
-    g.loadRequested.delete(session.slot);
+    g.loadAcked.delete(slot);
+    g.loadRequested.delete(slot);
   }
 
   /** Ends the match and returns the room to prepare. */

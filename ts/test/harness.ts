@@ -20,6 +20,8 @@ export class Client {
   private wake: Array<() => void> = [];
   /** Every opcode received so far, in order. Lets a test assert an absence. */
   readonly seen: number[] = [];
+  /** Every packet received so far, for tests that need the bytes rather than the number. */
+  readonly received: DecodedPacket[] = [];
   readonly crypto = new SocketCipherState(false);
   private socket: import('bun').Socket<undefined> | null = null;
 
@@ -60,6 +62,7 @@ export class Client {
         this.buf = this.buf.subarray(total);
         const pkt = parseFrame(frame, mode, this.crypto, isConnect);
         this.seen.push(pkt.opcode);
+        this.received.push(pkt);
         return pkt;
       }
       if (Date.now() > deadline) throw new Error(`timeout: ${mode}/${isConnect}`);
@@ -87,6 +90,12 @@ export class Client {
       if (pkt.opcode === opcode) return { pkt, skipped };
       skipped.push(pkt.opcode);
     }
+  }
+
+  /** Payload of the most recent packet with `opcode`, or undefined if none arrived. */
+  lastBytes(opcode: number): Uint8Array | undefined {
+    const last = this.received.filter((p) => p.opcode === opcode).at(-1);
+    return last?.payload;
   }
 
   /** True when `opcode` has been received at any point on this connection. */

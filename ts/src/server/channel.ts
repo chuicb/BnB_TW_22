@@ -101,7 +101,16 @@ export class ChannelDispatcher implements Dispatcher {
 
   onClose(session: Session): void {
     this.sessions.delete(session);
+    // The match layer has to hear about this *before* the room is torn down: a departure
+    // mid-round dissolves that player's ghost for everyone else (S->C 157) and can decide the
+    // round. Without this, a disconnected player's ghost stayed in the world forever and the
+    // survivors never got a winner.
+    const leavingRoom = this.roomOf(session);
+    const leavingSlot = session.slot;
     const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
+    if (leavingRoom !== null && this.games !== null) {
+      this.games.leave(leavingRoom, session, leavingSlot);
+    }
     if (room !== null && !destroyed) {
       // Tell the survivors. A departure is a slot clear plus, when the chief left, a
       // normal 104 re-assertion of the new chief.

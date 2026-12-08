@@ -285,3 +285,49 @@ describe('bomb placement over the wire', () => {
     cli.end();
   });
 });
+
+describe('ghost slots', () => {
+  test('every slot gets a ghost before the round start packet', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'ghostA');
+    const guest = await joinRoom(ports, 'ghostB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    // S->C 156 is one byte: the ghost slot. Two players means slot 0 and slot 1, and both
+    // members hear about both -- the pool is indexed by slot, not by viewer.
+    const ghosts = chief.received.filter((p) => p.opcode === 156);
+    expect(ghosts.length).toBe(2);
+    expect(ghosts.map((p) => p.payload.length)).toEqual([1, 1]);
+    // The two slots, in order, read through the decrypting reader.
+    expect(ghosts.map((p) => new PacketReader(p.payload, 3).u8())).toEqual([0, 1]);
+    chief.end();
+    guest.end();
+  });
+
+  test('a mid-round departure dissolves that ghost for the others', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'leaveA');
+    const guest = await joinRoom(ports, 'leaveB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    guest.end();
+    const { pkt } = await chief.until(157);
+    // S->C 157 is `u8 ghostSlot` and nothing else. It used to be sent as S->C 93 room info,
+    // which would have made the client read a CP950 title's first byte as a slot number.
+    expect(pkt.payload.length).toBe(1);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(1);
+    expect(r.remaining).toBe(0);
+    chief.end();
+  });
+});
