@@ -31,6 +31,20 @@ export interface LoginConfig {
   /** Channels the client can be redirected to; index 0 is the operator-configured one. */
   readonly channels: readonly ChannelEntry[];
   readonly log?: (msg: string) => void;
+  /**
+   * Hand the channel server a one-shot ticket for this account. Called once S->C 7
+   * succeeds -- the ticket is what C->S 6 on the other port redeems, and it carries the
+   * world/channel the client was actually redirected to.
+   */
+  readonly issueTicket?: (
+    account: string,
+    uid: number,
+    nick: string,
+    world: number,
+    channel: number,
+  ) => void;
+  readonly now?: () => number;
+  readonly ticketTtlSec?: number;
 }
 
 export interface ChannelEntry {
@@ -66,9 +80,17 @@ const REDIRECT_ERROR_CODES = new Set([0, 2, 3, 4, 5, 6]);
 
 export class LoginDispatcher implements Dispatcher {
   private readonly log: (msg: string) => void;
+  /** Mutable: the channel listener may bind an OS-chosen port after this is constructed. */
+  private redirectPort: number;
 
   constructor(private readonly cfg: LoginConfig) {
     this.log = cfg.log ?? (() => {});
+    this.redirectPort = cfg.redirectPort;
+  }
+
+  /** Record the port the channel listener actually bound. */
+  setRedirectPort(port: number): void {
+    this.redirectPort = port;
   }
 
   onOpen(session: Session): void {
@@ -153,9 +175,18 @@ export class LoginDispatcher implements Dispatcher {
         const code = ok ? 1 : 0;
         const w = new PacketWriter(7, S2C_MODE).u8(code);
         if (!REDIRECT_ERROR_CODES.has(code)) {
-          w.u8(world).u32(channel).u32(ipToWireU32(this.cfg.redirectIp)).u16(this.cfg.redirectPort);
+          w.u8(world).u32(channel).u32(ipToWireU32(this.cfg.redirectIp)).u16(this.redirectPort);
           session.world = world;
           session.channel = channel;
+          // Only issue the ticket once the redirect is actually being sent: a refused
+          // channel must not leave a redeemable ticket behind.
+          this.cfg.issueTicket?.(
+            session.account,
+            session.uid,
+            session.nick || session.account,
+            world,
+            channel,
+          );
         } else {
           this.log(`[${session.peer}] C->S 5 rejected code=${code} (world=${world} ch=${channel})`);
         }

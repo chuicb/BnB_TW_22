@@ -1,0 +1,314 @@
+/**
+ * Room and lobby model.
+ *
+ * A room is the stage-12 (prepare) / stage-13 (game) container. The invariants that the
+ * wire protocol depends on:
+ *
+ *   - `roomNo` is a *per-channel* small index, not the room id. The lobby directory pages
+ *     by roomNo and the client indexes its 180-byte-per-entry table by it (sub_4C1AC6).
+ *     Two rooms in different channels may share a roomNo.
+ *   - Slots are dense-but-not-contiguous: a player who leaves frees their slot and a later
+ *     joiner takes it. The client renders exactly 8 slots regardless.
+ *   - `chiefUid` is the room owner. It is transferred to the lowest occupied slot when the
+ *     chief leaves (the reference's behaviour; the client cannot start a round without one).
+ *   - team assignment is `slot % teamCount` for team maps and `slot & 7` for FFA. This is
+ *     the *initial* team; in-round changes go through C->S 91/92 vote paths.
+ */
+import type { Session } from '../server/session.ts';
+
+/** Hard cap, matching the reference: every create path funnels through one check. */
+export const MAX_ROOMS = 500;
+export const MAX_SLOTS = 8;
+/** sub_59DBD9 low byte: 43 = standard 8-slot open channel. */
+export const CHANNEL_MODE_NORMAL = 43;
+
+export interface RoomMember {
+  readonly session: Session;
+  readonly slot: number;
+  team: number;
+  ready: boolean;
+  charId: number;
+}
+
+export class Room {
+  readonly roomId: number;
+  readonly roomNo: number;
+  title: string;
+  chiefUid: number;
+  password: string;
+  mode: number;
+  f2002: number;
+  group: number;
+  mapId: number;
+  mapName: string;
+  readonly world: number;
+  readonly channel: number;
+  readonly maxSlots = MAX_SLOTS;
+
+  /** slot -> member. Sparse. */
+  readonly members = new Map<number, RoomMember>();
+  started = false;
+  roundStarted = false;
+  roundEnding = false;
+  teamMode = false;
+  teamCount = 1;
+  /** Lobby list refresh counter, bumped on any membership/title change. */
+  version = 0;
+
+  constructor(init: {
+    roomId: number;
+    roomNo: number;
+    title: string;
+    chiefUid: number;
+    password?: string;
+    mode?: number;
+    f2002?: number;
+    group?: number;
+    mapId: number;
+    mapName: string;
+    world: number;
+    channel: number;
+  }) {
+    this.roomId = init.roomId;
+    this.roomNo = init.roomNo;
+    this.title = init.title;
+    this.chiefUid = init.chiefUid;
+    this.password = init.password ?? '';
+    this.mode = init.mode ?? 0;
+    this.f2002 = init.f2002 ?? 0;
+    this.group = init.group ?? 0;
+    this.mapId = init.mapId;
+    this.mapName = init.mapName;
+    this.world = init.world;
+    this.channel = init.channel;
+  }
+
+  get size(): number {
+    return this.members.size;
+  }
+
+  /** Lowest free slot, or -1 when the room is full. */
+  freeSlot(): number {
+    for (let s = 0; s < this.maxSlots; s++) {
+      if (!this.members.has(s)) return s;
+    }
+    return -1;
+  }
+
+  /** Occupied slots in ascending order -- the order the client paints them. */
+  occupiedSlots(): number[] {
+    return [...this.members.keys()].sort((a, b) => a - b);
+  }
+
+  memberAt(slot: number): RoomMember | undefined {
+    return this.members.get(slot);
+  }
+
+  add(session: Session, slot: number, charId: number): RoomMember {
+    const team = this.teamCount > 1 ? slot % this.teamCount : slot & 0x07;
+    const member: RoomMember = { session, slot, team, ready: false, charId };
+    this.members.set(slot, member);
+    session.roomId = this.roomId;
+    session.slot = slot;
+    session.team = team;
+    session.ready = false;
+    this.version++;
+    return member;
+  }
+
+  remove(slot: number): RoomMember | undefined {
+    const member = this.members.get(slot);
+    if (member === undefined) return undefined;
+    this.members.delete(slot);
+    this.version++;
+    return member;
+  }
+
+  /**
+   * Hand the chief badge to the lowest occupied slot.
+   *
+   * Returns the new chief uid, or null when the room is now empty (the caller destroys it).
+   * The reference does this on every leave path so a room can never be stuck without an
+   * owner -- the client's start button is bound to chiefUid matching its own uid.
+   */
+  transferChief(): number | null {
+    const slots = this.occupiedSlots();
+    if (slots.length === 0) return null;
+    const heir = this.members.get(slots[0]!)!;
+    this.chiefUid = heir.session.uid;
+    this.version++;
+    return this.chiefUid;
+  }
+
+  /** Every member whose slot is occupied, ascending. */
+  all(): RoomMember[] {
+    return this.occupiedSlots().map((s) => this.members.get(s)!);
+  }
+
+  /** True when every occupied slot has pressed ready. */
+  allReady(): boolean {
+    const all = this.all();
+    return all.length > 0 && all.every((m) => m.ready);
+  }
+
+  /** Members in a team, for the end-of-round survivor check. */
+  teamOf(slot: number): number {
+    const member = this.members.get(slot);
+    return member === undefined ? -1 : member.team;
+  }
+}
+
+/**
+ * Lobby directory.
+ *
+ * Owns room creation/destruction, roomNo allocation per (world, channel), and the paging
+ * the client requests through C->S 64. Room numbers are allocated from the lowest free
+ * index so that a busy channel's directory stays compact -- the client pages by index and
+ * a sparse directory would show empty rows.
+ */
+export class Lobby {
+  private readonly rooms = new Map<number, Room>();
+  private nextRoomId = 1;
+  /** (world<<8|channel) -> set of roomNos in use. */
+  private readonly usedNos = new Map<number, Set<number>>();
+
+  get roomCount(): number {
+    return this.rooms.size;
+  }
+
+  private channelKey(world: number, channel: number): number {
+    return ((world & 0xff) << 8) | (channel & 0xff);
+  }
+
+  private allocRoomNo(world: number, channel: number): number {
+    const key = this.channelKey(world, channel);
+    let used = this.usedNos.get(key);
+    if (used === undefined) {
+      used = new Set<number>();
+      this.usedNos.set(key, used);
+    }
+    for (let n = 0; n < 0xffff; n++) {
+      if (!used.has(n)) {
+        used.add(n);
+        return n;
+      }
+    }
+    throw new Error(`room number space exhausted on world ${world} channel ${channel}`);
+  }
+
+  private releaseRoomNo(world: number, channel: number, roomNo: number): void {
+    this.usedNos.get(this.channelKey(world, channel))?.delete(roomNo);
+  }
+
+  /**
+   * Create a room and seat `session` at slot 0.
+   *
+   * Returns null when the room cap is reached -- every create path (op75 dialog, op81
+   * quick-create, auto-start) goes through here, so the cap cannot be bypassed.
+   */
+  create(init: {
+    session: Session;
+    title: string;
+    password?: string;
+    mode?: number;
+    f2002?: number;
+    group?: number;
+    mapId: number;
+    mapName: string;
+    charId: number;
+    world: number;
+    channel: number;
+    teamCount?: number;
+  }): Room | null {
+    if (this.rooms.size >= MAX_ROOMS) return null;
+    const roomId = this.nextRoomId++;
+    const roomNo = this.allocRoomNo(init.world, init.channel);
+    const room = new Room({
+      roomId,
+      roomNo,
+      title: init.title,
+      chiefUid: init.session.uid,
+      password: init.password ?? '',
+      mode: init.mode ?? 0,
+      f2002: init.f2002 ?? 0,
+      group: init.group ?? 0,
+      mapId: init.mapId,
+      mapName: init.mapName,
+      world: init.world,
+      channel: init.channel,
+    });
+    if (init.teamCount !== undefined && init.teamCount > 1) {
+      room.teamMode = true;
+      room.teamCount = init.teamCount;
+    }
+    this.rooms.set(roomId, room);
+    room.add(init.session, 0, init.charId);
+    return room;
+  }
+
+  get(roomId: number): Room | undefined {
+    return this.rooms.get(roomId);
+  }
+
+  /** Resolve a roomNo *within* a channel. Cross-channel lookups must not hit. */
+  byRoomNo(roomNo: number, world: number, channel: number): Room | undefined {
+    for (const room of this.rooms.values()) {
+      if (room.world === world && room.channel === channel && room.roomNo === roomNo) return room;
+    }
+    return undefined;
+  }
+
+  /** Rooms in one channel, ordered by roomNo -- the directory order the client pages. */
+  directory(world: number, channel: number): Room[] {
+    return [...this.rooms.values()]
+      .filter((r) => r.world === world && r.channel === channel)
+      .sort((a, b) => a.roomNo - b.roomNo);
+  }
+
+  destroy(roomId: number): void {
+    const room = this.rooms.get(roomId);
+    if (room === undefined) return;
+    this.releaseRoomNo(room.world, room.channel, room.roomNo);
+    this.rooms.delete(roomId);
+  }
+
+  /**
+   * Remove a session from whatever room it is in, transferring the chief badge or
+   * destroying an empty room.
+   *
+   * Returns the room the session left (still alive) plus any transient state the caller
+   * needs for the departure broadcast. When the room became empty it is destroyed and the
+   * returned object reports `destroyed: true` with the pre-removal roster.
+   */
+  leave(session: Session): {
+    room: Room | null;
+    slot: number;
+    destroyed: boolean;
+    oldChiefUid: number;
+    heirUid: number | null;
+  } {
+    if (session.roomId === null) {
+      return { room: null, slot: -1, destroyed: false, oldChiefUid: 0, heirUid: null };
+    }
+    const room = this.rooms.get(session.roomId);
+    const slot = session.slot;
+    session.roomId = null;
+    session.slot = -1;
+    session.team = 0;
+    session.ready = false;
+    if (room === undefined) {
+      return { room: null, slot, destroyed: false, oldChiefUid: 0, heirUid: null };
+    }
+    const oldChiefUid = room.chiefUid;
+    room.remove(slot);
+    if (room.size === 0) {
+      this.destroy(room.roomId);
+      return { room, slot, destroyed: true, oldChiefUid, heirUid: null };
+    }
+    let heirUid: number | null = null;
+    if (oldChiefUid === session.uid) {
+      heirUid = room.transferChief();
+    }
+    return { room, slot, destroyed: false, oldChiefUid, heirUid };
+  }
+}

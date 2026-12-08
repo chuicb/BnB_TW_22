@@ -1,0 +1,582 @@
+/**
+ * Channel server (:8520).
+ *
+ * This is the port the client is redirected to after C->S 5 succeeds. It carries three
+ * stages in one socket, and the stage is what decides what an opcode means:
+ *
+ *   channel_auth  C->S 6 redeems the login ticket and enters the lobby
+ *   lobby         stage 11: chat, room directory, create/join
+ *   prepare       stage 12: slot/ready/map/team management inside a room
+ *   game          stage 13: authoritative gameplay (see game.ts)
+ *
+ * The ticket is one-shot: popping it on redeem is what stops a captured C->S 6 from being
+ * replayed, and a mismatch closes the socket rather than falling back to "guest" -- a
+ * silent guest login is how a player ends up in someone else's account.
+ */
+import { PacketCodecError } from '../wire/errors.ts';
+import { PacketReader, PacketWriter } from '../wire/packet.ts';
+import { AccountStore } from '../db/accounts.ts';
+import type { Database } from 'bun:sqlite';
+import {
+  chatLine,
+  lobbyEnterInfo,
+  lobbyUserList,
+  memberFlags,
+  prepareMember,
+  roomCreateError,
+  roomCreateResult,
+  roomJoinResult,
+  roomPage,
+  roomRemove,
+  roomUpdate,
+  ROOM_MASK,
+  sanitizeText,
+  slotClear,
+} from './packets.ts';
+import type { LobbyUser } from './packets.ts';
+import { Lobby } from './room.ts';
+import type { Room } from './room.ts';
+import { S2C_MODE } from './session.ts';
+import type { Session } from './session.ts';
+import type { Dispatcher } from './tcp.ts';
+
+/** Login -> channel transfer ticket, consumed by C->S 6. */
+export interface Ticket {
+  readonly account: string;
+  readonly uid: number;
+  readonly nick: string;
+  world: number;
+  channel: number;
+  readonly issuedAt: number;
+}
+
+/** Seconds a ticket stays redeemable; the reference uses 60. */
+export const TICKET_TTL_SEC = 60;
+
+/** Lobby directory page size (rooms per S->C 82 batch). */
+export const LOBBY_ROOM_PAGE_SIZE = 50;
+
+/** Chat flood guard: burst then refill. */
+export const CHAT_BURST = 5;
+export const CHAT_REFILL_SEC = 0.4;
+export const MAX_CHAT_CHARS = 160;
+
+export interface ChannelConfig {
+  readonly redirectIp: string;
+  readonly redirectPort: number;
+  readonly channels: readonly { name: string; world: number; capacity: number }[];
+  readonly defaultMapId: number;
+  readonly defaultMapName: string;
+  readonly tickets: Map<string, Ticket>;
+  readonly db: Database;
+  readonly log?: (msg: string) => void;
+}
+
+export class ChannelDispatcher implements Dispatcher {
+  readonly lobby = new Lobby();
+  private readonly store: AccountStore;
+  private readonly sessions = new Set<Session>();
+  private readonly log: (msg: string) => void;
+
+  constructor(private readonly cfg: ChannelConfig) {
+    this.store = new AccountStore(cfg.db);
+    this.log = cfg.log ?? (() => {});
+  }
+
+  /** Called by the login server when S->C 7 redirects a client here. */
+  static ticketKey(account: string, uid: number): string {
+    return `${account}\u0000${uid}`;
+  }
+
+  onOpen(session: Session): void {
+    this.sessions.add(session);
+    // Stage A is sent by the shared handshake path; the channel role starts in
+    // channel_auth so C->S 6 is the only thing accepted before authentication.
+    session.phase = 'channel_auth';
+  }
+
+  onClose(session: Session): void {
+    this.sessions.delete(session);
+    const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
+    if (room !== null && !destroyed) {
+      // Tell the survivors. A departure is a slot clear plus, when the chief left, a
+      // normal 104 re-assertion of the new chief.
+      for (const m of room.all()) {
+        slotClear(m.session, slot, session.uid);
+      }
+      if (heirUid !== null) {
+        for (const m of room.all()) {
+          prepareMember(m.session, m, room);
+          memberFlags(m.session, m, room);
+        }
+        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+      } else {
+        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+      }
+    } else if (destroyed && room !== null) {
+      this.broadcastRoomRemove(room.roomNo, room.roomId);
+    }
+    this.broadcastLobbyUsers(session);
+  }
+
+  dispatch(session: Session, opcode: number, payload: Uint8Array): void {
+    const r = new PacketReader(payload, 2);
+
+    if (!session.lobbyReady && session.phase === 'channel_auth') {
+      this.dispatchAuth(session, opcode, r);
+      return;
+    }
+    if (session.phase === 'channel_auth') {
+      this.dispatchAuth(session, opcode, r);
+      return;
+    }
+    this.dispatchLobby(session, opcode, r);
+  }
+
+  // ------------------------------------------------------------------
+  // Authentication (C->S 6)
+  // ------------------------------------------------------------------
+
+  private dispatchAuth(session: Session, opcode: number, r: PacketReader): void {
+    if (opcode !== 6) {
+      this.log(`[${session.peer}] channel op ${opcode} before C->S 6 auth; ignored`);
+      return;
+    }
+    // sub_5D893D: u8 n * { str account, u32 uid, u32 v23 }, u8 flag, u32 sk1, u32 sk2
+    const n = r.u8();
+    const accounts: Array<{ account: string; uid: number; v23: number }> = [];
+    for (let i = 0; i < Math.min(n, 2); i++) {
+      const account = safeCp950(r.stringBytes());
+      accounts.push({ account, uid: r.u32(), v23: r.u32() });
+    }
+    const flag = r.remaining > 0 ? r.u8() : 0;
+
+    const primary = accounts[0];
+    const key = primary === undefined ? '' : ChannelDispatcher.ticketKey(primary.account, primary.uid);
+    const ticket = key === '' ? undefined : this.cfg.tickets.get(key);
+    const valid =
+      ticket !== undefined &&
+      primary !== undefined &&
+      primary.account === ticket.account &&
+      primary.uid === ticket.uid &&
+      primary.v23 !== 0;
+    if (!valid || ticket === undefined) {
+      this.log(
+        `[${session.peer}] C->S 6 rejected: missing/mismatched ticket ` +
+          `(account=${JSON.stringify(primary?.account)} uid=${primary?.uid ?? 0})`,
+      );
+      session.close();
+      return;
+    }
+    // One-shot: remove before doing anything else so a replay cannot succeed.
+    this.cfg.tickets.delete(key);
+
+    const row = this.store.ensure(ticket.account, ticket.nick, Date.now());
+    session.uid = row.uid;
+    session.account = row.account;
+    session.nick = row.nick;
+    session.profile = {
+      nick: row.nick,
+      grade: row.grade,
+      exp: row.exp,
+      lucci: row.lucci,
+      wins: row.wins,
+    };
+    session.world = ticket.world;
+    session.channel = ticket.channel;
+    session.phase = 'lobby';
+    session.lobbyReady = false;
+    this.log(`[${session.peer}] C->S 6 accepted account=${row.account} uid=${row.uid} flag=${flag}`);
+    this.sendLobbyEnterInfo(session);
+    this.broadcastLobbyUsers(session);
+  }
+
+  // ------------------------------------------------------------------
+  // Lobby + prepare
+  // ------------------------------------------------------------------
+
+  private dispatchLobby(session: Session, opcode: number, r: PacketReader): void {
+    switch (opcode) {
+      case 14: {
+        // Heartbeat. Advances nothing but gives us a safe point to answer pings.
+        return;
+      }
+      case 40: {
+        // Map unlock request -> S->C 50 + S->C 20 ranking. Note: op40 runs in stage 10,
+        // so it must NOT mark the session lobby-ready (that is C->S 64/80/301).
+        const w50 = new PacketWriter(50, S2C_MODE);
+        w50.u32(this.cfg.defaultMapId).raw(new Uint8Array(15).fill(0).map((_, i) => (i === 0 ? 1 : 0)));
+        session.send(w50);
+        session.send(new PacketWriter(20, S2C_MODE).u8(0));
+        return;
+      }
+      case 64: {
+        // Lobby room page. This is the OnEnter pull that proves the client reached stage 11.
+        const startNo = r.remaining >= 2 ? r.u16() : 0;
+        this.markLobbyReady(session);
+        roomPage(session, this.lobby.directory(session.world, session.channel), startNo, LOBBY_ROOM_PAGE_SIZE);
+        return;
+      }
+      case 80: {
+        const startIdx = r.remaining >= 2 ? r.u16() : 0;
+        this.markLobbyReady(session);
+        lobbyUserList(session, this.channelUsers(session), startIdx);
+        return;
+      }
+      case 296:
+      case 301: {
+        this.markLobbyReady(session);
+        return;
+      }
+      case 13: {
+        // Leave channel: the client disconnects itself right after.
+        this.log(`[${session.peer}] C->S 13 leave channel`);
+        session.close();
+        return;
+      }
+      case 78: {
+        this.leaveRoom(session);
+        return;
+      }
+      case 75: {
+        this.handleCreateDialog(session, r);
+        return;
+      }
+      case 81: {
+        this.handleQuickCreate(session, r);
+        return;
+      }
+      case 76:
+      case 67: {
+        this.handleJoin(session, opcode, r);
+        return;
+      }
+      case 87: {
+        this.handleMapSelect(session, r);
+        return;
+      }
+      case 95: {
+        this.handleSlotUpdate(session, r);
+        return;
+      }
+      case 96: {
+        // Ready toggle: u8 slot, u8 ready.
+        const slot = r.u8();
+        const ready = r.u8() !== 0;
+        const room = this.roomOf(session);
+        if (room === null) return;
+        const member = room.memberAt(slot);
+        if (member === undefined) return;
+        member.ready = ready;
+        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+        for (const m of room.all()) memberFlags(m.session, member, room);
+        return;
+      }
+      case 16: {
+        this.handleChat(session, r);
+        return;
+      }
+      case 20:
+      case 72: {
+        this.handleMegaphone(session, r, opcode === 72);
+        return;
+      }
+      default:
+        this.log(`[${session.peer}] C->S ${opcode} not handled by the channel dispatcher`);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Room operations
+  // ------------------------------------------------------------------
+
+  private handleCreateDialog(session: Session, r: PacketReader): void {
+    // C->S 75 (sub_4CD379): str title, str password, u8 mode, u8 nLocal,
+    //                       nLocal * u8 charOr12, u8 f2002, u32 group
+    const title = r.remaining > 0 ? r.string() : `${session.nick} 的房間`;
+    const password = r.remaining > 0 ? r.string() : '';
+    const mode = r.remaining > 0 ? r.u8() : 0;
+    const nLocal = r.remaining > 0 ? r.u8() : 1;
+    const chars: number[] = [];
+    for (let i = 0; i < Math.min(nLocal, 2) && r.remaining > 0; i++) chars.push(r.u8());
+    const f2002 = r.remaining > 0 ? r.u8() : 0;
+    const group = r.remaining >= 4 ? r.u32() : 0;
+    const cleanTitle = sanitizeText(title, 40).trim() || `${session.nick} 的房間`;
+    this.createRoom(session, {
+      title: cleanTitle,
+      password: password.slice(0, 16),
+      mode,
+      f2002,
+      group,
+      charId: chars[0] ?? 0,
+    });
+  }
+
+  private handleQuickCreate(session: Session, r: PacketReader): void {
+    // C->S 81 (sub_4CCCE2): u8 nPlayers * u8 charOr12, u32 createFlags
+    const nPlayers = r.remaining > 0 ? r.u8() : 1;
+    const chars: number[] = [];
+    for (let i = 0; i < Math.min(nPlayers, 2) && r.remaining > 0; i++) chars.push(r.u8());
+    const flags = r.remaining >= 4 ? r.u32() : 0;
+    this.createRoom(session, { title: '', password: '', mode: flags & 0xff, f2002: 0, group: 0, charId: chars[0] ?? 0 });
+  }
+
+  private createRoom(
+    session: Session,
+    init: { title: string; password: string; mode: number; f2002: number; group: number; charId: number },
+  ): Room | null {
+    this.leaveRoom(session);
+    const room = this.lobby.create({
+      session,
+      title: init.title || `${session.nick} 的房間`,
+      password: init.password,
+      mode: init.mode,
+      f2002: init.f2002,
+      group: init.group,
+      mapId: this.cfg.defaultMapId,
+      mapName: this.cfg.defaultMapName,
+      charId: init.charId,
+      world: session.world,
+      channel: session.channel,
+    });
+    if (room === null) {
+      roomCreateError(session, 3); // CantCreateRoom
+      return null;
+    }
+    session.phase = 'prepare';
+    this.log(`[${session.peer}] created room id=${room.roomId} roomNo=${room.roomNo}`);
+    roomCreateResult(session, room);
+    this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    return room;
+  }
+
+  private handleJoin(session: Session, opcode: number, r: PacketReader): void {
+    // C->S 76 (sub_4C4D93): u16 roomNo, u32 roomId, [u8 1 if channel mode 128], str password, u8 nAcc
+    // C->S 67 (sub_4C50C4): u16 roomNo, u32 roomId  (quick join)
+    const roomNo = r.u16();
+    const roomId = r.remaining >= 4 ? r.u32() : 0;
+    let password = '';
+    if (opcode === 76) {
+      if (r.remaining >= 2) password = r.string();
+      if (r.remaining >= 1) {
+        const nAcc = r.u8();
+        if (r.remaining >= nAcc) r.raw(nAcc);
+      }
+    }
+    let room = roomId !== 0 ? this.lobby.get(roomId) : undefined;
+    if (room !== undefined && (room.world !== session.world || room.channel !== session.channel)) {
+      room = undefined;
+    }
+    if (room === undefined && roomId === 0) {
+      room = this.lobby.byRoomNo(roomNo, session.world, session.channel);
+    }
+    if (room === undefined && opcode === 67) {
+      room = this.lobby
+        .directory(session.world, session.channel)
+        .find((rm) => !rm.started && rm.password === '' && rm.freeSlot() >= 0);
+    }
+    this.joinRoom(session, room, password);
+  }
+
+  private joinRoom(session: Session, room: Room | undefined, password: string): void {
+    if (room === undefined || room.started) {
+      roomJoinResult(session, 2); // CantJoinRoom
+      return;
+    }
+    const slot = room.freeSlot();
+    if (slot < 0) {
+      roomJoinResult(session, 2); // full
+      return;
+    }
+    if (room.password !== '' && password !== room.password) {
+      roomJoinResult(session, 1); // WrongPassword
+      return;
+    }
+    this.leaveRoom(session);
+    room.add(session, slot, 0);
+    session.phase = 'prepare';
+    this.log(`[${session.peer}] joined room ${room.roomId} slot ${slot}`);
+    roomJoinResult(session, 0);
+    for (const m of room.all()) {
+      if (m.session !== session) {
+        prepareMember(m.session, m, room);
+        memberFlags(m.session, m, room);
+      }
+    }
+    this.broadcastRoomUpdate(room, ROOM_MASK.full);
+  }
+
+  private handleMapSelect(session: Session, r: PacketReader): void {
+    // C->S 87 (sub_4D1E59): u16 mapId, u32 group. The client locks its map button until
+    // S->C 109 arrives, so 109 must ALWAYS be sent.
+    const mapId = r.remaining >= 2 ? r.u16() : 0;
+    const group = r.remaining >= 4 ? r.u32() : 0;
+    const room = this.roomOf(session);
+    if (room === null) return;
+    if (room.chiefUid === session.uid && !room.started) {
+      room.mapId = mapId;
+      room.group = group;
+    }
+    this.broadcastRoomUpdate(room, ROOM_MASK.map);
+    for (const m of room.all()) {
+      m.session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
+    }
+  }
+
+  private handleSlotUpdate(session: Session, r: PacketReader): void {
+    // C->S 95 (sub_4D9C1E): u8 slot, u8 charId, u8 team/colour
+    const slot = r.u8();
+    const charId = r.u8();
+    const team = r.u8();
+    const room = this.roomOf(session);
+    if (room === null) return;
+    const member = room.memberAt(slot);
+    if (member === undefined) return;
+    member.charId = charId & 0x3f;
+    member.team = team & 0x1f;
+    if (member.session === session) session.team = member.team;
+    for (const m of room.all()) {
+      prepareMember(m.session, member, room);
+      memberFlags(m.session, member, room);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Chat
+  // ------------------------------------------------------------------
+
+  private handleChat(session: Session, r: PacketReader): void {
+    const raw = safeCp950(r.stringBytes());
+    const text = sanitizeText(raw, MAX_CHAT_CHARS);
+    const room = this.roomOf(session);
+    const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
+    for (const peer of audience) chatLine(peer, text);
+    this.log(`[${session.peer}] C->S 16 chat (${text.length} chars -> ${audience.length})`);
+  }
+
+  private handleMegaphone(session: Session, r: PacketReader, coloured: boolean): void {
+    // C->S 72 (sub_4A3E36): u8 speakerKind, u8 itemType, str msg
+    // C->S 20: str msg
+    let text: string;
+    if (coloured) {
+      if (r.remaining > 0) r.u8();
+      if (r.remaining > 0) r.u8();
+      text = r.remaining > 0 ? r.string() : '';
+    } else {
+      text = r.remaining > 0 ? r.string() : '';
+    }
+    const clean = sanitizeText(text, MAX_CHAT_CHARS);
+    for (const peer of this.channelPeers(session)) chatLine(peer, clean, undefined, coloured);
+  }
+
+  // ------------------------------------------------------------------
+  // Helpers
+  // ------------------------------------------------------------------
+
+  private roomOf(session: Session): Room | null {
+    if (session.roomId === null) return null;
+    return this.lobby.get(session.roomId) ?? null;
+  }
+
+  private leaveRoom(session: Session): void {
+    const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
+    if (room === null) return;
+    if (destroyed) {
+      this.broadcastRoomRemove(room.roomNo, room.roomId);
+      return;
+    }
+    for (const m of room.all()) slotClear(m.session, slot, session.uid);
+    if (heirUid !== null) {
+      for (const m of room.all()) {
+        prepareMember(m.session, m, room);
+        memberFlags(m.session, m, room);
+      }
+    }
+    this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    session.phase = 'lobby';
+  }
+
+  private channelPeers(session: Session): Session[] {
+    return [...this.sessions].filter(
+      (s) =>
+        s !== session &&
+        !s.closed &&
+        s.phase !== 'channel_auth' &&
+        s.world === session.world &&
+        s.channel === session.channel,
+    );
+  }
+
+  private channelUsers(session: Session): LobbyUser[] {
+    return [...this.sessions]
+      .filter(
+        (s) =>
+          !s.closed &&
+          s.phase !== 'channel_auth' &&
+          s.roomId === null &&
+          s.lobbyReady &&
+          s.world === session.world &&
+          s.channel === session.channel,
+      )
+      .map((s) => ({
+        uid: s.uid,
+        nick: s.nick,
+        grade: s.profile.grade,
+        exp: s.profile.exp,
+        lucci: s.profile.lucci,
+        wins: s.profile.wins,
+      }));
+  }
+
+  private broadcastLobbyUsers(exclude?: Session): void {
+    for (const s of this.sessions) {
+      if (s === exclude || s.closed || !s.lobbyReady || s.roomId !== null) continue;
+      lobbyUserList(s, this.channelUsers(s));
+    }
+  }
+
+  private broadcastRoomUpdate(room: Room, mask: number): void {
+    for (const s of this.sessions) {
+      if (s.closed || !s.lobbyReady) continue;
+      if (s.world !== room.world || s.channel !== room.channel) continue;
+      if (s.roomId === room.roomId) continue;
+      roomUpdate(s, room, mask);
+    }
+  }
+
+  private broadcastRoomRemove(roomNo: number, roomId: number): void {
+    for (const s of this.sessions) {
+      if (s.closed || !s.lobbyReady) continue;
+      roomRemove(s, roomNo, roomId);
+    }
+  }
+
+  private markLobbyReady(session: Session): void {
+    if (session.lobbyReady) return;
+    session.lobbyReady = true;
+    session.phase = session.phase === 'channel_auth' ? 'lobby' : session.phase;
+  }
+
+  private sendLobbyEnterInfo(session: Session): void {
+    const channel = this.cfg.channels[session.channel];
+    lobbyEnterInfo(session, {
+      world: session.world,
+      channelTitle: channel?.name ?? '',
+      fxVersion: 0,
+      stringTableVersion: 0,
+      packageMapVersion: 0,
+      users: this.channelUsers(session),
+    });
+  }
+}
+
+/** Decode CP950 bytes without the packet module's map machinery, for logging only. */
+function safeCp950(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('big5').decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
+export { PacketCodecError };

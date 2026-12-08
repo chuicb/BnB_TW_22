@@ -61,6 +61,10 @@ export class Session {
   uid = 0;
   account = '';
   nick = '';
+  /** Profile as last read from SQLite; refreshed on login and after each round. */
+  profile: { nick: string; grade: number; exp: number; lucci: number; wins: number } = {
+    nick: '', grade: 1, exp: 0, lucci: 500, wins: 0,
+  };
   charId = 0;
   world = 1;
   channel = 0;
