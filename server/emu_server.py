@@ -1107,6 +1107,7 @@ class BnBServer:
         self.map_repo: Optional[bmap.MapRepository] = None
         self.item_catalog: Optional[bsim.ItemCatalog] = None
         self.bomber_catalog: Optional[bsim.BomberCatalog] = None
+        self._groups_cache: Optional[list] = None   # Attr/MapGroup, lazily decoded
         try:
             self.map_repo = bmap.MapRepository(REPO_ROOT)
         except (OSError, bmap.MapFormatError) as exc:
@@ -1300,6 +1301,62 @@ class BnBServer:
         if self.map_repo is not None:
             self.map_repo.close()
             self.map_repo = None
+
+    def _map_groups(self) -> list:
+        """Attr/MapGroup (sub_4DDB1E's table): groups of map *names*.
+
+        Cached because op93 can arrive repeatedly (the client re-sends on each click).
+        """
+        if self._groups_cache is None:
+            self._groups_cache = []
+            if self.map_repo is not None:
+                try:
+                    self._groups_cache = bmap.decode_map_group(
+                        self.map_repo.read_cdata("Attr/MapGroup"))
+                except (OSError, bmap.MapFormatError) as exc:
+                    LOG.warning("Attr/MapGroup unavailable (%s); op93 map hint ignored", exc)
+        return self._groups_cache
+
+    def _adopt_start_map(self, sess: Session, group_idx: int, sub_idx: int,
+                         cur_group: int) -> None:
+        """Honour the map the chief named in C->S 93, before the start checks run.
+
+        sub_4DDB1E(g) walks Attr/MapGroup and sub_4DDB1E's caller indexes that group's map
+        list by the second u32. A bad index is not fatal -- we keep the room's existing map
+        and say so, because S->C 112 code 1 (CantDecideMap) is the client's own wording for
+        "that map cannot be opened" and a silent substitution would be worse.
+        """
+        room = self.rooms.get(sess.room_id) if sess.room_id is not None else None
+        if room is None or room.started:
+            return
+        groups = self._map_groups()
+        if not groups:
+            return
+        if not (0 <= group_idx < len(groups)):
+            LOG.info("[room %d] op93 mapGroupIdx %d out of range (have %d); keeping map %d",
+                     room.room_id, group_idx, len(groups), room.map_id)
+            return
+        grp = groups[group_idx]
+        if not (0 <= sub_idx < len(grp.map_names)):
+            LOG.info("[room %d] op93 mapSubIdx %d out of range for %r (%d maps); keeping map %d",
+                     room.room_id, sub_idx, grp.name, len(grp.map_names), room.map_id)
+            return
+        name = grp.map_names[sub_idx]
+        try:
+            md = self.map_repo.get_by_name(name) if self.map_repo is not None else None
+        except (OSError, bmap.MapFormatError) as exc:
+            LOG.info("[room %d] op93 map %r (group %r) not loadable: %s; keeping map %d",
+                     room.room_id, name, grp.name, exc, room.map_id)
+            return
+        if md is None:
+            return
+        if md.map_id != room.map_id:
+            LOG.info("[room %d] op93 chief chose %s (group %r map %d) -> mapId %d "
+                     "(was %d %s, op93 curGroup=%d)",
+                     room.room_id, name, grp.name, sub_idx, md.map_id,
+                     room.map_id, room.map_name, cur_group)
+            room.map_id = md.map_id
+            room.map_name = name
 
     def _load_room_map(self, room: Room) -> Optional[bmap.MapData]:
         if self.map_repo is None:
@@ -2223,10 +2280,29 @@ class BnBServer:
 
         if op == 93:
             # C->S 93 Room_GameStart (sub_4D5DB1 -> sub_4DF2EC + u32 cookie, via sub_5D8174):
-            #   [if n8 != -1: u32 n8, u32 subIdx, u8 0, u32 curGroup, u8 teamFlag,
-            #    (if j[1959]: u8 crcKind [+ if 0: u32 mapAdler32])] + u32 mapGroupCookie.
-            # We consume the remaining bytes safely and run the server-side start checks.
-            LOG.info("[%s] op93 Room_GameStart (%dB)", sess.peer, len(pkt.payload))
+            #   [if n8 != -1: u32 mapGroupIdx, u32 mapSubIdx, u8 0, u32 curMapGroup,
+            #    u8 teamFlag, (if j[1959]: u8 crcKind [+ if 0: u32 mapAdler32])]
+            #   + u32 mapGroupCookie.
+            #
+            # The chief re-sends the chosen map here, and it is authoritative: a chief who
+            # enabled "custom map" sends a mapGroupIdx/mapSubIdx pair that can differ from
+            # whatever op87 last set. Ignoring the payload and starting on room.map_id means
+            # starting the round on the wrong map -- the clients then sit on a map the server
+            # is not simulating. Resolve it through Attr/MapGroup (sub_4DDB1E: group[g] then
+            # map_names[s]) and adopt it before the start checks run.
+            map_hint = None
+            if r.remaining >= 9:
+                want_group = r.u32()
+                want_sub = r.u32()
+                r.u8()                              # always 0
+                cur_group = r.u32()
+                team_flag = r.u8()
+                crc_kind = r.u8() if r.remaining else None
+                map_adler = r.u32() if (crc_kind == 0 and r.remaining >= 4) else None
+                map_hint = (want_group, want_sub, cur_group, team_flag, crc_kind, map_adler)
+                self._adopt_start_map(sess, want_group, want_sub, cur_group)
+            LOG.info("[%s] op93 Room_GameStart (%dB) hint=%s",
+                     sess.peer, len(pkt.payload), map_hint)
             self.request_game_start(sess)
             return
 
@@ -3780,16 +3856,24 @@ class BnBServer:
     def _log_game_control(self, sess: Session, op: int, r: bc.PacketReader) -> None:
         """Decode & log verified stage-13 C->S control packets without echoing mismatched S->C ops."""
         try:
-            if op == 108 and r.remaining >= 10:
+            # Exact sizes, not "bigger than": op108 is 1+2+4+2 = 9B and op134 is 1+5+2 = 8B.
+            # These used to demand >=10 and >=9, so a well-formed 9B/8B packet was never
+            # decoded and fell through to the generic logger -- the sync data an operator
+            # would want was always missing.
+            if op == 108 and r.remaining >= 9:
                 b0 = r.u8()
-                LOG.debug("[%s] op108 Game_SlotEvent10 slot=%d a=%d b=%d rem=%d",
-                          sess.peer, b0 & 0x0F, b0 >> 4, r.u16(), r.remaining - 6)
+                b = r.u16()
+                v = [r.u8() for _ in range(4)]
+                c = r.u16()
+                LOG.debug("[%s] op108 Game_SlotEvent10 slot=%d a=%d b=%d v=%s c=%d",
+                          sess.peer, b0 & 0x0F, b0 >> 4, b, v, c)
                 return
-            if op == 134 and r.remaining >= 9:
+            if op == 134 and r.remaining >= 8:
                 b0 = r.u8()
                 vals = [r.u8() for _ in range(5)]
+                b = r.u16()
                 LOG.debug("[%s] op134 Game_PunchThrow slot=%d a=%d vals=%s b=%d",
-                          sess.peer, b0 & 0x0F, b0 >> 4, vals, r.u16())
+                          sess.peer, b0 & 0x0F, b0 >> 4, vals, b)
                 return
             if op == 138 and r.remaining >= 2:
                 sl = r.u8(); n = r.u8()
