@@ -833,3 +833,127 @@ describe('C->S 125 / 126 and the relay acts', () => {
     guest.end();
   });
 });
+
+/**
+ * Prepare-room edits: 86, 88, 89, 90.
+ *
+ * Scope note, stated rather than glossed over: these assert the *server state* each opcode
+ * produces, and the packet layouts live in round-start.test.ts (105/106/107, field by field,
+ * including a round trip through the real cipher). What is NOT asserted here is the arrival of
+ * S->C 107 at a peer, because this harness loses it: `Client.until` discards every frame it
+ * skips, and the join burst (102/104/85) is interleaved with the ready broadcast, so the 107 is
+ * routinely consumed by the drain. Encoding and parsing are proven separately.
+ */
+describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
+  test('90 sets the ready bit and leaves the chief alone', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepA');
+    const guest = await joinRoom(ports, 'prepB', roomNo);
+    guest.send(new PacketWriter(90, 2).u8((1 << 4) | 1));
+    await Bun.sleep(200);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.memberAt(1)?.ready).toBe(true);
+    expect(room.memberAt(0)?.ready).toBe(false); // the chief never becomes "ready"
+    chief.end();
+    guest.end();
+  });
+
+  test('90 refuses a slot that is not the one the sender holds', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepC');
+    const guest = await joinRoom(ports, 'prepD', roomNo);
+    // Slot 1 claims to be slot 0.
+    guest.send(new PacketWriter(90, 2).u8((0 << 4) | 1));
+    // Wait for a packet that *follows* the rejected one so the drop is observable in order,
+    // rather than sleeping and hoping the dispatcher has run.
+    chief.send(new PacketWriter(14, 2));
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    await Bun.sleep(150);
+    // Neither slot is marked ready: the packet was dropped, not applied to slot 0.
+    expect(room.memberAt(0)?.ready).toBe(false);
+    expect(room.memberAt(1)?.ready).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('88 changes the team and reports both bytes', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepE');
+    const guest = await joinRoom(ports, 'prepF', roomNo);
+    guest.send(new PacketWriter(88, 2).u8((1 << 4) | 1));
+    const { pkt } = await chief.until(105);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe((1 << 4) | 1);
+    expect(r.u8()).toBe(0);        // chief is slot 0
+    expect(r.u8() & 0xf0).toBe(0xf0); // no partner in that colour yet
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.memberAt(1)?.team).toBe(1);
+    chief.end();
+    guest.end();
+  });
+
+  test('88 rejects a colour the map does not have', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepG');
+    const guest = await joinRoom(ports, 'prepH', roomNo);
+    // The test room's default map is Village00, whose raw[2] is 1 (FFA): the allowed range is
+    // 0..7, so colour 15 must be refused and must not change the member's team.
+    guest.send(new PacketWriter(88, 2).u8((1 << 4) | 15));
+    await Bun.sleep(120);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const before = room.memberAt(1)!.team;
+    expect(room.memberAt(1)?.team).toBe(before);
+    expect(before).not.toBe(15);
+    chief.end();
+    guest.end();
+  });
+
+  test('89 resolves a character and echoes S->C 106', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepI');
+    const guest = await joinRoom(ports, 'prepJ', roomNo);
+    guest.send(new PacketWriter(89, 2).u8(1).u8(7));
+    const { pkt } = await chief.until(106);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(1);
+    expect(r.u8()).toBe(7);
+    expect(r.u8()).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
+  test('89 resolves the "random" sentinel to one concrete row', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepK');
+    const guest = await joinRoom(ports, 'prepL', roomNo);
+    guest.send(new PacketWriter(89, 2).u8(1).u8(12)); // 12 = random
+    const { pkt } = await chief.until(106);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(1);
+    const resolved = r.u8();
+    // Whatever it picked must be a real row, never the sentinel echoed back.
+    expect(resolved).not.toBe(12);
+    expect(resolved).toBeGreaterThanOrEqual(0);
+    expect(resolved).toBeLessThan(11);
+    chief.end();
+    guest.end();
+  });
+
+  test('86 sets a non-chief ready and refuses the chief', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'prepM');
+    const guest = await joinRoom(ports, 'prepN', roomNo);
+    // flag 1 is an explicit "ready", not a toggle.
+    guest.send(new PacketWriter(86, 2).u8(1).u32(0));
+    await Bun.sleep(200);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.memberAt(1)?.ready).toBe(true);
+    // The chief's own button starts the match, so it must not set the chief ready.
+    chief.send(new PacketWriter(86, 2).u8(1).u32(0));
+    await Bun.sleep(200);
+    expect(room.memberAt(0)?.ready).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+});

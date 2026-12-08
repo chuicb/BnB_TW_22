@@ -22,6 +22,9 @@ import {
   itemPickedUp,
   playerAction,
   playerDeath,
+  readyResult,
+  slotCharResult,
+  teamColorResult,
   pushedObject,
   roundStart,
 } from '../src/server/packets.ts';
@@ -505,5 +508,48 @@ describe('S->C 145 dart / S->C 181 scatter', () => {
     expect([r.u8(), r.u8()]).toEqual([6, 249]);
     expect([r.u8(), r.u8()]).toEqual([12, 14]);
     expect(r.remaining).toBe(0);
+  });
+});
+
+describe('prepare-room result packets 105 / 106 / 107', () => {
+  test('105 packs the slot and colour in one byte and marks "no partner" as 0xF0', () => {
+    const { session, sent } = capture();
+    teamColorResult(session, { slot: 3, color: 5, chief: 0, slot2: 0x0f, color2: 0 });
+    expect(sent[0]!.opcode).toBe(105);
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(0x35); // slot 3 high nibble, colour 5 low
+    expect(r.u8()).toBe(0);
+    expect(r.u8()).toBe(0xf0); // high nibble 15 = there is no second slot
+    expect(r.remaining).toBe(0);
+  });
+
+  test('105 carries the real partner when one shares the colour', () => {
+    const { session, sent } = capture();
+    teamColorResult(session, { slot: 2, color: 1, chief: 2, slot2: 4, color2: 1 });
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(0x21);
+    expect(r.u8()).toBe(2);
+    expect(r.u8()).toBe(0x41);
+    expect(r.remaining).toBe(0);
+  });
+
+  test('106 is three bytes and carries the resolved character', () => {
+    const { session, sent } = capture();
+    slotCharResult(session, { slot: 6, charId: 10 });
+    expect(sent[0]!.opcode).toBe(106);
+    const r = sent[0]!.reader;
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([6, 10, 0]);
+    expect(r.remaining).toBe(0);
+    expect(sent[0]!.raw.length).toBe(3);
+  });
+
+  test('107 is one byte: slot in the high nibble, ready in the low', () => {
+    for (const [slot, ready, want] of [[0, true, 0x01], [5, false, 0x50], [7, true, 0x71]] as const) {
+      const { session, sent } = capture();
+      readyResult(session, slot, ready);
+      expect(sent[0]!.opcode).toBe(107);
+      expect(sent[0]!.raw.length).toBe(1);
+      expect(sent[0]!.reader.u8()).toBe(want);
+    }
   });
 });

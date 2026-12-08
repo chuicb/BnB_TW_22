@@ -107,6 +107,10 @@ export class Session {
    * real session without a network, and so the socket dependency stays in one place.
    */
   private sink: ((bytes: Uint8Array) => void) | null = null;
+
+  /** Diagnostics for a rejected sink write; see `write`. */
+  lastWriteError: string | null = null;
+  writeFailures = 0;
   /** The live Bun socket, when the session came from a real connection. */
   private socket: Socket<Session> | null = null;
 
@@ -136,8 +140,13 @@ export class Session {
     try {
       this.sink(bytes);
       return true;
-    } catch {
-      this.closed = true;
+    } catch (err) {
+      // A write failure is not necessarily fatal: the frame is already built and encrypted,
+      // so a sink that rejects one write (backpressure, a half-closed peer) says nothing about
+      // the integrity of the cipher stream. Closing the session here used to make a single
+      // failed broadcast silently kill every later packet to that client.
+      this.lastWriteError = err instanceof Error ? err.message : String(err);
+      this.writeFailures += 1;
       return false;
     }
   }

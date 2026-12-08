@@ -90,6 +90,23 @@ export class BnbServer {
       ticketTtlSec: 60,
     });
 
+    // Opened before the channel dispatcher because the prepare-room handlers need it; the
+    // field is assigned here and only read later.
+    this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot);
+    const assets = this.assets;
+    // The prepare-room edits (C->S 88/89) need two facts the channel cannot derive on its own:
+    // the character table, to resolve the "random character" sentinel to one concrete row, and
+    // the chosen map's team count, because a team map limits the colour to its team count while
+    // an FFA map allows any outfit colour. Both come from the asset archive when it is present.
+    const assetBombers = assets?.bombers;
+    const mapMeta = assets === null || assets === undefined
+      ? undefined
+      : (name: string): { isTeam: boolean; teamCount: number } | undefined => {
+          const m = assets.mapByName(name);
+          // raw[2] is the team count: 1 means FFA (every player is their own team), >= 2 teams.
+          if (m === null) return undefined;
+          return { isTeam: m.mapMode > 1, teamCount: Math.max(1, m.mapMode) };
+        };
     this.channelDispatcher = new ChannelDispatcher({
       redirectIp: cfg.redirectIp,
       redirectPort: cfg.channelPort,
@@ -99,6 +116,8 @@ export class BnbServer {
       tickets: this.tickets,
       db: this.db,
       log: this.log,
+      ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
+      ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
     });
 
     this.login = new TcpServer({
@@ -146,7 +165,7 @@ export class BnbServer {
 
     // Match support needs the real Fx archive: the map grid, item table and character rows
     // all come from it, and starting a round on a fabricated map would desync every client.
-    this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot);
+    // The archive itself was opened above, before the channel needed it for C->S 88/89.
     if (this.assets !== null) {
       const assets = this.assets;
       this.games = new GameChannels({

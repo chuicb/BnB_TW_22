@@ -163,6 +163,55 @@ export function memberFlags(session: Session, member: RoomMember, room: Room): v
   );
 }
 
+/**
+ * S->C 105 team/outfit-colour result (sub_4D4434), replying to C->S 88.
+ *
+ * `u8 (slot<<4)|color`, `u8 chief`, `u8 (slot2<<4)|color2`. The third byte's high nibble is 15
+ * when there is no second slot, which is why the "no partner" value is 0xF0 and not 0.
+ */
+export function teamColorResult(
+  session: Session,
+  init: { slot: number; color: number; chief: number; slot2: number; color2: number },
+): void {
+  session.send(
+    new PacketWriter(105, S2C_MODE)
+      .u8(((init.slot & 0x0f) << 4) | (init.color & 0x0f))
+      .u8(init.chief & 0xff)
+      .u8(((init.slot2 & 0x0f) << 4) | (init.color2 & 0x0f)),
+  );
+}
+
+/**
+ * S->C 106 character/slot result (sub_4D35DA), replying to C->S 89.
+ *
+ * `charId` is the *resolved* id, not the requested value: the client may ask for 12 ("random")
+ * and the server has to turn that into one concrete row 0..10, because every other client has
+ * to show the same character.
+ */
+export function slotCharResult(
+  session: Session,
+  init: { slot: number; charId: number; extra?: number },
+): void {
+  session.send(
+    new PacketWriter(106, S2C_MODE)
+      .u8(init.slot & 0xff)
+      .u8(init.charId & 0xff)
+      .u8(init.extra ?? 0),
+  );
+}
+
+/**
+ * S->C 107 ready result (sub_4D2888), replying to C->S 90.
+ *
+ * Note the opcode collision: C->S 107 is bomb placement. S->C 107 is this, one byte, and it is
+ * re-packed from the server's own state so a client cannot set another slot's ready bit.
+ */
+export function readyResult(session: Session, slot: number, ready: boolean): boolean {
+  return session.send(
+    new PacketWriter(107, S2C_MODE).u8(((slot & 0x0f) << 4) | (ready ? 1 : 0)),
+  );
+}
+
 /** S->C 103 slot clear / leave notice (sub_4D4154 / sub_4B789B). */
 export function slotClear(session: Session, slot: number, leaveUid = 0): void {
   session.send(

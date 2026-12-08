@@ -19,6 +19,7 @@ import { AccountStore } from '../db/accounts.ts';
 import type { Database } from 'bun:sqlite';
 import {
   chatLine,
+  chiefSlot,
   lobbyEnterInfo,
   lobbyUserList,
   memberFlags,
@@ -29,14 +30,18 @@ import {
   roomPage,
   roomRemove,
   roomUpdate,
+  readyResult,
   ROOM_MASK,
   sanitizeText,
   slotClear,
+  slotCharResult,
+  teamColorResult,
 } from './packets.ts';
 import type { LobbyUser } from './packets.ts';
 import { Lobby } from './room.ts';
 import type { GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
+import type { BomberCatalog } from '../game/items.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
@@ -71,6 +76,21 @@ export interface ChannelConfig {
   readonly tickets: Map<string, Ticket>;
   readonly db: Database;
   readonly log?: (msg: string) => void;
+  /**
+   * Character table, when the asset archive is available.
+   *
+   * Needed to validate C->S 89: the client may request charId 12 ("random") and every other
+   * client has to end up showing the *same* concrete character, so the mapping has to happen
+   * here. Without the archive the range check falls back to the 11 known rows.
+   */
+  readonly bombers?: BomberCatalog;
+  /**
+   * Map metadata for the room's chosen map, when available.
+   *
+   * C->S 88 allows `color < team_count` on a team map but 0..7 on an FFA map, so the limit
+   * depends on the map rather than on the room.
+   */
+  readonly mapByName?: (name: string) => { isTeam: boolean; teamCount: number } | undefined;
 }
 
 export class ChannelDispatcher implements Dispatcher {
@@ -270,6 +290,144 @@ export class ChannelDispatcher implements Dispatcher {
       }
       case 95: {
         this.handleSlotUpdate(session, r);
+        return;
+      }
+      case 86: {
+        // Non-chief pressing the main button: u8 flag, u32 mapGroupCookie. The flag is
+        // "set ready" when it is 0 or 1 and "toggle" for anything else, which is what the
+        // reference does -- it is not a plain boolean.
+        const flag = r.remaining > 0 ? r.u8() : 1;
+        const cookie = r.remaining >= 4 ? r.u32() : 0;
+        const room = this.roomOf(session);
+        if (room === null) {
+          this.log(`[${session.peer}] C->S 86 ignored: sender is not in a room`);
+          return;
+        }
+        if (room.started) {
+          this.log(`[${session.peer}] C->S 86 ignored: the match has already started`);
+          return;
+        }
+        if (room.chiefUid === session.uid) {
+          this.log(`[${session.peer}] C->S 86 ignored: the chief starts the match with this button`);
+          return;
+        }
+        const member = room.memberAt(session.slot);
+        if (member === undefined) return;
+        member.ready = flag === 0 || flag === 1 ? (flag & 1) !== 0 : !member.ready;
+        this.log(`[${session.peer}] C->S 86 button flag=${flag} cookie=${cookie} -> ready=${member.ready}`);
+        this.broadcastReady(room);
+        return;
+      }
+      case 88: {
+        // Team colour: u8 (slot<<4)|color. The slot nibble must be the sender's own, and the
+        // colour has to fit the *map*: a team map allows colour < teamCount, an FFA map
+        // allows 0..7 as an outfit colour.
+        const b = r.remaining > 0 ? r.u8() : 0;
+        const room = this.roomOf(session);
+        // These three rejections are separated because they mean different things to an
+        // operator, and collapsing them into one "slot mismatch" line actively misleads: a
+        // client that never joined a room has slot -1, and reporting that as a slot mismatch
+        // sends whoever reads the log looking for a spoofing attempt that is not there.
+        if (room === null) {
+          this.log(`[${session.peer}] C->S 88 ignored: sender is not in a room`);
+          return;
+        }
+        if (room.started) {
+          this.log(`[${session.peer}] C->S 88 ignored: the match has already started`);
+          return;
+        }
+        if ((b >> 4) !== (session.slot & 0x0f)) {
+          this.log(`[${session.peer}] C->S 88 rejected: slot ${b >> 4} is not ${session.slot}`);
+          return;
+        }
+        const color = b & 0x0f;
+        const meta = this.cfg.mapByName?.(room.mapName);
+        // No metadata means the archive is not loaded; 8 is the FFA ceiling and therefore the
+        // permissive choice. That is a deliberate fallback, not a guess at a team count.
+        const limit = meta === undefined ? 8 : meta.isTeam ? meta.teamCount : 8;
+        if (color >= limit) {
+          this.log(`[${session.peer}] C->S 88 rejected: colour ${color} >= ${limit} on ${room.mapName}`);
+          return;
+        }
+        const member = room.memberAt(session.slot);
+        if (member === undefined) return;
+        member.team = color;
+        session.team = color;
+        // S->C 105 names the second slot in the pair; with no partner its high nibble is 15.
+        const partner = room.all().find((m) => m.slot !== member.slot && m.team === color);
+        for (const m of room.all()) {
+          teamColorResult(m.session, {
+            slot: member.slot,
+            color,
+            chief: chiefSlot(room),
+            slot2: partner?.slot ?? 0x0f,
+            color2: partner?.team ?? 0,
+          });
+        }
+        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+        return;
+      }
+      case 89: {
+        // Slot/character: u8 slot, u8 charId. charId 12 means "random" and must be resolved
+        // here, once, so every client shows the same concrete character.
+        const slot = r.remaining > 0 ? r.u8() : 0;
+        const requested = r.remaining > 0 ? r.u8() : 0;
+        const room = this.roomOf(session);
+        if (room === null) {
+          this.log(`[${session.peer}] C->S 89 ignored: sender is not in a room`);
+          return;
+        }
+        if (room.started) {
+          this.log(`[${session.peer}] C->S 89 ignored: the match has already started`);
+          return;
+        }
+        if (slot !== (session.slot & 0x0f)) {
+          this.log(`[${session.peer}] C->S 89 rejected: slot ${slot} is not ${session.slot}`);
+          return;
+        }
+        const resolved = this.resolveCharId(requested);
+        if (resolved === null) {
+          this.log(`[${session.peer}] C->S 89 rejected: charId ${requested} out of range`);
+          return;
+        }
+        const member = room.memberAt(session.slot);
+        if (member === undefined) return;
+        member.charId = resolved;
+        session.charId = resolved;
+        for (const m of room.all()) slotCharResult(m.session, { slot: member.slot, charId: resolved });
+        for (const m of room.all()) {
+          prepareMember(m.session, member, room);
+          memberFlags(m.session, member, room);
+        }
+        return;
+      }
+      case 90: {
+        // Ready toggle: u8 (slot<<4)|ready. Re-packed from server state so a client cannot set
+        // another slot's bit. The chief is excluded: their button starts the match.
+        const b = r.remaining > 0 ? r.u8() : 0;
+        const room = this.roomOf(session);
+        if (room === null) {
+          this.log(`[${session.peer}] C->S 90 ignored: sender is not in a room`);
+          return;
+        }
+        if (room.started) {
+          this.log(`[${session.peer}] C->S 90 ignored: the match has already started`);
+          return;
+        }
+        // The chief's button starts the match rather than toggling their own ready bit.
+        if (session.uid === room.chiefUid) {
+          this.log(`[${session.peer}] C->S 90 ignored: the chief starts the match with this button`);
+          return;
+        }
+        if ((b >> 4) !== (session.slot & 0x0f)) {
+          this.log(`[${session.peer}] C->S 90 rejected: slot ${b >> 4} (self ${session.slot})`);
+          return;
+        }
+        const member = room.memberAt(session.slot);
+        if (member === undefined) return;
+        member.ready = (b & 1) !== 0;
+        this.log(`[${session.peer}] C->S 90 ready=${member.ready} slot=${session.slot}`);
+        this.broadcastReady(room);
         return;
       }
       case 96: {
@@ -626,6 +784,47 @@ export class ChannelDispatcher implements Dispatcher {
     for (const m of room.all()) {
       m.session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
     }
+  }
+
+  /**
+   * Repack the room's authoritative ready bits, then start it if it is now ready.
+   *
+   * Both ready paths (C->S 86 and C->S 90) end here so they cannot drift apart, and so the
+   * start condition is evaluated in exactly one place.
+   */
+  private broadcastReady(room: Room): void {
+    for (const m of room.all()) readyResult(m.session, m.slot, m.ready);
+    for (const m of room.all()) memberFlags(m.session, m, room);
+    this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    if (this.games === null || !room.allReady()) return;
+    const chief = room.all().find((m) => m.uid === room.chiefUid);
+    // The chief is the only one allowed to start, and `tryStart` enforces that itself. A room
+    // without a reachable chief simply does not start here rather than being force-started.
+    if (chief === undefined) return;
+    this.games.tryStart(chief.session, room);
+  }
+
+  /**
+   * Turn a requested character id into one concrete row, or null when it cannot be.
+   *
+   * 12 is the client's "random character" sentinel (sub_5C6BA5). Resolving it here rather than
+   * letting each client pick is the whole point: sub_4F5263 indexes the character table with
+   * whatever id it is given, so every client must receive the same concrete row. Without the
+   * asset archive there is no table to pick from, so the range falls back to the 11 known rows
+   * and a random request is refused rather than resolved to a value that may not exist.
+   */
+  private resolveCharId(requested: number): number | null {
+    const bombers = this.cfg.bombers;
+    const count = bombers?.size ?? 11;
+    if (requested === 12) {
+      if (bombers === undefined) {
+        this.log('C->S 89 random charId refused: no bomber catalog loaded');
+        return null;
+      }
+      return Math.floor(Math.random() * count);
+    }
+    if (requested < 0 || requested >= count) return null;
+    return bombers === undefined || bombers.isValidCharId(requested) ? requested : null;
   }
 
   private handleSlotUpdate(session: Session, r: PacketReader): void {
