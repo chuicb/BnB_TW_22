@@ -118,6 +118,7 @@ export class BnbServer {
       log: this.log,
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
+      ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),
     });
 
     this.login = new TcpServer({

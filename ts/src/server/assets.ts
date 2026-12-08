@@ -12,6 +12,7 @@
 import { Archive } from '../game/archive.ts';
 import { BomberCatalog, ItemCatalog } from '../game/items.ts';
 import { buildTemplates, parseI16, type MapData } from '../game/map.ts';
+import { parseMapGroups, type MapGroup } from '../game/mapgroup.ts';
 import { readFileSync as nodeReadFileSync } from 'node:fs';
 
 export interface GameAssetsInit {
@@ -21,6 +22,8 @@ export interface GameAssetsInit {
 export class GameAssets {
   readonly items: ItemCatalog;
   readonly bombers: BomberCatalog;
+  /** `Attr/MapGroup`: the table C->S 93's (groupIdx, subIdx) pair indexes into. */
+  readonly mapGroups: readonly MapGroup[];
   /** `Map/<name>` entry names in archive order; index == map id. */
   private readonly mapNames: Array<{ path: string; name: string }>;
   private readonly templates;
@@ -29,6 +32,7 @@ export class GameAssets {
   private constructor(private readonly archive: Archive) {
     this.items = ItemCatalog.fromCdata(archive.readCdata('Attr/ItemAttr'));
     this.bombers = BomberCatalog.fromCdata(archive.readCdata('Attr/BomberAttr'));
+    this.mapGroups = parseMapGroups(archive.readCdata('Attr/MapGroup'));
     this.templates = buildTemplates(
       archive.readCdata('ObjectTable/ObjectTable'),
       archive.readCdata('TileInfo/TileInfoList'),

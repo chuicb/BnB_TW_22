@@ -23,6 +23,8 @@ import {
   RoundError,
   type PlacedBomb,
 } from '../game/round.ts';
+import { PacketWriter } from '../wire/packet.ts';
+import { S2C_MODE } from './session.ts';
 import {
   SKIN_NEEDLE_IDS,
   STATUS_FRAME_MS,
@@ -154,19 +156,25 @@ export class GameChannels {
    */
   tryStart(session: Session, room: Room): boolean {
     if (room.started) return false;
-    if (room.chiefUid !== session.uid) {
-      this.deps.log(`[${session.peer}] start refused: not the chief`);
+    // Codes are the client's own `sub_4D47D5` enum; it renders a specific message per value, so
+    // sending a bare failure (or nothing) leaves the chief staring at a dead button.
+    const reject = (code: number, why: string): false => {
+      this.deps.log(`[room ${room.roomId}] start rejected code=${code} (${why})`);
+      session.send(new PacketWriter(112, S2C_MODE).u8(code));
       return false;
-    }
+    };
+    if (room.chiefUid !== session.uid) return reject(2, 'not the chief');
     if (!room.allReady()) {
-      this.deps.log(`[${session.peer}] start refused: not all players are ready`);
-      return false;
+      const waiting = room
+        .all()
+        .filter((m) => m.uid !== room.chiefUid && !m.ready)
+        .map((m) => m.session.nick);
+      return reject(2, `AllMustReady (not ready: ${waiting.join(', ')})`);
     }
     const map = this.deps.loadMap(room);
     if (map === null) {
       // Starting without a map would send S->C 113 with no grid and the client would freeze.
-      this.deps.log(`[room ${room.roomId}] start refused: map ${room.mapName} could not be loaded`);
-      return false;
+      return reject(1, `CantDecideMap (${room.mapName})`);
     }
 
     const g = this.game(room);

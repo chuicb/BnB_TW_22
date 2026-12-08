@@ -164,10 +164,18 @@ export class Room {
     return this.occupiedSlots().map((s) => this.members.get(s)!);
   }
 
-  /** True when every occupied slot has pressed ready. */
+  /**
+   * True when every slot *except the chief's* has pressed ready.
+   *
+   * The chief's own button is "start the match", not "I am ready", so requiring the chief's
+   * ready bit makes a room unstartable: the chief never sets it, and the room waits forever.
+   * `sub_4D47D5` computes exactly this -- `[m for m in members if m.uid != chief_uid and not
+   * m.ready]` -- and rejects with code 2 (AllMustReady) only when that list is non-empty.
+   */
   allReady(): boolean {
     const all = this.all();
-    return all.length > 0 && all.every((m) => m.ready);
+    if (all.length === 0) return false;
+    return all.every((m) => m.uid === this.chiefUid || m.ready);
   }
 
   /** Members in a team, for the end-of-round survivor check. */

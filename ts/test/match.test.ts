@@ -983,3 +983,141 @@ describe('prepare-room edits 86 / 88 / 89 / 90 over the wire', () => {
   });
 
 });
+
+describe('room settings 79 / 93 / 94 / 97', () => {
+  test('93 starts the match with the chief never ready', async () => {
+    // This is the path a real client uses: the chief's button is "start", not "I am ready", so
+    // their own ready bit is never set. A room check that requires it makes every real room
+    // unstartable. Each *guest* must be ready (sub_4D47D5 code 2), which is what this asserts by
+    // only readying the guest.
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s93a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `s93b${Date.now() % 100000}`, roomNo);
+    ready(guest, 1);
+    await Bun.sleep(120);
+    chief.send(new PacketWriter(93, 2));
+    // The start sequence begins with S->C 113 per member.
+    await chief.until(113);
+    await guest.until(113);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.started).toBe(true);
+    chief.end();
+    guest.end();
+  });
+
+  test('93 with a map hint adopts the map the chief named', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s93m${Date.now() % 100000}`);
+    await joinRoom(ports, `s93n${Date.now() % 100000}`, roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.mapName).toBe('Village00');
+    // Group 0 (PraticeMapGroup) entry 1 is Village05 in the real table.
+    chief.send(
+      new PacketWriter(93, 2).u32(0).u32(1).u8(0).u32(0).u8(0),
+    );
+    await Bun.sleep(150);
+    expect(room.mapName).toBe('Village05');
+    chief.end();
+  });
+
+  test('93 with an out-of-range group keeps the room map instead of guessing', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s93x${Date.now() % 100000}`);
+    await joinRoom(ports, `s93y${Date.now() % 100000}`, roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    chief.send(new PacketWriter(93, 2).u32(99).u32(0).u8(0).u32(0).u8(0));
+    await Bun.sleep(150);
+    expect(room.mapName).toBe('Village00'); // unchanged
+    chief.end();
+  });
+
+  test('94 renames the room for everyone', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s94a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `s94b${Date.now() % 100000}`, roomNo);
+    chief.send(new PacketWriter(94, 2).string('renamed'));
+    // S->C 93 Room_InfoChanged: str title, str pwd, u8 mode, u8 f2002.
+    for (const cli of [chief, guest]) {
+      const r = new PacketReader((await cli.until(93)).pkt.payload, 3);
+      expect(r.string()).toBe('renamed');
+      r.string();
+      r.u8();
+      r.u8();
+      expect(r.remaining).toBe(0);
+    }
+    chief.end();
+    guest.end();
+  });
+
+  test('94 from a non-chief is ignored', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s94c${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `s94d${Date.now() % 100000}`, roomNo);
+    const before = server!.channelDispatcher.lobby.all()[0]!.title;
+    guest.send(new PacketWriter(94, 2).string('hijacked'));
+    await Bun.sleep(150);
+    expect(server!.channelDispatcher.lobby.all()[0]!.title).toBe(before);
+    chief.end();
+    guest.end();
+  });
+
+  test('79 updates mode and f2002 and reports them back', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s79a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `s79b${Date.now() % 100000}`, roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    // str title, u8 mode, u8 count + count*{u8}, u8 f2002, u32 group
+    chief.send(new PacketWriter(79, 2).string('kept').u8(2).u8(0).u8(14).u32(7));
+    const r = new PacketReader((await guest.until(93)).pkt.payload, 3);
+    expect(r.string()).toBe('kept');
+    expect(r.string()).toBe(''); // password unchanged
+    expect(r.u8()).toBe(2);
+    expect(r.u8()).toBe(14);
+    expect(r.remaining).toBe(0);
+    expect(room.mode).toBe(2);
+    expect(room.f2002).toBe(14);
+    expect(room.group).toBe(7);
+    chief.end();
+    guest.end();
+  });
+
+  test('79 with a blank title keeps the existing name', async () => {
+    // The client always sends the current title, so a blank is "no change". Treating it as a set
+    // would wipe a room's name whenever the chief only changed the mode.
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s79c${Date.now() % 100000}`);
+    await joinRoom(ports, `s79d${Date.now() % 100000}`, roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const before = room.title;
+    expect(before.length).toBeGreaterThan(0);
+    chief.send(new PacketWriter(79, 2).string('').u8(1).u8(0).u8(0).u32(0));
+    await Bun.sleep(150);
+    expect(room.title).toBe(before);
+    expect(room.mode).toBe(1);
+    chief.end();
+  });
+
+  test('97 reaches the room on the second chat tab', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `s97a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `s97b${Date.now() % 100000}`, roomNo);
+    guest.send(new PacketWriter(97, 2).string('tab two'));
+    const { pkt } = await chief.until(21);
+    expect(new PacketReader(pkt.payload, 3).string()).toBe('tab two');
+    chief.end();
+    guest.end();
+  });
+});
+
+test('93 rejects with S->C 112 code 2 when a guest is not ready', async () => {
+  // Silently ignoring the start is indistinguishable from a dropped packet, so the chief needs
+  // the reason. Code 2 is sub_4D47D5's AllMustReady.
+  const ports = await start();
+  const { cli: chief, roomNo } = await createRoom(ports, `s93r${Date.now() % 100000}`);
+  await joinRoom(ports, `s93s${Date.now() % 100000}`, roomNo);
+  chief.send(new PacketWriter(93, 2));
+  const { pkt } = await chief.until(112);
+  expect(new PacketReader(pkt.payload, 3).u8()).toBe(2);
+  expect(server!.channelDispatcher.lobby.all()[0]!.started).toBe(false);
+  chief.end();
+});

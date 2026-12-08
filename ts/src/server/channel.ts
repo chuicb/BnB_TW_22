@@ -26,6 +26,7 @@ import {
   prepareMember,
   roomCreateError,
   roomCreateResult,
+  roomInfo,
   roomJoinResult,
   roomPage,
   roomRemove,
@@ -42,6 +43,7 @@ import { Lobby } from './room.ts';
 import type { GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
 import type { BomberCatalog } from '../game/items.ts';
+import type { MapGroup } from '../game/mapgroup.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
@@ -67,6 +69,9 @@ export const CHAT_BURST = 5;
 export const CHAT_REFILL_SEC = 0.4;
 export const MAX_CHAT_CHARS = 160;
 
+/** Room titles are shorter than chat lines: the prepare dialog caps them at 40. */
+export const MAX_ROOM_TITLE_CHARS = 40;
+
 export interface ChannelConfig {
   readonly redirectIp: string;
   readonly redirectPort: number;
@@ -91,6 +96,13 @@ export interface ChannelConfig {
    * depends on the map rather than on the room.
    */
   readonly mapByName?: (name: string) => { isTeam: boolean; teamCount: number } | undefined;
+  /**
+   * Parsed `Attr/MapGroup`.
+   *
+   * C->S 93 names the map as a (group, sub) pair of indices into this table, so without it the
+   * chief's choice cannot be honoured and the round starts on whatever the room last showed.
+   */
+  readonly mapGroups?: readonly MapGroup[];
 }
 
 export class ChannelDispatcher implements Dispatcher {
@@ -428,6 +440,77 @@ export class ChannelDispatcher implements Dispatcher {
         member.ready = (b & 1) !== 0;
         this.log(`[${session.peer}] C->S 90 ready=${member.ready} slot=${session.slot}`);
         this.broadcastReady(room);
+        return;
+      }
+      case 93: {
+        // The chief's "start game" button. This is the normal way a real client starts a match:
+        // the room is not expected to self-start just because everyone is ready.
+        //
+        // The payload re-states the chosen map as a (groupIdx, subIdx) pair, and it is
+        // authoritative -- a chief who picked a custom map sends indices that can differ from
+        // whatever C->S 87 last set. Starting on the room's old map would put the clients on a
+        // map the server is not simulating, so the hint is applied first.
+        const wantGroup = r.remaining >= 4 ? r.u32() : null;
+        const wantSub = r.remaining >= 4 ? r.u32() : null;
+        if (r.remaining >= 1) r.u8(); // always 0
+        const curGroup = r.remaining >= 4 ? r.u32() : 0;
+        if (r.remaining >= 1) r.u8(); // teamFlag, not needed to resolve the map
+        if (r.remaining >= 1) {
+          const crcKind = r.u8();
+          if (crcKind === 0 && r.remaining >= 4) r.u32(); // mapAdler32, an integrity hint only
+        }
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if (wantGroup !== null && wantSub !== null) {
+          this.adoptStartMap(session, room, wantGroup, wantSub, curGroup);
+        }
+        this.games.tryStart(session, room);
+        return;
+      }
+      case 94: {
+        // Room title (chief only). InvalidRoomName / curse warnings are the client's own; the
+        // server's job is to sanitise, store, and tell everyone.
+        const title = sanitizeText(r.remaining > 0 ? r.string() : '', MAX_ROOM_TITLE_CHARS);
+        const room = this.roomOf(session);
+        if (room === null) return;
+        if (room.started || room.chiefUid !== session.uid) return;
+        room.title = title;
+        for (const m of room.all()) roomInfo(m.session, room);
+        // The lobby directory shows titles too, so it needs the same change.
+        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+        return;
+      }
+      case 79: {
+        // Full room settings (chief only): str title, u8 mode, u8 count + count*{u8 0x0C},
+        // u8 f2002, u32 group.
+        const title = sanitizeText(r.remaining > 0 ? r.string() : '', MAX_ROOM_TITLE_CHARS);
+        const mode = r.remaining > 0 ? r.u8() : 0;
+        const markerCount = r.remaining > 0 ? r.u8() : 0;
+        // The markers are a fixed 0x0C each; on this protocol they carry no state the room
+        // keeps, so they are consumed to keep the cursor correct and then discarded.
+        for (let i = 0; i < Math.min(markerCount, 16); i += 1) if (r.remaining > 0) r.u8();
+        const f2002 = r.remaining > 0 ? r.u8() : 0;
+        const group = r.remaining >= 4 ? r.u32() : 0;
+        const room = this.roomOf(session);
+        if (room === null) return;
+        if (room.started || room.chiefUid !== session.uid) return;
+        // An empty title is "no change", not "clear the title": the client always sends the
+        // current name, and treating a blank as a set would erase a room's name on a mode edit.
+        if (title !== '') room.title = title;
+        room.mode = mode & 0xff;
+        room.f2002 = f2002 & 0xff;
+        room.group = group;
+        for (const m of room.all()) roomInfo(m.session, room);
+        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+        return;
+      }
+      case 97: {
+        // Second chat tab: same fan-out as C->S 16, the client just renders it separately.
+        const text = sanitizeText(safeCp950(r.stringBytes()), MAX_CHAT_CHARS);
+        const room = this.roomOf(session);
+        const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
+        for (const peer of audience) chatLine(peer, text);
+        this.log(`[${session.peer}] C->S 97 chat#2 (${text.length} chars -> ${audience.length})`);
         return;
       }
       case 96: {
@@ -784,6 +867,58 @@ export class ChannelDispatcher implements Dispatcher {
     for (const m of room.all()) {
       m.session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
     }
+  }
+
+  /**
+   * Apply the map the chief named in C->S 93, before the start checks run.
+   *
+   * The wire carries indices, not a name: `mapGroupIdx` selects a group from `Attr/MapGroup` and
+   * `mapSubIdx` selects a map inside it. A bad index is not fatal -- the room keeps its existing
+   * map and the reason is logged, because silently substituting a different map is worse than
+   * starting on the one the room already showed.
+   *
+   * Note that a map outside every group is legitimate (`Camp01` is loadable and in no group), so
+   * "not found in MapGroup" must fall back to the room's own map rather than being an error.
+   */
+  private adoptStartMap(
+    session: Session,
+    room: Room,
+    groupIdx: number,
+    subIdx: number,
+    curGroup: number,
+  ): void {
+    if (room.started) return;
+    const groups = this.mapGroups;
+    if (groups.length === 0) return; // no archive: nothing to resolve against
+    if (groupIdx >= groups.length) {
+      this.log(
+        `[${session.peer}] C->S 93 mapGroupIdx ${groupIdx} out of range (have ${groups.length}); ` +
+          `keeping ${room.mapName}`,
+      );
+      return;
+    }
+    const group = groups[groupIdx]!;
+    if (subIdx >= group.mapNames.length) {
+      this.log(
+        `[${session.peer}] C->S 93 mapSubIdx ${subIdx} out of range for ${group.name} ` +
+          `(${group.mapNames.length} maps); keeping ${room.mapName}`,
+      );
+      return;
+    }
+    const name = group.mapNames[subIdx]!;
+    if (name === room.mapName) return;
+    this.log(
+      `[room ${room.roomId}] C->S 93 chief chose ${name} (group ${group.name} #${subIdx}) -> ` +
+        `was ${room.mapName} (curGroup=${curGroup})`,
+    );
+    room.mapName = name;
+    // The map id is resolved lazily by the match layer from the name; a wrong id here would
+    // only matter if the name lookup failed.
+  }
+
+  /** Parsed `Attr/MapGroup`, or empty when the archive is not loaded. */
+  private get mapGroups(): readonly MapGroup[] {
+    return this.cfg.mapGroups ?? [];
   }
 
   /**
