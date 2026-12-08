@@ -1921,10 +1921,10 @@
             }
           ],
           "verified_layout": {
-            "func": "0x566E08",
             "fields": [
               "u32 localChannelAdler32"
-            ]
+            ],
+            "note": "receiver not located in this dump; the single u32 is the client sender shape, confirmed by the S2C 76 hashEcho round-trip"
           }
         }
       ],

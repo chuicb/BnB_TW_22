@@ -1563,8 +1563,13 @@ class BnBServer:
             return
 
         if op == 9 and sess.phase == "select_channel":
-            # C->S 9: u32 local channel2 Adler32 (sub_5D3C81 reads +48140).
-            # S->C 76 (sub_4B945F): u32 hashEcho MUST equal sub_5D3C81() at RX time.
+            # C->S 9: u32 local channel2 Adler32.
+            # S->C 76 (sub_4B945F): u32 hashEcho MUST equal the client's +48140 at RX time.
+            # NOTE: sub_5D3C81 is a getter (`return *(this+12035)`), NOT this packet's parser;
+            # the reader for C->S 9 was not located in the dump. The single-u32 shape is
+            # confirmed by the S2C 76 round-trip, and echoing client_hash verbatim is what the
+            # client compares against, so the behaviour is right even though the parser is
+            # unattributed.
             # +48140 is only recomputed in sub_5D3BFC, NOT by S->C 10, so echo client_hash verbatim.
             client_hash = r.u32()
             self._refresh_channels()
