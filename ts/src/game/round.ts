@@ -446,10 +446,16 @@ export class Round {
    * `killer` is the slot credited with the pop and is null for a timeout or an NPC. The
    * reference validates that an enemy killer was genuinely close (<= 96 px) and genuinely an
    * enemy; anything else degrades to "timeout" rather than inventing a killer.
+   *
+   * Note that a *rejected* killer does not reject the death. The client reports act=4 and the
+   * reference kills the victim either way, crediting nobody when the report does not hold up --
+   * and it does so even for an untrapped victim, because the ghost-contact path reaches act=4
+   * without ever passing through a bubble. Being strict here would leave those clients alive.
    */
   popTrapped(slot: number, killer: number | null, now: number): boolean {
     const player = this.players.get(slot);
-    if (player === undefined || !player.alive || !player.trapped) return false;
+    if (player === undefined || !player.alive) return false;
+    if (killer !== null && !player.trapped) return this.killUncredited(slot, now);
     if (killer !== null) {
       const k = this.players.get(killer);
       const valid =
@@ -462,6 +468,24 @@ export class Round {
     player.trapped = false;
     player.alive = false;
     player.killedBy = killer;
+    this.scatterOnDeath(player);
+    return true;
+  }
+
+  /**
+   * Kill a player who was never in a bubble, with no killer credit.
+   *
+   * This is the ghost-contact and NPC-death shape: act=4 arrives naming a killer, but the victim
+   * was never trapped, so the reference treats it as an uncredited death rather than trusting
+   * the claim. Serves as the single place that decides "this slot is gone" for that case.
+   */
+  private killUncredited(slot: number, now: number): boolean {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive) return false;
+    void now;
+    player.trapped = false;
+    player.alive = false;
+    player.killedBy = null;
     this.scatterOnDeath(player);
     return true;
   }

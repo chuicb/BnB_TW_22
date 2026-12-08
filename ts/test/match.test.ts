@@ -608,6 +608,60 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     guest.end();
   });
 
+  test('act 4 pops the bubble, broadcasts 144, then 158 sets the death flag', async () => {
+    const { chief, guest, round } = await twoUp('act4');
+    const victim = round.players.get(1)!;
+    const killer = round.players.get(0)!;
+    // The victim is already in a bubble and the killer is standing in reach: that is the only
+    // shape the reference credits. Put them on neighbouring cells of the spawn row.
+    victim.row = killer.row;
+    victim.col = killer.col + 1;
+    victim.trapped = true;
+    victim.trappedAt = 0;
+
+    guest.send(
+      new PacketWriter(113, 2).u8(0x41).u16(victim.col * 40).u16(victim.row * 40)
+        .u8(0).u8(1).u8(victim.row).u8(victim.col).u8(3),
+    );
+
+    // 144 first, with the killer slot and the one dropped item.
+    const { pkt: action } = await chief.until(144);
+    const r = new PacketReader(action.payload, 3);
+    expect(r.u8()).toBe(0x41); // act 4, slot 1
+    expect(r.u16()).toBe(victim.col * 40);
+    expect(r.u16()).toBe(victim.row * 40);
+    expect(r.u8()).toBe(0); // killer slot 0
+    expect(r.u8()).toBe(1); // one entry
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([victim.row, victim.col, 3]);
+    expect(r.remaining).toBe(0);
+
+    // Then 158, which is the only packet that actually sets the client's death flag.
+    const { pkt: death } = await chief.until(158);
+    expect(new PacketReader(death.payload, 3).u8()).toBe(1);
+    expect(victim.alive).toBe(false);
+    expect(victim.killedBy).toBe(0);
+    expect(round.winner()).toBe(killer.team);
+    chief.end();
+    guest.end();
+  });
+
+  test('act 4 from an untrapped client still dies but credits nobody', async () => {
+    // The ghost-contact path reaches act 4 without a bubble. The reference does not reject it,
+    // so neither do we -- but an unearned kill must not be handed out.
+    const { chief, guest, round } = await twoUp('act4ghost');
+    const victim = round.players.get(1)!;
+    victim.trapped = false;
+    guest.send(
+      new PacketWriter(113, 2).u8(0x41).u16(victim.col * 40).u16(victim.row * 40)
+        .u8(0).u8(0),
+    );
+    await chief.until(158);
+    expect(victim.alive).toBe(false);
+    expect(victim.killedBy).toBeNull();
+    chief.end();
+    guest.end();
+  });
+
   test('a spoofed slot nibble on 113 is dropped', async () => {
     const { chief, guest } = await twoUp('act113bogus');
     // Slot 0 claims slot 2.
