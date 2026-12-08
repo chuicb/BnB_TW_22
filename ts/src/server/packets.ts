@@ -325,3 +325,50 @@ export function lobbyEnterInfo(
   session.send(w);
   session.send(new PacketWriter(13, S2C_MODE).u8(0));
 }
+
+/** Fixed candidate-slot count in S->C 135: the client loops `k = 141..150`, i.e. ten slots. */
+export const ROUND_START_CANDIDATES = 10;
+
+export interface RoundStartInit {
+  /** CK game-clock base written to CGameClock+20. Not an RNG seed. */
+  clockSeed: number;
+  /** The recipient's own slot, so the client knows which peer entry is itself. */
+  localSlot: number;
+  /** Round length in seconds; the client multiplies by 1000. Sent twice for timer1/timer2. */
+  roundSeconds: number;
+  /** Relay address as it goes on the wire (reading order, not an inet_aton dword). */
+  relayIp: number;
+  /** Relay port, or 0 to tell the client match traffic is peer-to-peer only. */
+  relayPort: number;
+  /** Slot -> candidate endpoints. Missing or empty means the slot is not advertised. */
+  peers: ReadonlyMap<number, ReadonlyArray<{ ip: number; port: number }>>;
+}
+
+/**
+ * S->C 135 round start (sub_4F2065).
+ *
+ * The peer table is always ten entries regardless of how many slots the room has: the
+ * client iterates a fixed range, so emitting only occupied slots would desynchronise every
+ * field after the table.
+ */
+export function roundStart(session: Session, init: RoundStartInit): void {
+  const w = new PacketWriter(135, S2C_MODE);
+  w.u32(init.clockSeed >>> 0).u32(init.localSlot >>> 0).u32(init.roundSeconds).u32(init.roundSeconds);
+  w.u32(0).u8(0);
+  w.u32(init.relayIp >>> 0).u16(init.relayPort).u8(init.relayPort !== 0 ? 1 : 0);
+  for (let k = 0; k < ROUND_START_CANDIDATES; k++) {
+    const cands = init.relayPort !== 0 ? init.peers.get(k) : undefined;
+    if (cands === undefined || cands.length === 0) {
+      w.u8(0);
+      continue;
+    }
+    w.u8(1);
+    // Three NAT candidates per peer: the client tries all three, which is what makes
+    // hole punching survive a symmetric NAT on one side.
+    for (let i = 0; i < 3; i++) {
+      const cand = cands[i] ?? cands[cands.length - 1]!;
+      w.u32(cand.ip >>> 0).u16(cand.port);
+    }
+  }
+  session.send(w);
+}

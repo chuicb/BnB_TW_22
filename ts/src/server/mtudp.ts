@@ -1,0 +1,458 @@
+/**
+ * Server-side MTUDP relay.
+ *
+ * The game does not run a central game server for match traffic: the client hole-punches
+ * between peers and sends game frames directly to other players. This server exists for the
+ * case where that fails (symmetric NAT), and for attributing endpoints.
+ *
+ * The hard part is not forwarding -- it is deciding *who* an unbound datagram came from.
+ * A raw frame carries no identity: type 0 (hole punch) is `[0, flag, targetSlot]` where
+ * byte 1 is a flag and not the sender slot, and type 4 (keepalive) is a single byte. Four
+ * attribution paths exist, in priority order:
+ *
+ *   1. the endpoint is already bound -> it is that member (with a spoof check when the
+ *      frame also names a slot);
+ *   2. an 8-byte relay prefix names the sender uid, and that uid belongs to a member on
+ *      the same IP as the datagram;
+ *   3. a type-1 action frame names its sender slot authoritatively, and exactly one unbound
+ *      member on this IP holds that slot;
+ *   4. complement elimination: a client never hole-punches its own slot, so for an unbound
+ *      endpoint the set of slots it punched *excludes* its own. If every real client punches
+ *      every other occupied slot -- which they do at round start -- then
+ *      `occupied - punched` leaves exactly one slot. Each bind shrinks the unbound pool, so
+ *      the remaining endpoints can then resolve, cascading.
+ *
+ * Path 4 is why punches are cached per endpoint instead of dropped: an unresolvable punch
+ * today may become decidable after a neighbouring endpoint binds.
+ */
+import {
+  RELAY_PREFIX_BYTES,
+  UDP_TYPE,
+  udpDecodeDatagram,
+  udpEncodeFrame,
+  splitRelayPrefix,
+} from '../wire/udp.ts';
+import { PacketCodecError } from '../wire/errors.ts';
+
+/** An IPv4 endpoint. `port` is the port we actually saw, not the one advertised in S->C 135. */
+export interface Endpoint {
+  readonly ip: string;
+  readonly port: number;
+}
+
+/** The part of a room member the relay needs. Kept structural so the relay has no room import. */
+export interface RelayMember {
+  readonly uid: number;
+  readonly slot: number;
+  readonly peerIp: string;
+  udpAddr: Endpoint | null;
+}
+
+/** The part of a room the relay needs. */
+export interface RelayRoom {
+  readonly roomNo: number;
+  readonly started: boolean;
+  readonly members: ReadonlyMap<number, RelayMember>;
+}
+
+export interface RelayHost {
+  /** Rooms that may carry relay traffic. Only started rooms are considered. */
+  relayRooms(): Iterable<RelayRoom>;
+  /** Send a datagram to an endpoint. */
+  sendUdp(target: Endpoint, datagram: Uint8Array): void;
+  /** Log a dropped/rejected datagram. */
+  onDrop?(reason: string, endpoint: Endpoint): void;
+}
+
+export interface RelayStats {
+  readonly received: number;
+  readonly forwarded: number;
+  readonly dropped: number;
+  readonly bound: number;
+}
+
+/**
+ * Cap on cached unattributed endpoints. Each entry is a handful of bytes, but an attacker
+ * spraying datagrams from random source ports would otherwise grow the map without bound;
+ * the oldest quarter is evicted, which costs at most a lost hole punch.
+ */
+const MAX_PENDING_PUNCH = 4096;
+
+export class MtudpRelay {
+  /** sender uid -> { targetSlot -> already-framed punch }, replayed when a peer binds. */
+  private readonly lastPunch = new Map<number, Map<number, Uint8Array>>();
+  /** endpoint -> { targetSlot -> already-framed punch } seen before the sender was identified. */
+  private readonly pendingPunch = new Map<string, Map<number, Uint8Array>>();
+  private readonly boundByAddr = new Map<string, RelayMember>();
+  private counters = { received: 0, forwarded: 0, dropped: 0, bound: 0 };
+
+  constructor(private readonly host: RelayHost) {}
+
+  get stats(): RelayStats {
+    return { ...this.counters };
+  }
+
+  /** Endpoint key. IPv4 literals only -- the client addresses peers by dotted quad. */
+  private static key(addr: Endpoint): string {
+    return `${addr.ip}:${addr.port}`;
+  }
+
+  private startedRooms(): RelayRoom[] {
+    const rooms: RelayRoom[] = [];
+    for (const room of this.host.relayRooms()) if (room.started) rooms.push(room);
+    return rooms;
+  }
+
+  /**
+   * Exact bound-endpoint match only. Never infers an unbound candidate: a type-0 punch has
+   * no trustworthy sender, and guessing would deliver someone's input to the wrong player.
+   */
+  private findBound(addr: Endpoint, senderSlot: number | null): RelayMember | null {
+    const bound = this.boundByAddr.get(MtudpRelay.key(addr));
+    if (bound === undefined) return null;
+    if (senderSlot !== null && bound.slot !== senderSlot) {
+      this.host.onDrop?.(`spoofed slot ${senderSlot} from bound slot ${bound.slot}`, addr);
+      return null;
+    }
+    return bound;
+  }
+
+  /**
+   * Attribution for an unbound or ambiguous endpoint. Returns `null` when the sender is
+   * ambiguous -- the caller then caches punches rather than dropping them, because a bind
+   * elsewhere may make them decidable.
+   */
+  private findSender(
+    addr: Endpoint,
+    senderSlot: number | null,
+    senderUid: number | null,
+    excludeSlot: number | null = null,
+  ): RelayMember | null {
+    // 1) already bound
+    const bound = this.findBound(addr, senderSlot);
+    if (bound !== null) return bound;
+
+    // 2) explicit uid from the 8-byte relay prefix, or 3) a type-1 slot claim.
+    for (const room of this.startedRooms()) {
+      if (senderUid !== null) {
+        const byUid = this.memberByUid(room, senderUid, addr.ip);
+        if (byUid !== null) {
+          if (senderSlot !== null && byUid.slot !== senderSlot) return null;
+          return byUid;
+        }
+      }
+      if (senderSlot !== null) {
+        const bySlot = this.memberBySlot(room, senderSlot, addr.ip);
+        if (bySlot !== null) return bySlot;
+      }
+    }
+
+    // 4) complement elimination: occupied slots minus the slots this endpoint punched, and
+    //    minus the slot this very punch addressed -- a client never hole-punches itself.
+    const seen = new Set<number>(this.pendingPunch.get(MtudpRelay.key(addr))?.keys() ?? []);
+    if (excludeSlot !== null) seen.add(excludeSlot);
+    for (const room of this.startedRooms()) {
+      const candidates: RelayMember[] = [];
+      for (const member of room.members.values()) {
+        if (member.udpAddr === null && member.peerIp === addr.ip && !seen.has(member.slot)) {
+          candidates.push(member);
+        }
+      }
+      if (candidates.length === 1) return candidates[0]!;
+      if (candidates.length > 1) return null; // room known, sender still ambiguous
+    }
+    return null;
+  }
+
+  private memberByUid(room: RelayRoom, uid: number, ip: string): RelayMember | null {
+    for (const member of room.members.values()) {
+      if (member.uid === uid && member.peerIp === ip) return member;
+    }
+    return null;
+  }
+
+  private memberBySlot(room: RelayRoom, slot: number, ip: string): RelayMember | null {
+    for (const member of room.members.values()) {
+      if (member.slot === slot && member.udpAddr === null && member.peerIp === ip) return member;
+    }
+    return null;
+  }
+
+  /** Bind an endpoint to a member. Idempotent; records the endpoint for O(1) lookup. */
+  private bind(member: RelayMember, addr: Endpoint): void {
+    if (member.udpAddr !== null) return;
+    member.udpAddr = addr;
+    this.boundByAddr.set(MtudpRelay.key(addr), member);
+    this.counters = { ...this.counters, bound: this.counters.bound + 1 };
+  }
+
+  /**
+   * Handle one datagram.
+   *
+   * Malformed datagrams are dropped whole: a partial frame batch would desynchronise the
+   * absolute-position parser, and the client does not retransmit individual frames.
+   */
+  receive(data: Uint8Array, addr: Endpoint): void {
+    this.counters = { ...this.counters, received: this.counters.received + 1 };
+    let frames: Uint8Array[];
+    try {
+      frames = udpDecodeDatagram(data);
+    } catch (err) {
+      if (err instanceof PacketCodecError) {
+        this.drop(`malformed datagram: ${err.message}`, addr);
+        return;
+      }
+      throw err;
+    }
+    for (const raw of frames) if (raw.length > 0) this.receiveFrame(raw, addr);
+  }
+
+  private receiveFrame(raw: Uint8Array, addr: Endpoint): void {
+    let senderUid: number | null = null;
+    let targetUid: number | null = null;
+    let inner = raw;
+
+    const split = splitRelayPrefix(raw);
+    if (split.header !== null) {
+      const bound = this.findBound(addr, null);
+      if (bound !== null) {
+        // A bound endpoint may only claim its own uid; anything else is a same-NAT spoof.
+        if (split.header.senderUid !== bound.uid) {
+          this.drop(`prefixed uid spoof: claimed ${split.header.senderUid}, bound ${bound.uid}`, addr);
+          return;
+        }
+        senderUid = split.header.senderUid;
+        targetUid = split.header.targetUid;
+        inner = split.inner;
+      } else if (this.uidOnIp(split.header.senderUid, addr.ip)) {
+        senderUid = split.header.senderUid;
+        targetUid = split.header.targetUid;
+        inner = split.inner;
+      }
+      // else: a raw frame whose byte 8 merely happens to be 0/1/4 -- keep it intact.
+    }
+    if (inner.length === 0) return;
+
+    const ptype = inner[0]!;
+    if (ptype === UDP_TYPE.keepalive) {
+      const sender = this.findSender(addr, null, senderUid);
+      if (sender !== null) this.bindIfUnbound(sender, addr);
+      return;
+    }
+    if (ptype === UDP_TYPE.punch) {
+      if (inner.length < 3) {
+        this.drop('short punch frame', addr);
+        return;
+      }
+      this.handlePunch(inner, addr, senderUid, targetUid);
+      return;
+    }
+    if (ptype === UDP_TYPE.action) this.handleAction(inner, addr, senderUid, targetUid);
+    else this.drop(`unknown frame type ${ptype}`, addr);
+  }
+
+  private handlePunch(inner: Uint8Array, addr: Endpoint, senderUid: number | null, targetUid: number | null): void {
+    const targetSlot = inner[2]!;
+    const framed = udpEncodeFrame(inner);
+    const boundSender = this.findBound(addr, null);
+    if (boundSender !== null) {
+      if (targetUid !== null && !this.validTarget(boundSender, targetUid)) {
+        this.drop(`punch with bad target uid ${targetUid}`, addr);
+        return;
+      }
+      this.deliverPunch(boundSender, framed, targetSlot);
+      return;
+    }
+    // Unidentified sender: cache the punch against the endpoint so complement elimination
+    // can use it, then try to resolve now.
+    const key = MtudpRelay.key(addr);
+    let punches = this.pendingPunch.get(key);
+    if (punches === undefined) {
+      if (this.pendingPunch.size >= MAX_PENDING_PUNCH) {
+        const evict = Math.max(1, MAX_PENDING_PUNCH >> 2);
+        let n = 0;
+        for (const stale of this.pendingPunch.keys()) {
+          this.pendingPunch.delete(stale);
+          if (++n >= evict) break;
+        }
+      }
+      punches = new Map<number, Uint8Array>();
+      this.pendingPunch.set(key, punches);
+    }
+    punches.set(targetSlot, framed);
+    const sender = this.findSender(addr, null, senderUid, targetSlot);
+    if (sender !== null) this.bindIfUnbound(sender, addr);
+    else this.resolvePending(addr.ip);
+  }
+
+  private handleAction(inner: Uint8Array, addr: Endpoint, senderUid: number | null, targetUid: number | null): void {
+    if (inner.length < 2) {
+      this.drop('short action frame', addr);
+      return;
+    }
+    const senderSlot = inner[1]!;
+    const sender = this.findSender(addr, senderSlot, senderUid);
+    if (sender === null) {
+      this.drop(`unattributable action from slot ${senderSlot}`, addr);
+      return;
+    }
+    this.bindIfUnbound(sender, addr);
+    this.forward(sender, inner, targetUid);
+  }
+
+  private bindIfUnbound(member: RelayMember, addr: Endpoint): void {
+    if (member.udpAddr !== null) return;
+    this.bind(member, addr);
+    this.commitPunches(member, addr);
+    this.replayPunchesTo(member, addr);
+    this.resolvePending(addr.ip);
+  }
+
+  /**
+   * A recipient token must name *another* member of the sender's own room; 0 means broadcast.
+   *
+   * Zero must be accepted here: the client leaves the field clear for unfocused traffic, so
+   * treating it as an unknown recipient silently drops the common case.
+   */
+  private validTarget(sender: RelayMember, targetUid: number): boolean {
+    if (targetUid === 0) return true;
+    for (const room of this.startedRooms()) {
+      let same = false;
+      for (const member of room.members.values()) if (member === sender) same = true;
+      if (!same) continue;
+      for (const member of room.members.values()) {
+        if (member !== sender && member.uid === targetUid) return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  /**
+   * Deliver a punch to its addressed slot.
+   *
+   * Always cached in `lastPunch` first: a punch sent to a peer that has not bound yet would
+   * otherwise be lost, and hole punching is only effective if both directions open.
+   */
+  private deliverPunch(sender: RelayMember, framed: Uint8Array, targetSlot: number): void {
+    let cache = this.lastPunch.get(sender.uid);
+    if (cache === undefined) {
+      cache = new Map<number, Uint8Array>();
+      this.lastPunch.set(sender.uid, cache);
+    }
+    cache.set(targetSlot, framed);
+    const target = this.findBySlotInSameRoom(sender, targetSlot);
+    if (target !== null && target !== sender && target.udpAddr !== null) {
+      this.host.sendUdp(target.udpAddr, framed);
+      this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
+    }
+  }
+
+  private findBySlotInSameRoom(sender: RelayMember, slot: number): RelayMember | null {
+    for (const room of this.startedRooms()) {
+      let same = false;
+      for (const member of room.members.values()) if (member === sender) same = true;
+      if (!same) continue;
+      return room.members.get(slot) ?? null;
+    }
+    return null;
+  }
+
+  /**
+   * Retry every cached endpoint on an IP after one of them binds.
+   *
+   * Each bind removes a candidate from the unbound pool, so endpoints that were ambiguous a
+   * moment ago may now resolve uniquely. Looping is required because one resolution can make
+   * the next one decidable.
+   */
+  private resolvePending(ip: string): void {
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const key of [...this.pendingPunch.keys()]) {
+        if (!key.startsWith(`${ip}:`)) continue;
+        const addr = MtudpRelay.parseKey(key);
+        const sender = this.findSender(addr, null, null);
+        if (sender === null) continue;
+        this.bindIfUnbound(sender, addr);
+        progressed = true;
+      }
+    }
+  }
+
+  private static parseKey(key: string): Endpoint {
+    const idx = key.lastIndexOf(':');
+    return { ip: key.slice(0, idx), port: Number(key.slice(idx + 1)) };
+  }
+
+  /** Resolve every cached punch of an endpoint now that its identity is known. */
+  private commitPunches(sender: RelayMember, addr: Endpoint): void {
+    const punches = this.pendingPunch.get(MtudpRelay.key(addr));
+    this.pendingPunch.delete(MtudpRelay.key(addr));
+    if (punches === undefined) return;
+    for (const [targetSlot, framed] of punches) this.deliverPunch(sender, framed, targetSlot);
+  }
+
+  /** Replay the punches *other* peers addressed to this member's slot, now that it can receive. */
+  private replayPunchesTo(member: RelayMember, addr: Endpoint): void {
+    for (const [uid, cache] of this.lastPunch) {
+      if (uid === member.uid) continue;
+      const cached = cache.get(member.slot);
+      if (cached !== undefined) {
+        this.host.sendUdp(addr, cached);
+        this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
+      }
+    }
+  }
+
+  /** Forward an action frame to its recipient(s) in the sender's room. */
+  private forward(sender: RelayMember, inner: Uint8Array, targetUid: number | null): void {
+    for (const room of this.startedRooms()) {
+      let same = false;
+      for (const member of room.members.values()) if (member === sender) same = true;
+      if (!same) continue;
+      const framed = udpEncodeFrame(inner);
+      for (const member of room.members.values()) {
+        if (member === sender) continue;
+        if (targetUid !== null && member.uid !== targetUid) continue;
+        if (member.udpAddr === null) continue; // will hole-punch later; the client resends state
+        this.host.sendUdp(member.udpAddr, framed);
+        this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
+      }
+      return;
+    }
+    this.drop('action from a member with no started room', {
+      ip: sender.peerIp,
+      port: 0,
+    });
+  }
+
+  /** Drop all cached state for a departing member, plus same-IP unbound endpoints. */
+  pruneMember(member: RelayMember): void {
+    this.lastPunch.delete(member.uid);
+    if (member.udpAddr !== null) {
+      this.boundByAddr.delete(MtudpRelay.key(member.udpAddr));
+      this.pendingPunch.delete(MtudpRelay.key(member.udpAddr));
+    }
+    // Every endpoint on the same IP is now less resolvable, not more: cached punches for
+    // them were collected against a slot set that no longer exists.
+    for (const key of [...this.pendingPunch.keys()]) {
+      if (key.startsWith(`${member.peerIp}:`)) this.pendingPunch.delete(key);
+    }
+    member.udpAddr = null;
+  }
+
+  private uidOnIp(uid: number, ip: string): boolean {
+    for (const room of this.startedRooms()) {
+      for (const member of room.members.values()) if (member.uid === uid && member.peerIp === ip) return true;
+    }
+    return false;
+  }
+
+  private drop(reason: string, addr: Endpoint): void {
+    this.counters = { ...this.counters, dropped: this.counters.dropped + 1 };
+    this.host.onDrop?.(reason, addr);
+  }
+}
+
+export { RELAY_PREFIX_BYTES };

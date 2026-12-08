@@ -1,0 +1,159 @@
+/**
+ * S->C 135 round start, verified field by field.
+ *
+ * The packet is the handoff between the reliable channel and the unreliable one: after it,
+ * the client stops asking the server about the match and starts hole-punching the peers
+ * listed here. A wrong field does not produce an error -- it produces players who never see
+ * each other, so each field is asserted explicitly rather than by round-trip.
+ */
+import { describe, expect, test } from 'bun:test';
+import { parseFrame } from '../src/wire/frame.ts';
+import { PacketReader } from '../src/wire/packet.ts';
+import { SocketCipherState } from '../src/wire/socket-state.ts';
+import { ROUND_START_CANDIDATES, roundStart } from '../src/server/packets.ts';
+import { Session } from '../src/server/session.ts';
+
+interface Sent {
+  opcode: number;
+  reader: PacketReader;
+}
+
+/**
+ * Capture the packets a session would send, without a socket.
+ *
+ * The session encrypts while building, and scalar XOR is its own inverse, so reading the
+ * captured bytes back with the same mode recovers the plaintext. That keeps the test on the
+ * real serialisation path instead of a parallel one.
+ */
+function capture(): { session: Session; sent: Sent[] } {
+  const session = new Session('channel', '10.0.0.1:5000');
+  const sent: Sent[] = [];
+  // Decoding uses a *client* state, not the server one: a server session writes frames with
+  // the server check byte (0x9F family), and only a client state computes that same check
+  // byte on the receive path. Reusing `isServer: true` here makes every frame fail the check.
+  const mirror = new SocketCipherState(false);
+  session.attachSink((bytes: Uint8Array) => {
+      const pkt = parseFrame(bytes, 3, mirror);
+    sent.push({ opcode: pkt.opcode, reader: new PacketReader(pkt.payload) });
+  });
+  return { session, sent };
+}
+
+describe('S->C 135', () => {
+  test('field order matches sub_4F2065', () => {
+    const { session, sent } = capture();
+    roundStart(session, {
+      clockSeed: 0x11223344,
+      localSlot: 3,
+      roundSeconds: 180,
+      relayIp: 0x0a141e28,
+      relayPort: 9000,
+      peers: new Map(),
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.opcode).toBe(135);
+    const r = sent[0]!.reader;
+    expect(r.u32()).toBe(0x11223344); // clock base, NOT a seed
+    expect(r.u32()).toBe(3); // localSlot
+    expect(r.u32()).toBe(180); // timer1 in seconds
+    expect(r.u32()).toBe(180); // timer2, same value
+    expect(r.u32()).toBe(0); // f16188
+    expect(r.u8()).toBe(0); // flag
+    expect(r.u32()).toBe(0x0a141e28); // relay ip, reading order
+    expect(r.u16()).toBe(9000); // relay port
+    expect(r.u8()).toBe(1); // udpMode: relay is present
+  });
+
+  test('the peer table is always ten entries even in a two-player room', () => {
+    const { session, sent } = capture();
+    roundStart(session, {
+      clockSeed: 1,
+      localSlot: 0,
+      roundSeconds: 180,
+      relayIp: 0x7f000001,
+      relayPort: 9000,
+      peers: new Map([
+        [0, [{ ip: 0x7f000001, port: 9000 }]],
+        [1, [{ ip: 0x7f000001, port: 9000 }]],
+      ]),
+    });
+    const r = sent[0]!.reader;
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8(); r.u32(); r.u16(); r.u8();
+    const present: number[] = [];
+    for (let k = 0; k < ROUND_START_CANDIDATES; k++) {
+      const p = r.u8();
+      present.push(p);
+      if (p !== 0) for (let i = 0; i < 3; i++) { r.u32(); r.u16(); }
+    }
+    // Exactly slots 0 and 1, and the table still occupies ten entries: the client iterates
+    // a fixed range, so a short table would make it read the next field as a peer slot.
+    expect(present).toEqual([1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(r.remaining).toBe(0);
+  });
+
+  test('each advertised peer carries three candidates', () => {
+    const { session, sent } = capture();
+    const cands = [
+      { ip: 0x01020304, port: 111 },
+      { ip: 0x05060708, port: 222 },
+      { ip: 0x090a0b0c, port: 333 },
+    ];
+    roundStart(session, {
+      clockSeed: 0,
+      localSlot: 0,
+      roundSeconds: 60,
+      relayIp: 0x01010101,
+      relayPort: 4000,
+      peers: new Map([[0, cands]]),
+    });
+    const r = sent[0]!.reader;
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8(); r.u32(); r.u16(); r.u8();
+    expect(r.u8()).toBe(1);
+    const got = [0, 1, 2].map(() => ({ ip: r.u32(), port: r.u16() }));
+    expect(got).toEqual(cands);
+  });
+
+  test('a single candidate is repeated to fill all three slots', () => {
+    const { session, sent } = capture();
+    roundStart(session, {
+      clockSeed: 0,
+      localSlot: 0,
+      roundSeconds: 60,
+      relayIp: 1,
+      relayPort: 4000,
+      peers: new Map([[0, [{ ip: 0xaabbccdd, port: 7 }]]]),
+    });
+    const r = sent[0]!.reader;
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8(); r.u32(); r.u16(); r.u8();
+    r.u8();
+    // Repeating is the only correct choice: leaving a slot zeroed would tell the client to
+    // send to 0.0.0.0:0, and omitting it would shift every later field.
+    expect([0, 1, 2].map(() => ({ ip: r.u32(), port: r.u16() }))).toEqual([
+      { ip: 0xaabbccdd, port: 7 },
+      { ip: 0xaabbccdd, port: 7 },
+      { ip: 0xaabbccdd, port: 7 },
+    ]);
+  });
+
+  test('relayPort 0 disables the relay and empties the table', () => {
+    const { session, sent } = capture();
+    roundStart(session, {
+      clockSeed: 0,
+      localSlot: 1,
+      roundSeconds: 180,
+      relayIp: 0,
+      relayPort: 0,
+      peers: new Map([[0, [{ ip: 1, port: 1 }]]]),
+    });
+    const r = sent[0]!.reader;
+    r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.u8();
+    expect(r.u32()).toBe(0);
+    expect(r.u16()).toBe(0);
+    expect(r.u8()).toBe(0); // udpMode 0: peer-to-peer only
+    const present = Array.from({ length: ROUND_START_CANDIDATES }, () => r.u8());
+    // With no relay every entry must be absent even though peers were supplied, because a
+    // candidate list without a relay is not addressable.
+    expect(present.every((p) => p === 0)).toBe(true);
+    expect(r.remaining).toBe(0);
+  });
+});

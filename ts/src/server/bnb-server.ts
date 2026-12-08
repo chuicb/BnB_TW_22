@@ -15,6 +15,7 @@ import { LoginDispatcher } from './login.ts';
 import type { StageBResources } from './handshake.ts';
 import { TcpServer } from './tcp.ts';
 import { sendStageA } from './handshake.ts';
+import { UdpRelayHost } from './udp-host.ts';
 import type { Session } from './session.ts';
 
 export interface BnbServerConfig {
@@ -26,6 +27,8 @@ export interface BnbServerConfig {
   readonly channels?: readonly { name: string; world: number; capacity: number }[];
   readonly defaultMapId?: number;
   readonly defaultMapName?: string;
+  /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
+  readonly udpPort?: number;
   readonly resources?: StageBResources;
   readonly forceResourceSync?: boolean;
   readonly log?: (msg: string) => void;
@@ -47,6 +50,7 @@ export class BnbServer {
   readonly channelDispatcher: ChannelDispatcher;
   private readonly log: (msg: string) => void;
   private readonly loginDispatcher: LoginDispatcher;
+  readonly udp: UdpRelayHost | null;
 
   constructor(cfg: BnbServerConfig) {
     this.log = cfg.log ?? (() => {});
@@ -114,18 +118,44 @@ export class BnbServer {
       },
       log: this.log,
     });
+
+    // The relay only needs started rooms, so it asks the lobby each time rather than
+    // being wired to room creation.
+    this.udp =
+      cfg.udpPort === undefined
+        ? null
+        : new UdpRelayHost({
+            port: cfg.udpPort,
+            host: hostname,
+            relayRooms: () => this.channelDispatcher.relayRooms(),
+            log: this.log,
+          });
+    // A departing player's endpoint must not stay bound: the port may be reused by whoever
+    // connects next, and traffic would be delivered to the wrong account.
+    if (this.udp !== null) {
+      const relay = this.udp.mtudp;
+      this.channelDispatcher.relayPruner = (member) => relay.pruneMember(member);
+    }
   }
 
-  start(): { loginPort: number; channelPort: number } {
+  /**
+   * Bind both TCP listeners and, when configured, the UDP relay.
+   *
+   * Asynchronous only because `Bun.udpSocket` is: with a relay the bound port must be known
+   * before S->C 135 can advertise it. Callers that do not use the relay still await.
+   */
+  async start(): Promise<{ loginPort: number; channelPort: number; udpPort: number }> {
     this.login.start();
     this.channel.start();
+    const udpPort = this.udp === null ? 0 : await this.udp.start();
     // The channel listener may have been given port 0; S->C 7 must advertise the port the
     // OS actually bound, or the client dials nothing.
     this.loginDispatcher.setRedirectPort(this.channel.port);
-    return { loginPort: this.login.port, channelPort: this.channel.port };
+    return { loginPort: this.login.port, channelPort: this.channel.port, udpPort };
   }
 
   stop(): void {
+    this.udp?.stop();
     this.login.stop();
     this.channel.stop();
     this.db.close();

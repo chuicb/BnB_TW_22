@@ -75,6 +75,23 @@ export class Session {
   lobbyReady = false;
   udpAddr: { address: string; port: number } | null = null;
 
+  /**
+   * Source IP only, without the port.
+   *
+   * The relay must compare against an IP because a player's UDP endpoint uses a different
+   * port than this TCP connection, and NAT may rewrite it again.
+   */
+  get peerIp(): string {
+    const i = this.peer.lastIndexOf(':');
+    return i < 0 ? this.peer : this.peer.slice(0, i);
+  }
+
+  /**
+   * Where encoded bytes go. A function rather than the Bun socket so that tests can drive a
+   * real session without a network, and so the socket dependency stays in one place.
+   */
+  private sink: ((bytes: Uint8Array) => void) | null = null;
+  /** The live Bun socket, when the session came from a real connection. */
   private socket: Socket<Session> | null = null;
 
   constructor(role: Role, peer: string, openedAt = Date.now()) {
@@ -87,13 +104,21 @@ export class Session {
 
   attach(socket: Socket<Session>): void {
     this.socket = socket;
+    this.attachSink((bytes) => {
+      socket.write(bytes);
+    });
+  }
+
+  /** Attach a bare byte sink. Used by the TCP layer's tests and by the flow harness. */
+  attachSink(sink: (bytes: Uint8Array) => void): void {
+    this.sink = sink;
   }
 
   /** Raw write. Returns false when the socket has gone away. */
   write(bytes: Uint8Array): boolean {
-    if (this.closed || this.socket === null) return false;
+    if (this.closed || this.sink === null) return false;
     try {
-      this.socket.write(bytes);
+      this.sink(bytes);
       return true;
     } catch {
       this.closed = true;
@@ -139,6 +164,7 @@ export class Session {
     } catch {
       /* already gone */
     }
+    this.socket = null;
   }
 }
 

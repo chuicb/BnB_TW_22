@@ -35,7 +35,7 @@ import {
 } from './packets.ts';
 import type { LobbyUser } from './packets.ts';
 import { Lobby } from './room.ts';
-import type { Room } from './room.ts';
+import type { Room, RoomMember } from './room.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
@@ -481,6 +481,9 @@ export class ChannelDispatcher implements Dispatcher {
   private leaveRoom(session: Session): void {
     const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
     if (room === null) return;
+    // Drop the departed player's UDP endpoint before broadcasting: a stale endpoint in the
+    // relay would keep forwarding match traffic to whoever inherits that port later.
+    this.pruneRelayMember(room.roomId, session.uid);
     if (destroyed) {
       this.broadcastRoomRemove(room.roomNo, room.roomId);
       return;
@@ -495,6 +498,21 @@ export class ChannelDispatcher implements Dispatcher {
     this.broadcastRoomUpdate(room, ROOM_MASK.full);
     session.phase = 'lobby';
   }
+
+  /** Rooms with a live match, for the UDP relay. */
+  relayRooms(): Room[] {
+    return this.lobby.all();
+  }
+
+  /** Drop a departed player's relay endpoint. Wired to the relay by the composition root. */
+  pruneRelayMember(roomId: number, uid: number): void {
+    const room = this.lobby.get(roomId);
+    if (room === undefined) return;
+    for (const member of room.all()) if (member.uid === uid) this.relayPruner?.(member);
+  }
+
+  /** Set by BnbServer once the relay exists. */
+  relayPruner?: (member: RoomMember) => void;
 
   private channelPeers(session: Session): Session[] {
     return [...this.sessions].filter(

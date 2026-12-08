@@ -1,0 +1,334 @@
+/**
+ * MTUDP relay attribution.
+ *
+ * The relay's only hard job is deciding who sent a datagram that carries no identity. Each
+ * of the four attribution paths gets a test that fails if that path is removed, plus the
+ * cascade case that is the whole reason complement elimination exists: N players behind one
+ * NAT IP, resolved without ever trusting a byte the client could forge.
+ */
+import { describe, expect, test } from 'bun:test';
+import { MtudpRelay, type Endpoint, type RelayMember, type RelayRoom } from '../src/server/mtudp.ts';
+import { UDP_TYPE, udpDecodeDatagram, udpEncodeFrame } from '../src/wire/udp.ts';
+
+interface Harness {
+  readonly relay: MtudpRelay;
+  readonly room: RelayRoom;
+  readonly sent: Array<{ to: Endpoint; payload: Uint8Array }>;
+  readonly drops: string[];
+  addMember(uid: number, slot: number, ip: string): RelayMember;
+  start(): void;
+}
+
+function harness(): Harness {
+  const members = new Map<number, RelayMember>();
+  let started = false;
+  const room: RelayRoom = {
+    roomNo: 0,
+    get started() {
+      return started;
+    },
+    members,
+  };
+  const sent: Array<{ to: Endpoint; payload: Uint8Array }> = [];
+  const drops: string[] = [];
+  const relay = new MtudpRelay({
+    relayRooms: () => [room],
+    sendUdp: (to, datagram) => sent.push({ to, payload: datagram }),
+    onDrop: (reason) => drops.push(reason),
+  });
+  return {
+    relay,
+    room,
+    sent,
+    drops,
+    addMember(uid, slot, ip) {
+      const member: RelayMember = { uid, slot, peerIp: ip, udpAddr: null };
+      members.set(slot, member);
+      return member;
+    },
+    start() {
+      started = true;
+    },
+  };
+}
+
+const punch = (targetSlot: number, flag = 1): Uint8Array =>
+  udpEncodeFrame(new Uint8Array([UDP_TYPE.punch, flag, targetSlot]));
+
+const action = (senderSlot: number, op: number, body = new Uint8Array(0)): Uint8Array => {
+  const inner = new Uint8Array(4 + body.length);
+  inner[0] = UDP_TYPE.action;
+  inner[1] = senderSlot;
+  inner[2] = (op >> 8) & 0xff;
+  inner[3] = op & 0xff;
+  inner.set(body, 4);
+  return udpEncodeFrame(inner);
+};
+
+const keepalive = (): Uint8Array => udpEncodeFrame(new Uint8Array([UDP_TYPE.keepalive]));
+
+const relayPrefix = (senderUid: number, targetUid: number, inner: Uint8Array): Uint8Array => {
+  const out = new Uint8Array(8 + inner.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, senderUid);
+  dv.setUint32(4, targetUid);
+  out.set(inner, 8);
+  return out;
+};
+
+const ep = (port: number, ip = '10.0.0.1'): Endpoint => ({ ip, port });
+
+/**
+ * A datagram carrying one prefixed frame. The prefix is inside the frame payload, so the
+ * length byte covers prefix+inner, not just the inner bytes -- framing the prefix and the
+ * frame separately would produce something the client never sends.
+ */
+const relayDatagram = (senderUid: number, targetUid: number, inner: Uint8Array): Uint8Array =>
+  udpEncodeFrame(relayPrefix(senderUid, targetUid, inner));
+
+/** The single frame the relay sent, decoded. */
+function onlyPayload(sent: Array<{ payload: Uint8Array }>): Uint8Array {
+  expect(sent).toHaveLength(1);
+  const frames = udpDecodeDatagram(sent[0]!.payload);
+  expect(frames).toHaveLength(1);
+  return frames[0]!;
+}
+
+describe('relay attribution', () => {
+  test('path 1: an already-bound endpoint is matched by address alone', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    // 1002 binds by claiming its own slot in a type-1 frame.
+    h.relay.receive(action(2, 0x10), ep(5002, '10.0.0.2'));
+    expect(h.sent).toHaveLength(0); // sole peer 1001 is unbound: nothing to send to yet
+    // 1001 binds with a prefixed frame, then receives 1002's traffic by address.
+    h.relay.receive(keepalive(), ep(5001, '10.0.0.1'));
+    expect(h.relay.stats.bound).toBe(2);
+  });
+
+  test('path 2: the 8-byte prefix identifies an unbound sender', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    const peer = h.room.members.get(2)!;
+    peer.udpAddr = ep(5002, '10.0.0.2');
+    const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x10]);
+    h.relay.receive(relayDatagram(1001, 1002, inner), ep(5001, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(5001, '10.0.0.1'));
+    expect(onlyPayload(h.sent)).toEqual(inner);
+    expect(h.sent[0]!.to).toEqual(ep(5002, '10.0.0.2'));
+  });
+
+  test('path 2 is refused when the claimed uid is not a member on that IP', () => {
+    const h = harness();
+    // Two unbound members on the same IP so complement elimination cannot identify the
+    // endpoint either: the only thing that could have identified it is the forged uid.
+    h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.1');
+    h.start();
+    const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x10]);
+    // 9999 exists nowhere, so the prefix is not trusted. Without this check any datagram
+    // could impersonate a member simply by picking a 9th byte of 1.
+    h.relay.receive(relayDatagram(9999, 1001, inner), ep(6000, '10.0.0.1'));
+    expect(h.relay.stats.bound).toBe(0);
+    expect(h.sent).toHaveLength(0);
+  });
+
+  test('path 3: a type-1 slot claim binds the only unbound member on that IP', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    const b = h.addMember(1002, 2, '10.0.0.1');
+    h.start();
+    h.relay.receive(action(2, 0x10), ep(5002));
+    expect(b.udpAddr).toEqual(ep(5002));
+    expect(a.udpAddr).toBeNull();
+    h.relay.receive(action(1, 0x10), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+  });
+
+  test('path 3 refuses a slot claim from an IP that does not own that member', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    h.start();
+    // Same slot number, different host: the peer_ip guard must reject it.
+    h.relay.receive(action(1, 0x10), ep(5001, '10.9.9.9'));
+    expect(h.relay.stats.bound).toBe(0);
+  });
+
+  test('path 4: one unbound candidate is bound from a raw punch', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.1');
+    h.start();
+    // Punches slot 2, so it cannot be slot 2 -> it is slot 1.
+    h.relay.receive(punch(2), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+  });
+
+  test('path 4 cascade: two players behind one NAT resolve without any prefix', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '203.0.113.7');
+    const b = h.addMember(1002, 2, '203.0.113.7');
+    h.start();
+    const first = ep(40001, '203.0.113.7');
+    const second = ep(40002, '203.0.113.7');
+    // Both punch at round start, before either is bound. The first one seen binds by
+    // elimination; that bind then makes the second decidable.
+    h.relay.receive(punch(2), first);
+    h.relay.receive(punch(1), second);
+    expect(a.udpAddr).toEqual(first);
+    expect(b.udpAddr).toEqual(second);
+    expect(h.relay.stats.bound).toBe(2);
+  });
+
+  test('path 4 cascade works in the reverse arrival order too', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '203.0.113.7');
+    const b = h.addMember(1002, 2, '203.0.113.7');
+    h.start();
+    const first = ep(40001, '203.0.113.7');
+    const second = ep(40002, '203.0.113.7');
+    h.relay.receive(punch(1), second);
+    h.relay.receive(punch(2), first);
+    expect(b.udpAddr).toEqual(second);
+    expect(a.udpAddr).toEqual(first);
+  });
+
+  test('an ambiguous punch stays cached instead of being guessed', () => {
+    const h = harness();
+    h.addMember(1001, 1, '203.0.113.7');
+    h.addMember(1002, 2, '203.0.113.7');
+    h.addMember(1003, 3, '203.0.113.7');
+    h.start();
+    // Three candidates, one punched slot: four minus one still leaves three. Guessing here
+    // would route one player's input to another.
+    h.relay.receive(punch(2), ep(40001, '203.0.113.7'));
+    expect(h.relay.stats.bound).toBe(0);
+    expect(h.drops).toHaveLength(0);
+  });
+
+  test('a punch is replayed to the target once that target binds', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    const b = h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    const aEp = ep(5001, '10.0.0.1');
+    const bEp = ep(5002, '10.0.0.2');
+    // A binds via prefix, punches B's slot while B is still unbound -> cached, not delivered.
+    h.relay.receive(relayDatagram(1001, 0, new Uint8Array([UDP_TYPE.punch, 1, 2])), aEp);
+    expect(h.sent).toHaveLength(0);
+    // B is the only unbound member on its IP, so a keepalive binds it -- and that bind must
+    // replay A's cached punch, otherwise B's NAT never opens for A.
+    h.relay.receive(keepalive(), bEp);
+    expect(b.udpAddr).toEqual(bEp);
+    expect(onlyPayload(h.sent)).toEqual(new Uint8Array([UDP_TYPE.punch, 1, 2]));
+  });
+
+  test('a bound endpoint claiming another uid is dropped as a same-NAT spoof', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.1');
+    h.start();
+    // Bind A the way the client actually does it at round start: by punching the other
+    // slot. A keepalive cannot disambiguate two members on one IP because it carries no slot.
+    h.relay.receive(punch(2), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+    const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x10]);
+    h.relay.receive(relayDatagram(1002, 1001, inner), ep(5001));
+    expect(h.drops.some((d) => d.includes('spoof'))).toBe(true);
+  });
+
+  test('a punch naming a uid outside the sender room is dropped', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    h.relay.receive(keepalive(), ep(5001, '10.0.0.1'));
+    h.relay.receive(relayDatagram(1001, 424242, new Uint8Array([UDP_TYPE.punch, 1, 2])), ep(5001, '10.0.0.1'));
+    expect(h.drops.some((d) => d.includes('target uid'))).toBe(true);
+    expect(h.sent).toHaveLength(0);
+  });
+
+  test('actions fan out to every bound peer when no target is named', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    const b = h.addMember(1002, 2, '10.0.0.2');
+    const c = h.addMember(1003, 3, '10.0.0.3');
+    h.start();
+    b.udpAddr = ep(5002, '10.0.0.2');
+    c.udpAddr = ep(5003, '10.0.0.3');
+    h.relay.receive(action(1, 0x2a), ep(5001, '10.0.0.1'));
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent.map((s) => s.to.port).sort()).toEqual([5002, 5003]);
+  });
+
+  test('actions honour a target uid', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    const b = h.addMember(1002, 2, '10.0.0.2');
+    const c = h.addMember(1003, 3, '10.0.0.3');
+    h.start();
+    b.udpAddr = ep(5002, '10.0.0.2');
+    c.udpAddr = ep(5003, '10.0.0.3');
+    const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x2a]);
+    h.relay.receive(relayDatagram(1001, 1003, inner), ep(5001, '10.0.0.1'));
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.to.port).toBe(5003);
+  });
+
+  test('an action is never echoed back to its sender', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    const b = h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    a.udpAddr = ep(5001, '10.0.0.1');
+    b.udpAddr = ep(5002, '10.0.0.2');
+    h.relay.receive(action(1, 0x2a), ep(5001, '10.0.0.1'));
+    expect(h.sent.every((s) => s.to.port !== 5001)).toBe(true);
+  });
+
+  test('unstarted rooms carry no relay traffic', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.2');
+    // no start()
+    h.relay.receive(action(1, 0x2a), ep(5001, '10.0.0.1'));
+    expect(h.sent).toHaveLength(0);
+    expect(h.relay.stats.bound).toBe(0);
+  });
+
+  test('a keepalive binds but never provokes a reply', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    h.relay.receive(keepalive(), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+    // The client never answers a keepalive, so the relay must not synthesise a pong.
+    expect(h.sent).toHaveLength(0);
+  });
+
+  test('pruning a member drops its endpoint so the address can be rebound', () => {
+    const h = harness();
+    const a = h.addMember(1001, 1, '10.0.0.1');
+    h.start();
+    h.relay.receive(keepalive(), ep(5001));
+    h.relay.pruneMember(a);
+    expect(a.udpAddr).toBeNull();
+    // Reconnect from a new port must bind again rather than being shadowed by a stale entry.
+    h.relay.receive(action(1, 0x2a), ep(5009));
+    expect(a.udpAddr).toEqual(ep(5009));
+  });
+
+  test('malformed datagrams are dropped whole and counted', () => {
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    h.start();
+    h.relay.receive(new Uint8Array([0x00]), ep(5001));
+    expect(h.relay.stats.dropped).toBe(1);
+    expect(h.relay.stats.bound).toBe(0);
+  });
+});

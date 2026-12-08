@@ -28,6 +28,12 @@ export interface RoomMember {
   team: number;
   ready: boolean;
   charId: number;
+  /** The UDP endpoint this player was last seen at, or null until the relay identifies it. */
+  udpAddr: { ip: string; port: number } | null;
+  /** Relay-facing uid. A getter, not a copy: two fields would eventually disagree. */
+  readonly uid: number;
+  /** Relay-facing source IP. */
+  readonly peerIp: string;
 }
 
 export class Room {
@@ -106,7 +112,20 @@ export class Room {
 
   add(session: Session, slot: number, charId: number): RoomMember {
     const team = this.teamCount > 1 ? slot % this.teamCount : slot & 0x07;
-    const member: RoomMember = { session, slot, team, ready: false, charId };
+    const member: RoomMember = {
+      session,
+      slot,
+      team,
+      ready: false,
+      charId,
+      udpAddr: null,
+      get uid() {
+        return session.uid;
+      },
+      get peerIp() {
+        return session.peerIp;
+      },
+    };
     this.members.set(slot, member);
     session.roomId = this.roomId;
     session.slot = slot;
@@ -174,6 +193,11 @@ export class Lobby {
 
   get roomCount(): number {
     return this.rooms.size;
+  }
+
+  /** Every live room, for the UDP relay. */
+  all(): Room[] {
+    return [...this.rooms.values()];
   }
 
   private channelKey(world: number, channel: number): number {

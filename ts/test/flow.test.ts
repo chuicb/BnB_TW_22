@@ -92,7 +92,7 @@ class Client {
 
 let server: BnbServer | null = null;
 
-function start(overrides: Partial<ConstructorParameters<typeof BnbServer>[0]> = {}) {
+async function start(overrides: Partial<ConstructorParameters<typeof BnbServer>[0]> = {}) {
   server = new BnbServer({
     host: '127.0.0.1',
     loginPort: 0,
@@ -102,7 +102,7 @@ function start(overrides: Partial<ConstructorParameters<typeof BnbServer>[0]> = 
     defaultMapName: 'Village00',
     ...overrides,
   } as never);
-  return server.start();
+  return await server.start();
 }
 
 afterEach(() => {
@@ -126,7 +126,7 @@ function sendAccountName(c: Client, account: string): void {
 
 describe('login -> redirect', () => {
   test('a full login produces S->C 7 pointing at the channel port', async () => {
-    const ports = start({ redirectIp: '127.0.0.1' });
+    const ports = await start({ redirectIp: '127.0.0.1' });
     const c = await stageAandB(ports.loginPort);
     sendAccountName(c, 'alice');
     c.send(new PacketWriter(10, 2));  // account check -> S->C 5
@@ -147,7 +147,7 @@ describe('login -> redirect', () => {
   });
 
   test('the redirect creates exactly one redeemable ticket', async () => {
-    const ports = start({});
+    const ports = await start({});
     const c = await stageAandB(ports.loginPort);
     sendAccountName(c, 'bob');
     c.send(new PacketWriter(10, 2));
@@ -160,7 +160,7 @@ describe('login -> redirect', () => {
   });
 
   test('a refused channel issues no ticket', async () => {
-    const ports = start({});
+    const ports = await start({});
     const c = await stageAandB(ports.loginPort);
     sendAccountName(c, 'carol');
     c.send(new PacketWriter(10, 2));
@@ -175,7 +175,7 @@ describe('login -> redirect', () => {
 
 describe('channel authentication', () => {
   test('C->S 6 with a valid ticket logs the player in and sends S->C 16 + 13', async () => {
-    const ports = start({});
+    const ports = await start({});
     const login = await stageAandB(ports.loginPort);
     sendAccountName(login, 'dave');
     login.send(new PacketWriter(10, 2));
@@ -202,7 +202,7 @@ describe('channel authentication', () => {
   });
 
   test('C->S 6 with no ticket closes the connection', async () => {
-    const ports = start({});
+    const ports = await start({});
     const ch = await Client.connect(ports.channelPort);
     await ch.next(0, true);
     ch.send(new PacketWriter(6, 2).u8(1).string('ghost').u32(1234).u32(1).u8(0).u32(0).u32(0));
@@ -211,7 +211,7 @@ describe('channel authentication', () => {
   });
 
   test('a ticket cannot be redeemed twice', async () => {
-    const ports = start({});
+    const ports = await start({});
     const login = await stageAandB(ports.loginPort);
     sendAccountName(login, 'erin');
     login.send(new PacketWriter(10, 2));
@@ -252,7 +252,7 @@ describe('lobby and rooms', () => {
   }
 
   test('C->S 64 marks the session lobby-ready and pages the directory', async () => {
-    const ports = start({});
+    const ports = await start({});
     const ch = await loginToChannel(ports, 'frank');
     ch.send(new PacketWriter(64, 2).u16(0));
     // No rooms yet, so nothing is paged; the important part is that C->S 80 now answers.
@@ -263,7 +263,7 @@ describe('lobby and rooms', () => {
   });
 
   test('create a room and receive S->C 79 with roomNo and roomId', async () => {
-    const ports = start({});
+    const ports = await start({});
     const ch = await loginToChannel(ports, 'gina');
     ch.send(new PacketWriter(64, 2).u16(0));
     ch.send(new PacketWriter(75, 2).string('my room').string('').u8(0).u8(1).u8(0).u8(0).u32(0));
@@ -281,7 +281,7 @@ describe('lobby and rooms', () => {
   });
 
   test('a room with a password refuses a wrong password with code 1', async () => {
-    const ports = start({});
+    const ports = await start({});
     const chief = await loginToChannel(ports, 'hank');
     chief.send(new PacketWriter(64, 2).u16(0));
     chief.send(new PacketWriter(75, 2).string('locked').string('pw').u8(0).u8(1).u8(0).u8(0).u32(0));
@@ -298,7 +298,7 @@ describe('lobby and rooms', () => {
   });
 
   test('joining with the right password lands on code 0 and occupies a slot', async () => {
-    const ports = start({});
+    const ports = await start({});
     const chief = await loginToChannel(ports, 'jack');
     chief.send(new PacketWriter(64, 2).u16(0));
     chief.send(new PacketWriter(75, 2).string('open').string('pw').u8(0).u8(1).u8(0).u8(0).u32(0));
@@ -320,7 +320,7 @@ describe('lobby and rooms', () => {
 
   test('the room cap is enforced through the same path as the dialog', async () => {
     // 3 rooms is enough to prove the check is in create(), not in the dispatcher.
-    const ports = start({});
+    const ports = await start({});
     const ch = await loginToChannel(ports, 'liam');
     ch.send(new PacketWriter(64, 2).u16(0));
     for (let i = 0; i < 3; i++) {
@@ -335,7 +335,7 @@ describe('lobby and rooms', () => {
 
 describe('profile persistence through the flow', () => {
   test('the account row is created on channel auth and survives a second login', async () => {
-    const ports = start({});
+    const ports = await start({});
     const login = await stageAandB(ports.loginPort);
     sendAccountName(login, 'mo');
     login.send(new PacketWriter(10, 2));
