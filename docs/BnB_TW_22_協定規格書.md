@@ -4,7 +4,7 @@
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
 > **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、頻道隔離（`(world, channel)` 獨立房號／目錄 50 房分頁／在線名單固定 12×28B 分頁／同頻道聊天與密語）／準備室槽位／開局檢查錯誤碼（112 code 1..7）與 FFA／隊制 `effective_team`／載圖與回合開始、對局權威水球／推物件／踢球／飛鏢／鑽地機破箱／道具拾取與能力值／噴裝／兩段式護盾與水球救援死亡仲裁（107→138、109→137、110→140、111→141〔Lucci 尾 2B `(mult,pcroom)=(1,0)`〕、112→139、113→144/158〔act=0/2/3/4/8/9/10/11/12/13/14/15〕、120→145、**123→154 Drill（非 123！）**、125 箱子診斷去重、126 單向幽靈接觸通知（無對局 S→C）、142→181）、多耐久箱逐波扣血與結算回房完整 8 槽重建（153 → 93/102/104/103/104/109）、逐局重抽 `itemSeed` 與玩家檔案勝敗獎勵、Session RX／TX 背壓與聊天消毒，以及 **299 個有效 opcode**（C→S 181 個、S→C 233 個、雙向共用 115 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 80 / S→C 119** 個條目、人工審計線路版面 **TCP C→S 44 / TCP S→C 68 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 80 / S→C 119** 個條目、人工審計線路版面 **TCP C→S 44 / TCP S→C 69 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
@@ -3344,7 +3344,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 145 | `0x91` | [TCP] Game_DartSpawn：飛鏢生成/狀態（sub_4EA9CC：u8 flag；flag==1 為 1B 控制(如開局前 reset)；flag==0 後接 u16 x,u16 y,u8 a,u16 b 共 8B 建立 CGODart，對應 C→S 120，排除發送者） | CGame | `u8 flag`, `if flag==0: u16 x, u16 y, u8 dirOrVal, u16 dist` |
 | 146 | `0x92` | [TCP] Game_MapObjectState：對局地圖物件狀態（sub_4EEB75：u8 slot\|flags(b6,b7), u8 row, u8 col → sub_45E46C） | CGame | `u8 slotFlags (low4=slot, b6, b7)`, `u8 tileX`, `u8 tileY` |
 | 147 | `0x93` | [TCP] TCP_S2C_147 | CGame | `u16` → `u16` → `u32` |
-| 148 | `0x94` | [TCP] Game_KillResultPanel：對局擊殺/結算資訊面板（CGameStage vtbl+344 = sub_4F2F8B，複合 UI 版面配置尚未逐欄位核實；絕非 C→S 148 的鏡像） | CGame | `u8` → `u8` → `u8` → `u8` `if (f#3(u8)!=1` → `u8` `if (f#3(u8)!=1` → `u8` `if (f#3(u8)!=1` → `u8` |
+| 148 | `0x94` | [TCP] Game_KillResultPanel：對局擊殺/結算資訊面板（CGameStage vtbl+344 = sub_4F2F8B；欄位已逐項核實，見 verified_layout。絕非 C→S 148 的鏡像） | CGame | `u8 a (read first, unused for dispatch)`, `u8 b (read second, unused for dispatch)`, `u8 panelKind` |
 | 149 | `0x95` | [TCP] Game_ComponentDispatch：對局元件事件轉發（sub_4EB0BB：u16 componentId，比對元件 vtbl+104，命中則將剩餘 reader 交給元件 vtbl+100 解析，長度依元件而異） | CGame | `u16 componentId`, `remaining bytes: component-specific (vtbl+100)` |
 | 150 | `0x96` | [TCP] TCP_S2C_150 | CGame | `u16` → `u16` → `u32` |
 | 151 | `0x97` | [TCP] Game_ItemBatchDrop：道具批次掉落表（sub_4F24A6：u16 a, u16 b, u8 groups；每組 u8 cellCnt, u16 attrKey；若 cellCnt>0 每格 {u8 instId, u8 col, u8 row}（col 在前！）） | CGame | `u16 a`, `u16 b`, `u8 groups` |
@@ -5041,8 +5041,22 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 148 (`0x94`)
 
 - **協定／名稱**：`TCP` · **Game_KillResultPanel**
-- **說明**：對局擊殺/結算資訊面板（CGameStage vtbl+344 = sub_4F2F8B，複合 UI 版面配置尚未逐欄位核實；絕非 C→S 148 的鏡像）
+- **說明**：對局擊殺/結算資訊面板（CGameStage vtbl+344 = sub_4F2F8B；欄位已逐項核實，見 verified_layout。絕非 C→S 148 的鏡像）
 - **直接處理 Stage**：`CGameStage`
+- **人工審計線路版面（TW，`0x4F2F8B`）**：
+  ```text
+  u8 a (read first, unused for dispatch)
+  u8 b (read second, unused for dispatch)
+  u8 panelKind
+  if panelKind == 1: u8 slot, u8 ignored   (CGOGameResultGuildSurvival path, j[2002]==10)
+  loop (12 slots, j=612/4 iterations):
+    u8 entryKind
+    if entryKind == 2: u8 x3, u16 (solo/ALT path)
+    else: u32 a, u8 b, u8 c, u8 d, u8 e, u32 f, u8 g, u32 h, u32 i, u16 j2, u8 k
+          [, u8 extra if sub_5CEA88(9) != 0]
+    then per-entry tail: u16, u16, u32
+  ```
+  - 備註：CGameStage vtbl+344. Three leading u8 before any branch; panelKind selects the guild-survival (1) or standard scoreboard layout. The 12-entry loop is sub_6974B0(entryKind) with two distinct bodies -- entryKind==2 is the short three-u8 + u16 form. Reconstructed by reading the reader calls in order; no field here is inferred from a name.
 - **變體 1**（7 個讀取點；來源：CGame）：
   `u8` → `u8` → `u8` → `u8` `if (f#3(u8)!=1` → `u8` `if (f#3(u8)!=1` → `u8` `if (f#3(u8)!=1` → `u8`
 
@@ -6495,12 +6509,12 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 | 項目 | 數量 | 說明 |
 |---|---:|---|
 | C→S 發送函式（`send_sites.json`） | **287** | 掃描 `.text` 所有 `CSendPacket` ctor / reset 呼叫點（`send_scanner.py` 含 `0x5D8174` 節流包裝追蹤；`c2s_extractor2.py` 每點預算 1500 步 → **284 funcs / 401 packets**） |
-| S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **232 個 S→C opcode**；6 個對話框轉發器精確覆蓋 **19 個 op** |
-| 有效 opcode 總數（0..338 稀疏） | **298** | C→S 181 / S→C 232；雙向皆用 **115** 個、僅 C→S **66** 個、僅 S→C **117** 個（C→S 111/112 全走 `sub_57B69C` 重用封包，由人工 capstone 審計補入） |
+| S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **233 個 S→C opcode**；6 個對話框轉發器精確覆蓋 **19 個 op** |
+| 有效 opcode 總數（0..338 稀疏） | **299** | C→S 181 / S→C 233；雙向皆用 **115** 個、僅 C→S **66** 個、僅 S→C **118** 個（C→S 111/112 全走 `sub_57B69C` 重用封包，由人工 capstone 審計補入） |
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
 | C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 180 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播（**須有 `callers_map.json`**；缺失時 `consolidate.py` 會容錯降級為僅直接歸屬，重建管線請依序執行勿平行 OOM） |
 | 人工考證語意命名 | **C→S 80 項 / S→C 119 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）／快速進房（67）、準備室、投票踢人、開局載圖與 112 錯誤碼、回合開始、中繼協商（149/147→125）、對局權威鏡像與物件事件（C→S 107–113/120/**123→S→C 154 Drill**/134/138 ↔ S→C 137–142/144/145/151/**154 `Game_DrillBoxAck`**/156/165/167/170/173/174/180/181）、對局控制/不同步回報（**125** 箱子診斷／126/129–131/136–143/148）、回合結算（153）與 8 槽重建、離房（78/103/157） |
-| 人工審計線路版面（`verified_layout`） | **TCP C→S 43 個 / TCP S→C 67 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
+| 人工審計線路版面（`verified_layout`） | **TCP C→S 44 個 / TCP S→C 69 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 

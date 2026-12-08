@@ -21,6 +21,7 @@ import bnb_resources as br
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPEC_INTRO = os.path.join(ROOT, "tools", "spec_intro.md")
+SPEC_OUTRO = os.path.join(ROOT, "tools", "spec_outro.md")
 SPEC_FULL = os.path.join(ROOT, "docs", "BnB_TW_22_協定規格書.md")
 OPCODES = os.path.join(ROOT, "protocol", "opcodes.json")
 
@@ -33,7 +34,9 @@ def _read(path):
 class TestSpecOpcodeClaims(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.spec = _read(SPEC_INTRO)
+        # Both files are spec prose; checking only the intro let the outro drift for two
+        # rounds (it still claimed 298/232/43/67 after the intro was corrected).
+        cls.spec = _read(SPEC_INTRO) + "\n" + _read(SPEC_OUTRO)
         cls.ops = json.loads(_read(OPCODES))["opcodes"]
 
     def test_verified_layout_counts_match_json(self):
@@ -73,6 +76,45 @@ class TestSpecOpcodeClaims(unittest.TestCase):
             if any(e.get("proto") == "TCP" and e.get("owner_classes") for e in v["c2s"])
         )
         self.assertEqual((have, len(tcp_c2s)), (want_have, want_total))
+
+    def test_outro_direction_breakdown_matches_json(self):
+        """spec_outro §12.1 breaks the 299 down into both/only-C2S/only-S2C; verify each.
+
+        These three numbers are self-consistent with the total only if the set algebra
+        holds, so a stale pair (298 total with 233 s2c) is caught here even when each
+        individual figure looks plausible.
+        """
+        outro = _read(SPEC_OUTRO)
+        m = re.search(
+            r"C→S (\d+) / S→C (\d+)；雙向皆用 \*\*(\d+)\*\* 個、僅 C→S \*\*(\d+)\*\* 個、"
+            r"僅 S→C \*\*(\d+)\*\*", outro)
+        self.assertIsNotNone(m, "spec_outro lost its §12.1 direction breakdown")
+        w_c2s, w_s2c, w_both, w_only_c, w_only_s = (int(g) for g in m.groups())
+
+        c2s = sum(1 for v in self.ops.values() if v.get("c2s"))
+        s2c = sum(1 for v in self.ops.values() if v.get("s2c"))
+        both = sum(1 for v in self.ops.values() if v.get("c2s") and v.get("s2c"))
+        self.assertEqual((c2s, s2c, both), (w_c2s, w_s2c, w_both))
+        self.assertEqual((c2s - both, s2c - both), (w_only_c, w_only_s))
+        # And the breakdown must reconcile with the stated total.
+        mo = re.search(r"有效 opcode 總數（0\.\.338 稀疏） \| \*\*(\d+)\*\*", outro)
+        self.assertIsNotNone(mo)
+        self.assertEqual(int(mo.group(1)), len(self.ops))
+        self.assertEqual(c2s + s2c - both, len(self.ops))
+
+    def test_no_stale_totals_anywhere_in_spec_prose(self):
+        """Guard against the *old* counts reappearing in either file.
+
+        298/232/43/67 were the values before the two extra verified_layout entries and
+        the S→C 233 recount. They must not come back as tallies.
+        """
+        stale = {
+            "有效 opcode 總數（0..338 稀疏） | **298**": "total should be 299",
+            "涵蓋 **232 個 S→C opcode**": "S→C should be 233",
+            "TCP C→S 43 個 / TCP S→C 67 個": "audited layouts should be 44/68",
+        }
+        for text, why in stale.items():
+            self.assertNotIn(text, self.spec, f"stale spec figure returned: {why}")
 
     def test_opcode_entry_total_and_direction_union(self):
         """299 entries; the direction flags must union to exactly that (dual-use ops)."""

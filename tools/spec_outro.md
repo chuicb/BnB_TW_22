@@ -268,12 +268,12 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 | 項目 | 數量 | 說明 |
 |---|---:|---|
 | C→S 發送函式（`send_sites.json`） | **287** | 掃描 `.text` 所有 `CSendPacket` ctor / reset 呼叫點（`send_scanner.py` 含 `0x5D8174` 節流包裝追蹤；`c2s_extractor2.py` 每點預算 1500 步 → **284 funcs / 401 packets**） |
-| S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **232 個 S→C opcode**；6 個對話框轉發器精確覆蓋 **19 個 op** |
-| 有效 opcode 總數（0..338 稀疏） | **298** | C→S 181 / S→C 232；雙向皆用 **115** 個、僅 C→S **66** 個、僅 S→C **117** 個（C→S 111/112 全走 `sub_57B69C` 重用封包，由人工 capstone 審計補入） |
+| S→C Stage / Dialog / Template 條目 | **344**（含各 Stage 重複 fallback 視角） | 合併後涵蓋 **233 個 S→C opcode**；6 個對話框轉發器精確覆蓋 **19 個 op** |
+| 有效 opcode 總數（0..338 稀疏） | **299** | C→S 181 / S→C 233；雙向皆用 **115** 個、僅 C→S **66** 個、僅 S→C **118** 個（C→S 111/112 全走 `sub_57B69C` 重用封包，由人工 capstone 審計補入） |
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
 | C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 180 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播（**須有 `callers_map.json`**；缺失時 `consolidate.py` 會容錯降級為僅直接歸屬，重建管線請依序執行勿平行 OOM） |
 | 人工考證語意命名 | **C→S 80 項 / S→C 119 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）／快速進房（67）、準備室、投票踢人、開局載圖與 112 錯誤碼、回合開始、中繼協商（149/147→125）、對局權威鏡像與物件事件（C→S 107–113/120/**123→S→C 154 Drill**/134/138 ↔ S→C 137–142/144/145/151/**154 `Game_DrillBoxAck`**/156/165/167/170/173/174/180/181）、對局控制/不同步回報（**125** 箱子診斷／126/129–131/136–143/148）、回合結算（153）與 8 槽重建、離房（78/103/157） |
-| 人工審計線路版面（`verified_layout`） | **TCP C→S 43 個 / TCP S→C 67 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
+| 人工審計線路版面（`verified_layout`） | **TCP C→S 44 個 / TCP S→C 69 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 

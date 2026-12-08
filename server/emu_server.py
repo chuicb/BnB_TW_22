@@ -1153,9 +1153,19 @@ class BnBServer:
         # Lobby resource tables compared inside S->C 16 (sub_4BB82A).
         # Client requests: 276 -> S2C 193 (fxstock.ini), 278 -> S2C 200 (stringtable.ini),
         #                  281 -> S2C 210 (packagemap.ini). None of 193/200/210 has hasUpdate.
+        # A missing asset used to degrade to an empty table with no word to the operator,
+        # which looks identical to "the server sent nothing" on the client -- an empty cash
+        # shop or package list with no diagnosable cause. Name each one that is absent; the
+        # empty-table fallback still keeps the handshake alive either way.
         fxstock = br.load_local_payload("fxstock.ini")
         stringtable = br.load_local_payload("stringtable.ini")
         packagemap = br.load_local_payload("packagemap.ini")
+        for _label, _payload in (("fxstock.ini", fxstock), ("stringtable.ini", stringtable),
+                                 ("packagemap.ini", packagemap)):
+            if _payload is None:
+                LOG.warning("lobby resource %s not found in %s; serving an empty table "
+                            "(client will show an empty list, not an error)",
+                            _label, br.REPO_ROOT)
         self.lobby_resources = {
             276: (193, fxstock if fxstock is not None else br.empty_u16_table()),
             278: (200, stringtable if stringtable is not None else br.encode_stringtable([])),
