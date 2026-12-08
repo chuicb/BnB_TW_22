@@ -250,16 +250,24 @@ export class ChannelDispatcher implements Dispatcher {
     const primary = accounts[0];
     const key = primary === undefined ? '' : ChannelDispatcher.ticketKey(primary.account, primary.uid);
     const ticket = key === '' ? undefined : this.cfg.tickets.get(key);
+    // The ticket is single-use and time-limited: the spec gives C->S 6 60 seconds to redeem it.
+    // An unexpired-but-stale ticket would let a client that sat on a redirect for minutes still
+    // transfer in, which is exactly the replay window the one-shot rule is meant to close.
+    const expired =
+      ticket !== undefined && Date.now() - ticket.issuedAt > TICKET_TTL_SEC * 1000;
     const valid =
       ticket !== undefined &&
       primary !== undefined &&
+      !expired &&
       primary.account === ticket.account &&
       primary.uid === ticket.uid &&
       primary.v23 !== 0;
     if (!valid || ticket === undefined) {
       this.log(
-        `[${session.peer}] C->S 6 rejected: missing/mismatched ticket ` +
-          `(account=${JSON.stringify(primary?.account)} uid=${primary?.uid ?? 0})`,
+        `[${session.peer}] C->S 6 rejected: ` +
+          (expired
+            ? `ticket expired after ${TICKET_TTL_SEC}s (age ${Math.round((Date.now() - ticket!.issuedAt) / 1000)}s)`
+            : `missing/mismatched ticket (account=${JSON.stringify(primary?.account)} uid=${primary?.uid ?? 0})`),
       );
       session.close();
       return;
@@ -1596,6 +1604,24 @@ export class ChannelDispatcher implements Dispatcher {
       cancel,
       clearEmpty: clearEmpty || existing?.clearEmpty === true,
     });
+  }
+
+  /**
+   * Discard tickets past their TTL. Returns how many were dropped.
+   *
+   * A ticket is only removed when it is redeemed. A client that logs in and never follows the
+   * redirect therefore leaves its ticket behind forever, so without this the map grows by one
+   * entry per abandoned login. The reference sweeps the same way.
+   */
+  sweepExpiredTickets(now = Date.now()): number {
+    let dropped = 0;
+    for (const [key, ticket] of this.cfg.tickets) {
+      if (now - ticket.issuedAt > TICKET_TTL_SEC * 1000) {
+        this.cfg.tickets.delete(key);
+        dropped += 1;
+      }
+    }
+    return dropped;
   }
 
   /** Drop a pending flush; called on leave and on disconnect. */

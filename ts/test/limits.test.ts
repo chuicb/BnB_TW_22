@@ -79,3 +79,38 @@ describe('limited-map start rule', () => {
     for (const mode of [0, 2, 3, 4, 8, 9, 255]) expect(isUncappedMapMode(mode)).toBe(false);
   });
 });
+
+describe('login ticket lifetime', () => {
+  /**
+   * The spec gives C->S 6 sixty seconds to redeem the login ticket, and the ticket is single-use.
+   *
+   * Both halves matter: without the TTL a client that sat on the redirect for minutes could
+   * still transfer in, which reopens the replay window the single-use rule exists to close;
+   * without the sweep an abandoned login leaks a map entry per attempt, since an unredeemed
+   * ticket is otherwise never removed.
+   */
+  test('ttl matches the spec', async () => {
+    const { TICKET_TTL_SEC } = await import('../src/server/channel.ts');
+    expect(TICKET_TTL_SEC).toBe(60);
+  });
+
+  test('an expired ticket is swept, a fresh one is kept', async () => {
+    const { ChannelDispatcher } = await import('../src/server/channel.ts');
+    const tickets = new Map<string, { account: string; uid: number; nick: string; world: number; channel: number; issuedAt: number }>();
+    const mk = (account: string, issuedAt: number) => ({
+      account, uid: 1001, nick: account, world: 1, channel: 0, issuedAt,
+    });
+    const now = 1_000_000;
+    tickets.set('stale', mk('stale', now - 61_000));
+    tickets.set('fresh', mk('fresh', now - 59_000));
+
+    // sweepExpiredTickets only touches the ticket map, so a minimal dispatcher suffices.
+    const d = Object.create(ChannelDispatcher.prototype) as {
+      cfg: { tickets: typeof tickets };
+      sweepExpiredTickets: (now: number) => number;
+    };
+    d.cfg = { tickets };
+    expect(d.sweepExpiredTickets(now)).toBe(1);
+    expect([...tickets.keys()]).toEqual(['fresh']);
+  });
+});

@@ -58,6 +58,8 @@ export class BnbServer {
   private readonly db;
   private readonly accounts: AccountStore;
   private readonly tickets = new Map<string, Ticket>();
+  /** Interval that drops unredeemed tickets past their TTL; cleared on stop(). */
+  private ticketSweep: ReturnType<typeof setInterval> | null = null;
   readonly login: TcpServer;
   readonly channel: TcpServer;
   readonly channelDispatcher: ChannelDispatcher;
@@ -219,10 +221,22 @@ export class BnbServer {
     // The channel listener may have been given port 0; S->C 7 must advertise the port the
     // OS actually bound, or the client dials nothing.
     this.loginDispatcher.setRedirectPort(this.channel.port);
+    // Sweep abandoned tickets: one that is never redeemed is only removed by expiry, so a
+    // client that logs in and never follows the redirect would otherwise leak an entry each
+    // time. Once a minute is far finer than the 60s TTL.
+    this.ticketSweep = setInterval(() => {
+      const dropped = this.channelDispatcher.sweepExpiredTickets();
+      if (dropped > 0) this.log(`swept ${dropped} expired ticket(s)`);
+    }, 60_000);
+    this.ticketSweep.unref?.();
     return { loginPort: this.login.port, channelPort: this.channel.port, udpPort };
   }
 
   stop(): void {
+    if (this.ticketSweep !== null) {
+      clearInterval(this.ticketSweep);
+      this.ticketSweep = null;
+    }
     this.udp?.stop();
     this.login.stop();
     this.channel.stop();
