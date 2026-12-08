@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "oracle": "python3 ../tools/gen_oracle_vectors.py",
-    "cp950": "python3 ../tools/gen_cp950.py"
+    "cp950": "python3 ../tools/gen_cp950.py",
+    "opcodes": "python3 ../tools/gen_opcodes_ts.py"
   },
   "devDependencies": {
     "@types/bun": "latest",
