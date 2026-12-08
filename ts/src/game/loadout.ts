@@ -1,0 +1,396 @@
+/**
+ * Per-player round state: the server-side mirror of `CGOBomber` + `CBombOwner`.
+ *
+ * This is what makes the server authoritative rather than a relay. Every stat the client can
+ * change is mirrored here, and every item pickup mutates the mirror by the same rules the
+ * client applies locally -- otherwise the two desynchronise the moment anything is picked up.
+ *
+ * The pickup rules are not uniform, and the categories are decided by `fields[2]`:
+ *
+ *   * `fields[1] > 0`  -- an *active* item (dart, shield, remote bomb). It replaces whatever
+ *     is held; `fields[1]` is the charge count. Nothing else in the record is interpreted.
+ *   * `fields[2] == 1` -- a stat item. `fields[3..6]` are up to four effect codes, all applied
+ *     in order. Four effects is not padding: RedDevil is `[4,3,3,3]`.
+ *   * `fields[2] == 2` -- a ride. Sets mount state and ability switches from the ship table;
+ *     it does **not** grant items.
+ *   * `fields[2] in (97, 99)` -- Lucci. `98` is the alphabet counter.
+ *
+ * Two anti-patterns that would look reasonable and are wrong:
+ *   * applying pickup effects while mounted. A mounted player's pickup is assigned to the
+ *     pool and returns without touching stats (`sub_587F30`).
+ *   * "undoing" a stat when a carried item is scattered back onto the floor. The scatter
+ *     paths only release pool ownership; they never deduct from the bomber. Implementing an
+ *     inverse would desync against every real client.
+ */
+
+export type StatusFrames = number | null;
+
+/** The status effect table: effect code -> [name, duration in frames]; null = permanent. */
+export const EFFECT_STATUS: ReadonlyMap<number, readonly [string, StatusFrames]> = new Map([
+  [7, ['hollow', 244]], // sub_445DBB; also clears goggle
+  [8, ['skeleton0', 144]], // sub_445DEE
+  [9, ['skeleton1', 144]], // sub_445E0F
+  [10, ['moonwalk', 144]], // sub_44B139; reverses facing
+  [11, ['superman', 144]], // sub_445EA5
+  [12, ['greendevil', null]], // sub_4ED954: instant scatter, not a flag
+  [15, ['skate', null]], // sub_447A3C: roller = max_speed, permanent
+  [16, ['powershield', 244]], // sub_43841C
+  [17, ['goggle', 244]], // sub_445E51; also clears hollow
+  [19, ['camouflage', 244]], // sub_447B95
+]);
+
+/** One status frame. The client ticks at 60.06 Hz, so a frame is this many seconds. */
+export const STATUS_FRAME_SEC = 0.06;
+
+/** States a potion cures (`sub_44B38F`), and that a mount or death clears. */
+export const NEGATIVE_STATUS: ReadonlySet<string> = new Set(['skeleton0', 'skeleton1', 'moonwalk', 'slow']);
+
+/** `sub_585800` selector -> mount ability flag. */
+export const MOUNT_ABILITY_BY_SELECTOR: ReadonlyMap<number, string> = new Map([
+  [1, 'hover'],
+  [2, 'phase'],
+  [3, 'ride_flag3'],
+  [4, 'dash'],
+  [5, 'cannon'],
+]);
+
+/** `sub_587178` case 21: the local question-mark log caps at eight entries. */
+export const MAX_QMARK_RECORDS = 8;
+
+export const PICKUP_EFFECT_QUESTION_MARK = 21;
+export const TYPE_ID_RESCUE_COIN = 106;
+
+/** Item names that enable auto-refill, mapped to the cash item they refill from. */
+export const RIDE_AUTOFILL_BY_NAME: ReadonlyMap<string, number> = new Map([
+  ['item/itemturtle0', 110], // Item/ItemCan
+  ['item/itemoctopus0', 110], // Item/ItemCan
+  ['item/itemrailcar', 111], // Item/ItemMotor
+  ['item/itemairshipbroken', 109], // Item/ItemSpanner
+  ['item/itemkart', 127], // Nitro
+  ['item/itemkart0', 127], // Nitro
+  ['item/itemskeleton0', 88], // Item/ItemPotion
+  ['item/itemskeleton1', 88], // Item/ItemPotion
+]);
+
+/** The fields of an item record this module reads. */
+export interface PickupItem {
+  readonly typeId: number;
+  readonly name: string;
+  readonly fields: readonly number[];
+}
+
+/** The ship/ride stat table lookup shape, kept structural so `ItemCatalog` satisfies it. */
+export interface ShipTable {
+  get(shipId: number): readonly number[] | undefined;
+}
+
+export class PlayerLoadout {
+  charId = 0;
+  bombs = 1;
+  power = 1;
+  roller = 1;
+  maxBombs = 10;
+  maxPower = 7;
+  maxRoller = 7;
+  initBombs = 1;
+  initPower = 1;
+  shoe = false;
+  punch = false;
+  mountType = -1;
+  mountShip = 0;
+  mountHp = 0;
+  readonly mountAbilities = new Set<string>();
+  activeType = -1;
+  activeCount = 0;
+  /** Cash-inventory stock (`sub_45962A`); empty unless provisioned. */
+  readonly cashItems = new Map<number, number>();
+  /** `+48772`, enabled by `sub_4490D0` only when the cash stock is non-zero. */
+  autofillType = -1;
+  lucci = 0;
+  readonly flags = new Set<string>();
+  readonly statusUntil = new Map<string, number>();
+  readonly eventItems = new Map<string, number>();
+  qmarkCount = 0;
+
+  static fromBomber(attr: {
+    index: number;
+    maxBombs: number;
+    maxPower: number;
+    maxSpeed: number;
+    initBombs: number;
+    initPower: number;
+  }, charId?: number): PlayerLoadout {
+    const l = new PlayerLoadout();
+    l.charId = charId ?? attr.index;
+    l.maxBombs = Math.min(10, Math.max(1, attr.maxBombs));
+    l.maxPower = Math.max(1, attr.maxPower);
+    l.maxRoller = Math.max(1, attr.maxSpeed);
+    l.bombs = Math.max(1, Math.min(l.maxBombs, attr.initBombs));
+    l.power = Math.max(1, Math.min(l.maxPower, attr.initPower));
+    // Round-start reset (0x50A672) always sets the roller back to 1, not to a per-character
+    // starting speed -- the character's max_speed only caps how far it can grow.
+    l.roller = 1;
+    l.initBombs = l.bombs;
+    l.initPower = l.power;
+    return l;
+  }
+
+  /** Full revive: stats return to their starting values and every transient effect is gone. */
+  resetOnRevive(): void {
+    this.bombs = this.initBombs;
+    this.power = this.initPower;
+    this.roller = 1;
+    this.shoe = false;
+    this.punch = false;
+    this.mountType = -1;
+    this.mountShip = 0;
+    this.mountHp = 0;
+    this.mountAbilities.clear();
+    this.autofillType = -1;
+    this.flags.clear();
+    this.statusUntil.clear();
+  }
+
+  setStatus(name: string, frames: StatusFrames, now = 0): void {
+    this.flags.add(name);
+    if (frames !== null) this.statusUntil.set(name, now + frames * STATUS_FRAME_SEC);
+    else this.statusUntil.delete(name);
+  }
+
+  clearStatus(name: string): void {
+    this.flags.delete(name);
+    this.statusUntil.delete(name);
+  }
+
+  hasStatus(name: string, now?: number): boolean {
+    if (now !== undefined) expireStatus(this, now);
+    return this.flags.has(name);
+  }
+}
+
+/** CGOBomber::sub_4503B5 -> sub_438210: drop every timed status whose deadline passed. */
+export function expireStatus(loadout: PlayerLoadout, now: number): string[] {
+  const expired = [...loadout.statusUntil.entries()]
+    .filter(([, deadline]) => deadline <= now)
+    .map(([k]) => k)
+    .sort();
+  for (const k of expired) loadout.clearStatus(k);
+  return expired;
+}
+
+/** sub_44B38F (ItemPotion): clears the negative states. */
+export function cureNegative(loadout: PlayerLoadout): string[] {
+  const cured = [...NEGATIVE_STATUS].filter((k) => loadout.flags.has(k)).sort();
+  for (const k of cured) loadout.clearStatus(k);
+  return cured;
+}
+
+/**
+ * sub_5879E3 cat==2 plus sub_4490D0: mount a ride.
+ *
+ * The ship table supplies the mount's HP and up to five ability selectors. Mounting a second
+ * ride dismounts the first first -- otherwise the old abilities would leak into the new mount.
+ */
+export function mountRide(loadout: PlayerLoadout, item: PickupItem, ships?: ShipTable): string[] {
+  const changes: string[] = [];
+  if (loadout.mountType >= 0) dismountRide(loadout);
+  loadout.mountType = item.typeId;
+  loadout.mountShip = item.fields[3] ?? 0;
+  const ship = ships?.get(loadout.mountShip);
+  if (ship !== undefined) {
+    loadout.mountHp = Math.max(1, ship[0] ?? 0);
+    for (const sel of ship.slice(3, 8)) {
+      const ability = MOUNT_ABILITY_BY_SELECTOR.get(sel!);
+      if (ability !== undefined) {
+        loadout.mountAbilities.add(ability);
+        changes.push(`ride_${ability}=1`);
+      }
+    }
+  }
+  changes.push(`mount=${item.name}`);
+  // sub_4490D0 -> sub_4489CD. Auto-refill never conjures a free item: it only becomes active
+  // when the player's own cash inventory already holds the consumable.
+  const tid = RIDE_AUTOFILL_BY_NAME.get(item.name.toLowerCase());
+  if (tid !== undefined && (loadout.cashItems.get(tid) ?? 0) > 0) {
+    loadout.autofillType = tid;
+    changes.push(`autofill_enabled=${tid}`);
+  }
+  return changes;
+}
+
+/** sub_586DD8: clear the mount state and its ability switches. */
+export function dismountRide(loadout: PlayerLoadout): string[] {
+  if (loadout.mountType < 0 && loadout.mountShip === 0 && loadout.mountAbilities.size === 0) return [];
+  const old = loadout.mountType;
+  loadout.mountType = -1;
+  loadout.mountShip = 0;
+  loadout.mountHp = 0;
+  loadout.mountAbilities.clear();
+  loadout.autofillType = -1;
+  return [`dismount=${old}`];
+}
+
+export interface PickupResult {
+  readonly typeId: number;
+  readonly applied: boolean;
+  readonly changes: readonly string[];
+  /** `eff == 12`: the client runs sub_4ED954 and queues C->S 142. */
+  readonly greendevilScatter: boolean;
+}
+
+/**
+ * sub_587F30 + sub_5879E3 + sub_587178: apply one pickup to the mirror.
+ *
+ * `lucciMultiplier` is the map's Lucci rate (`a6 * a3` in sub_447E6C); it is not a constant.
+ */
+export function applyPickup(
+  loadout: PlayerLoadout,
+  item: PickupItem,
+  init: { ships?: ShipTable; now?: number; lucciMultiplier?: number } = {},
+): PickupResult {
+  const now = init.now ?? 0;
+  const lucciMultiplier = init.lucciMultiplier ?? 1;
+
+  // A mounted player's pickup is assigned to the pool and changes nothing (sub_587F30).
+  if (loadout.mountType >= 0) {
+    return { typeId: item.typeId, applied: false, changes: ['mounted_skip'], greendevilScatter: false };
+  }
+
+  const f = item.fields;
+  const activeCharges = f[1] ?? 0;
+  if (activeCharges > 0) {
+    // An active item replaces whatever is held; the charge count is fields[1].
+    loadout.activeType = item.typeId;
+    loadout.activeCount = activeCharges;
+    return { typeId: item.typeId, applied: true, changes: [`active=${item.name}x${activeCharges}`], greendevilScatter: false };
+  }
+
+  const cat = f[2] ?? 0;
+  if (cat === 1) {
+    const changes: string[] = [];
+    let greendevil = false;
+    for (const eff of f.slice(3, 7)) {
+      if (eff === 0 || eff === undefined) continue;
+      if (eff === 1) {
+        const nv = Math.min(loadout.maxBombs, loadout.bombs + 1);
+        if (nv !== loadout.bombs) {
+          loadout.bombs = nv;
+          changes.push(`bombs=${nv}`);
+        }
+      } else if (eff === 2) {
+        const nv = Math.min(loadout.maxPower, loadout.power + 1);
+        if (nv !== loadout.power) {
+          loadout.power = nv;
+          changes.push(`power=${nv}`);
+        }
+      } else if (eff === 3) {
+        const nv = Math.min(loadout.maxRoller, loadout.roller + 1);
+        if (nv !== loadout.roller) {
+          loadout.roller = nv;
+          changes.push(`roller=${nv}`);
+        }
+      } else if (eff === 4) {
+        if (!loadout.shoe) {
+          loadout.shoe = true;
+          changes.push('shoe=1');
+        }
+      } else if (eff === 5) {
+        if (!loadout.punch) {
+          loadout.punch = true;
+          changes.push('punch=1');
+        }
+      } else if (eff === 6) {
+        if (loadout.power !== loadout.maxPower) {
+          loadout.power = loadout.maxPower;
+          changes.push(`power=${loadout.power}(max)`);
+        }
+      } else if (eff === 12) {
+        greendevil = true;
+        changes.push('greendevil_scatter');
+      } else if (eff === 15) {
+        if (loadout.roller !== loadout.maxRoller) {
+          loadout.roller = loadout.maxRoller;
+          changes.push(`roller=${loadout.roller}(skate)`);
+        }
+        loadout.setStatus('skate', null, now);
+        changes.push('skate');
+      } else if (EFFECT_STATUS.has(eff)) {
+        const [name, frames] = EFFECT_STATUS.get(eff)!;
+        // hollow and goggle are mutually exclusive: gaining one clears the other.
+        if (eff === 7) loadout.clearStatus('goggle');
+        else if (eff === 17) loadout.clearStatus('hollow');
+        loadout.setStatus(name, frames, now);
+        changes.push(frames === null ? name : `${name}(${frames}f)`);
+        if (eff === 8 || eff === 9) {
+          const tid = RIDE_AUTOFILL_BY_NAME.get(item.name.toLowerCase());
+          if (tid !== undefined && (loadout.cashItems.get(tid) ?? 0) > 0) {
+            loadout.autofillType = tid;
+            changes.push(`autofill_enabled=${tid}`);
+          }
+        }
+      } else if (eff === PICKUP_EFFECT_QUESTION_MARK) {
+        // sub_587178 case 21: an event log entry only. It does not grant an item.
+        if (loadout.qmarkCount < MAX_QMARK_RECORDS) loadout.qmarkCount++;
+        changes.push(`qmark=${loadout.qmarkCount}`);
+      } else if (eff === 22) {
+        changes.push('basket_msg');
+      } else if (eff === 99) {
+        loadout.eventItems.set(item.name, (loadout.eventItems.get(item.name) ?? 0) + 1);
+        changes.push(`event=${item.name}`);
+      }
+    }
+    return { typeId: item.typeId, applied: changes.length > 0, changes, greendevilScatter: greendevil };
+  }
+
+  if (cat === 2) {
+    return { typeId: item.typeId, applied: true, changes: mountRide(loadout, item, init.ships), greendevilScatter: false };
+  }
+
+  if (cat === 97 || cat === 99) {
+    const delta = lucciMultiplier * (f[3] ?? 0);
+    const nv = Math.max(0, loadout.lucci + delta);
+    loadout.lucci = nv;
+    return { typeId: item.typeId, applied: true, changes: [`lucci=${nv}(${delta >= 0 ? '+' : ''}${delta})`], greendevilScatter: false };
+  }
+
+  if (cat === 98) {
+    // The alphabet counter: returns handled without touching stats.
+    loadout.eventItems.set(item.name, (loadout.eventItems.get(item.name) ?? 0) + 1);
+    return { typeId: item.typeId, applied: true, changes: [`alphabet=${item.name}`], greendevilScatter: false };
+  }
+
+  return { typeId: item.typeId, applied: false, changes: [], greendevilScatter: false };
+}
+
+/**
+ * The scatter paths' server-side hook.
+ *
+ * Intentionally a no-op. `sub_586BC9` (death), `sub_586C9A` (GreenDevil) and `sub_4EACF6`
+ * release *pool ownership* only; none of them deduct bombs/power/roller/shoe/punch/active
+ * charges/mount/Lucci from the bomber. Kept as an explicit, documented function so a future
+ * edit does not "restore symmetry" by inventing an inverse.
+ */
+export function releaseItem(_loadout: PlayerLoadout, _item: PickupItem): string[] {
+  return [];
+}
+
+/**
+ * sub_44E498: consume charges of the held active item, all or nothing.
+ *
+ * Partial consumption is the trap: returning true after spending half a request would let a
+ * two-charge item be used as if it had one.
+ */
+export function consumeActive(
+  loadout: PlayerLoadout,
+  allowedTypes?: ReadonlySet<number>,
+  count = 1,
+): boolean {
+  if (count <= 0 || loadout.activeType < 0 || loadout.activeCount < count) return false;
+  if (allowedTypes !== undefined && !allowedTypes.has(loadout.activeType)) return false;
+  loadout.activeCount -= count;
+  if (loadout.activeCount <= 0) {
+    loadout.activeType = -1;
+    loadout.activeCount = 0;
+  }
+  return true;
+}
