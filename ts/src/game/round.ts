@@ -14,10 +14,27 @@
  * received S->C 113 with the real map and then acked the load, and it will not start until
  * S->C 135 arrives. Sending 135 early leaves players on a blank loading screen.
  */
-import { computeBlast, cellKey, flameCells, type BlastBomb, type BlastMap, type BlastTileDirections } from './blast.ts';
+import {
+  computeBlast,
+  canStep,
+  cellKey,
+  flameCells,
+  GAME_DIRS,
+  type BlastBomb,
+  type BlastMap,
+  type BlastTileDirections,
+} from './blast.ts';
 import { PlayerLoadout, applyPickup, type PickupItem, type ShipTable } from './loadout.ts';
 import { planMapDrops, type DropPlan, type ItemCatalog } from './items.ts';
-import { blastDirs as tileBlastDirs, directional as tileDirectional, spawnPx, type MapData } from './map.ts';
+import {
+  blastDirs as tileBlastDirs,
+  directional as tileDirectional,
+  slideDirs as tileSlideDirs,
+  spawnPx,
+  walkDirs as tileWalkDirs,
+  type MapBox,
+  type MapData,
+} from './map.ts';
 import type { BomberCatalog } from './items.ts';
 
 /** How long a placed bomb waits before exploding, in milliseconds. */
@@ -27,6 +44,9 @@ export const BOMB_FUSE_MS = 2500;
  * throw across the map detonates mid-air.
  */
 export const THROWN_FUSE_MS = 3000;
+
+/** A box may be pushed once per this interval (sub_4EE0B1 needs ~5 frames of walking). */
+export const PUSH_INTERVAL_MS = 150;
 
 /** A re-arm from C->S 109 is clamped here: the reference never lets a client park a live bomb. */
 export const RE_FUSE_MAX_MS = 3000;
@@ -101,6 +121,10 @@ export class Round {
   private nextBombKey = 1;
   /** Client request id -> the bomb it created, for idempotent retransmissions. */
   private readonly bombsByRequest = new Map<number, PlacedBomb>();
+  /** Box template that has been pushed away from its map position, keyed by its new cell. */
+  private readonly movedBoxes = new Map<string, MapBox>();
+  /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
+  private readonly lastPushAt = new Map<number, number>();
   /** Cached passable-tile direction table, built once because it never changes mid-round. */
   private readonly passable: Map<string, BlastTileDirections>;
   private readonly blastMap: BlastMap;
@@ -400,6 +424,169 @@ export class Round {
   }
 
   /**
+   * C->S 110: push a movable box one cell.
+   *
+   * Movable is a *map* property (`d[2] != 0` on a box tile), not something the client gets to
+   * assert, and the objKey in the request must be the box that is actually there -- the request
+   * carries only one byte, so it is a cross-check rather than an identifier.
+   *
+   * The reference caps this at one push per 0.15 s (sub_4EE0B1 needs ~5 frames of walking into
+   * the box), which is what stops a client from sliding a box across the map in one batch.
+   */
+  pushBox(
+    slot: number,
+    req: { objKey: number; fromRow: number; fromCol: number; toRow: number; toCol: number },
+    now: number,
+  ): { objKey: number; fromRow: number; fromCol: number; toRow: number; toCol: number } | null {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive || player.trapped) return null;
+    const last = this.lastPushAt.get(slot);
+    if (last !== undefined && now - last < PUSH_INTERVAL_MS) throw new RoundError('pushing too fast');
+
+    const { fromRow, fromCol, toRow, toCol } = req;
+    if (!this.inBounds(fromRow, fromCol) || !this.inBounds(toRow, toCol)) {
+      throw new RoundError('push out of bounds');
+    }
+    // Exactly one step, so a diagonal is not a push.
+    if (Math.abs(toRow - fromRow) + Math.abs(toCol - fromCol) !== 1) {
+      throw new RoundError('push target is not adjacent');
+    }
+    const dir = GAME_DIRS.findIndex(([dr, dc]) => fromRow + dr === toRow && fromCol + dc === toCol);
+    if (dir < 0) throw new RoundError('push direction unknown');
+
+    const fromKey = cellKey(fromRow, fromCol);
+    const toKey = cellKey(toRow, toCol);
+    const box = this.drops.boxItems.get(fromKey);
+    if (box === undefined) throw new RoundError('no box on that cell');
+    const template = this.map.boxes.get(fromKey);
+    if (template === undefined || !template.movable) throw new RoundError('box is not movable');
+    if (template.objKey !== req.objKey) {
+      throw new RoundError(`objKey mismatch: box is ${template.objKey}, client claimed ${req.objKey}`);
+    }
+    // The pusher has to be standing next to the box, not signalling it from across the map.
+    if (Math.abs(player.row - fromRow) + Math.abs(player.col - fromCol) > 1) {
+      throw new RoundError('player is not adjacent to the box');
+    }
+    if (this.isSolid(toRow, toCol)) throw new RoundError('push target is blocked');
+    if (this.bombsAt(toRow, toCol).length > 0) throw new RoundError('push target has a bomb');
+    for (const p of this.players.values()) {
+      if (p.alive && p.row === toRow && p.col === toCol) throw new RoundError('push target has a player');
+    }
+    if (!this.canWalk(fromRow, fromCol, dir)) throw new RoundError('passable tile refuses the push');
+
+    // The pre-assigned drop travels with the box, which is why it is keyed by cell and has to
+    // be moved rather than looked up again on arrival.
+    this.drops.boxItems.delete(fromKey);
+    this.drops.boxItems.set(toKey, box);
+    this.movedBoxes.delete(fromKey);
+    this.movedBoxes.set(toKey, template);
+    this.lastPushAt.set(slot, now);
+    return { objKey: req.objKey, fromRow, fromCol, toRow, toCol };
+  }
+
+  /**
+   * Last free cell a kicked or thrown bomb reaches along `direction` (sub_442948 / sub_4428F7).
+   *
+   * Sliding uses the `d[2]` mask, not the blast mask: a one-way tile stops a bomb even where a
+   * flame would pass, and the *entry* direction is checked against the reverse bit of the tile
+   * it moves onto.
+   */
+  slideDestination(bomb: PlacedBomb, direction: number): { row: number; col: number } {
+    if (direction < 0 || direction > 3) return { row: bomb.row, col: bomb.col };
+    const [dr, dc] = GAME_DIRS[direction]!;
+    let row = bomb.row;
+    let col = bomb.col;
+    for (;;) {
+      if (!this.canSlide(row, col, direction)) break;
+      const nr = row + dr;
+      const nc = col + dc;
+      if (!this.inBounds(nr, nc)) break;
+      if (this.isSolid(nr, nc)) break;
+      if (!this.canSlideFrom(nr, nc, direction)) break;
+      if (this.bombsAt(nr, nc).some((b) => b !== bomb)) break;
+      row = nr;
+      col = nc;
+    }
+    return { row, col };
+  }
+
+  private canSlide(row: number, col: number, direction: number): boolean {
+    const tile = this.passable.get(cellKey(row, col));
+    if (tile === undefined || !tile.directional) return true;
+    return (tile.slideDirs ?? [true, true, true, true])[direction]!;
+  }
+
+  private canSlideFrom(row: number, col: number, direction: number): boolean {
+    const tile = this.passable.get(cellKey(row, col));
+    if (tile === undefined || !tile.directional) return true;
+    return (tile.slideDirs ?? [true, true, true, true])[direction ^ 2]!;
+  }
+
+  /**
+   * C->S 112: kick a bomb the player is standing next to.
+   *
+   * The client sends only the bomb's cell, not a direction: the reference infers it from the
+   * offset between the player and the bomb (and from sub-cell pixels when they overlap). A kick
+   * requires shoe or superman, and the cell the kick would push into must not be solid.
+   */
+  kickBomb(
+    slot: number,
+    req: { row: number; col: number },
+    now: number,
+  ): { direction: number; bomb: PlacedBomb; from: { row: number; col: number }; rest: { row: number; col: number } } | null {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive || player.trapped) return null;
+    // sub_447AAF / sub_586528: kicking needs shoe, superman or a ride ability, and is
+    // refused while phased (a phased player is passing through objects, not touching them).
+    if (!player.loadout.shoe && !player.loadout.hasStatus('superman', now)) return null;
+    if (player.loadout.hasStatus('phase', now)) return null;
+    const bombs = this.bombsAt(req.row, req.col);
+    const bomb = bombs[0];
+    if (bomb === undefined) return null;
+
+    let dr = req.row - player.row;
+    let dc = req.col - player.col;
+    if (dr === 0 && dc === 0) return null;
+    // Prefer the larger axis; ties go horizontal, matching the reference's comparison order.
+    let direction: number;
+    if (Math.abs(dc) >= Math.abs(dr) && dc !== 0) direction = dc > 0 ? 2 : 0;
+    else direction = dr > 0 ? 3 : 1;
+
+    const [sdr, sdc] = GAME_DIRS[direction]!;
+    if (this.isSolid(req.row + sdr, req.col + sdc)) return null;
+
+    const rest = this.slideDestination(bomb, direction);
+    const from = { row: bomb.row, col: bomb.col };
+    if (rest.row !== from.row || rest.col !== from.col) {
+      // A bomb that actually slides gets a fresh fuse, which is why a kicked bomb cannot be
+      // used to blow a hole immediately.
+      bomb.explodeAt = now + BOMB_FUSE_MS;
+    }
+    bomb.row = rest.row;
+    bomb.col = rest.col;
+    return { direction, bomb, from, rest };
+  }
+
+  /** The movable box currently on a cell, following pushes; undefined if there is none. */
+  boxAt(row: number, col: number): MapBox | undefined {
+    const key = cellKey(row, col);
+    return this.movedBoxes.get(key) ?? this.map.boxes.get(key);
+  }
+
+  private inBounds(row: number, col: number): boolean {
+    return row >= 0 && row < this.height && col >= 0 && col < this.width;
+  }
+
+  private isSolid(row: number, col: number): boolean {
+    const key = cellKey(row, col);
+    return this.map.staticCells.has(key) || this.objectBlockers().has(key);
+  }
+
+  private canWalk(row: number, col: number, direction: number): boolean {
+    return canStep(row, col, direction, { map: this.map, passable: this.passable, mask: 'walk' }) !== null;
+  }
+
+  /**
    * Move a player one cell, refusing walls, unbroken boxes and off-grid steps.
    *
    * The client predicts its own movement, so this is a *check*, not a source of truth: a
@@ -436,7 +623,12 @@ function buildPassableTable(map: MapData): Map<string, BlastTileDirections> {
   const out = new Map<string, BlastTileDirections>();
   for (const [key, info] of map.passableTiles) {
     if (!tileDirectional(info)) continue;
-    out.set(key, { directional: true, blastDirs: tileBlastDirs(info) });
+    out.set(key, {
+      directional: true,
+      blastDirs: tileBlastDirs(info),
+      walkDirs: tileWalkDirs(info),
+      slideDirs: tileSlideDirs(info),
+    });
   }
   return out;
 }

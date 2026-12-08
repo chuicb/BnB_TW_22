@@ -55,6 +55,10 @@ export interface BlastMap {
 export interface BlastTileDirections {
   /** sub_45E8E0: `d[3]`, gating flame rays. Only meaningful for directional passable tiles. */
   readonly blastDirs: DirMask;
+  /** sub_45E7FC: `d[1]`, gating player walking. */
+  readonly walkDirs?: DirMask;
+  /** sub_45E86E: `d[2]`, gating bomb sliding and throwing. */
+  readonly slideDirs?: DirMask;
   readonly directional: boolean;
 }
 
@@ -100,12 +104,13 @@ export interface StepContext {
 }
 
 function dirsOf(tile: BlastTileDirections, mask: 'blast' | 'slide' | 'walk'): DirMask {
-  // Only the blast mask is needed for blasts; the other two exist because the same helper
-  // serves bomb sliding and player walking in the reference.
+  // sub_45E8E0 / sub_45E86E / sub_45E7FC read three different dword slots of the same passable
+  // tile: `d[3]` flames, `d[2]` bomb sliding, `d[1]` player walking. Collapsing the last two to
+  // "all open" silently let a bomb slide through a Line01 one-way tile and let a player walk
+  // through tiles whose whole purpose is to restrict that direction.
   if (mask === 'blast') return tile.blastDirs;
-  // Slide and walk masks live on the same tile object but are not modelled here; treating
-  // them as open is correct for blast resolution and never reached from this module.
-  return ALL_DIRS;
+  if (mask === 'slide') return tile.slideDirs ?? ALL_DIRS;
+  return tile.walkDirs ?? ALL_DIRS;
 }
 
 /**

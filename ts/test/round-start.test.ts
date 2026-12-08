@@ -11,7 +11,15 @@ import { parseFrame } from '../src/wire/frame.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../src/protocol/ip.ts';
 import { PacketReader } from '../src/wire/packet.ts';
 import { SocketCipherState } from '../src/wire/socket-state.ts';
-import { ROUND_START_CANDIDATES, bombBatch, bombPlaced, itemPickedUp, roundStart } from '../src/server/packets.ts';
+import {
+  ROUND_START_CANDIDATES,
+  bombBatch,
+  bombKicked,
+  bombPlaced,
+  itemPickedUp,
+  pushedObject,
+  roundStart,
+} from '../src/server/packets.ts';
 import { Session } from '../src/server/session.ts';
 
 interface Sent {
@@ -307,6 +315,40 @@ describe('S->C 141', () => {
     expect(r.u8()).toBe(2); // typeId
     expect(r.u8()).toBe(1); // multiplier, clamped
     expect(r.u8()).toBe(0); // pcroom
+    expect(r.remaining).toBe(0);
+  });
+});
+
+describe('S->C 139', () => {
+  test('slot and action share one byte: low nibble slot, high nibble action', () => {
+    const { session, sent } = capture();
+    bombKicked(session, { slot: 3, act: 2, bombKey: 0x1234, row: 7, col: 9 });
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(0x23); // act 2 (right) | slot 3
+    expect(r.u16()).toBe(0x1234);
+    expect(r.u8()).toBe(7);  // row
+    expect(r.u8()).toBe(9);  // col
+    expect(r.remaining).toBe(0);
+  });
+
+  test('an act above 3 is the throw/punch path and still fits the nibble', () => {
+    const { session, sent } = capture();
+    bombKicked(session, { slot: 1, act: 5, bombKey: 1, row: 0, col: 0 });
+    expect(sent[0]!.reader.u8()).toBe(0x51);
+  });
+});
+
+describe('S->C 140', () => {
+  test('six u8 fields, slot last', () => {
+    const { session, sent } = capture();
+    pushedObject(session, { objKey: 1, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3, slot: 4 });
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(1); // objKey
+    expect(r.u8()).toBe(6); // fromRow
+    expect(r.u8()).toBe(2); // fromCol
+    expect(r.u8()).toBe(6); // toRow
+    expect(r.u8()).toBe(3); // toCol
+    expect(r.u8()).toBe(4); // slot
     expect(r.remaining).toBe(0);
   });
 });

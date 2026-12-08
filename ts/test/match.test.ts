@@ -12,6 +12,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
+import type { Round } from '../src/game/round.ts';
 import { Client, loginToChannel } from './harness.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -73,24 +74,17 @@ function ready(cli: Client, slot: number): void {
 }
 
 /** Ack the map load the way the client does after S->C 182. */
-interface DropShape {
-  instId: number;
-  typeId: number;
-}
-
-/** The server's per-room match state, for tests that need to inspect or seed the world. */
-function gamesOf(roomId: number) {
-  const games = (server!.games as unknown as {
-    games: Map<number, {
-      round: {
-        drops: { groundItems: Map<string, DropShape> };
-        players: Map<number, { row: number; col: number }>;
-      } | null;
-    }>;
-  }).games;
+/**
+ * The server's per-room match state, for tests that need to inspect or seed the world.
+ *
+ * `GameChannels` keeps this private on purpose -- only the match layer should be able to reach
+ * into a round -- so the test asserts the shape it needs rather than widening the real type.
+ */
+function gamesOf(roomId: number): { round: Round } {
+  const games = (server!.games as unknown as { games: Map<number, { round: Round | null }> }).games;
   const g = games.get(roomId);
   if (g === undefined || g.round === null) throw new Error(`room ${roomId} has no round`);
-  return g as { round: NonNullable<typeof g.round> };
+  return { round: g.round };
 }
 
 function ackLoad(cli: Client): void {
@@ -460,6 +454,42 @@ describe('C->S 111 / S->C 141 over the wire', () => {
     expect(chief.has(141)).toBe(false);
     expect(guest.has(141)).toBe(false);
     expect(game.round.drops.groundItems.has(`${p.row},${p.col}`)).toBe(true);
+    chief.end();
+    guest.end();
+  });
+});
+
+describe('C->S 112 / S->C 139 over the wire', () => {
+  test('a kick reaches every member, the kicker included', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'kickA');
+    const guest = await joinRoom(ports, 'kickB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    const g = gamesOf(server!.channelDispatcher.lobby.all()[0]!.roomId);
+    const round = g.round;
+    // Slot 0 spawns at (11, 13); (11, 12) is a free neighbour. Give the player a shoe and a
+    // bomb, then kick it.
+    const p = round.players.get(0)!;
+    p.loadout.shoe = true;
+    const bomb = round.placeBomb({ bombKey: 1, ownerSlot: 0, row: 11, col: 12, power: 1 }, 0);
+
+    chief.send(new PacketWriter(112, 2).u8(0).u8(11).u8(12));
+    const { pkt } = await guest.until(139);
+    const { pkt: own } = await chief.until(139);
+    expect(own.payload.length).toBe(pkt.payload.length);
+
+    const r = new PacketReader(pkt.payload, 3);
+    const slotAct = r.u8();
+    expect(slotAct & 0x0f).toBe(0);              // kicker slot
+    expect(slotAct >> 4).toBeLessThanOrEqual(3); // a kick direction, not a throw
+    expect(r.u16()).toBe(bomb.bombKey);
+    r.u8(); r.u8();                              // rest cell
     chief.end();
     guest.end();
   });

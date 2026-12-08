@@ -19,6 +19,7 @@ import { makeLoadout, Round, RoundError, type PlacedBomb } from '../game/round.t
 import type { MapData } from '../game/map.ts';
 import {
   bombBatch,
+  bombKicked,
   bombPlaced,
   itemPickedUp,
   ghostDissolve,
@@ -27,6 +28,7 @@ import {
   mapLoad,
   mapSelected,
   playerLoadDone,
+  pushedObject,
   roundStart,
   type SlotSpawn,
 } from './packets.ts';
@@ -484,6 +486,56 @@ export class GameChannels {
         award,
       });
     }
+    return true;
+  }
+
+  /**
+   * C->S 112: kick a bomb. S->C 139 goes to everyone, the kicker included, because neither the
+   * kicker nor its peers ran the slide locally.
+   */
+  kickBomb(room: Room, session: Session, req: { row: number; col: number }): boolean {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return false;
+    const now = this.deps.now();
+    const kicked = g.round.kickBomb(session.slot, req, now);
+    if (kicked === null) return false;
+    // Kicking grants C->S 109 authority over that bomb for the next few seconds.
+    this.noteBombTouch(room, kicked.bomb.bombKey, session.slot, now);
+    for (const m of room.all()) {
+      bombKicked(m.session, {
+        slot: session.slot,
+        act: kicked.direction,
+        bombKey: kicked.bomb.bombKey,
+        row: kicked.rest.row,
+        col: kicked.rest.col,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * C->S 110: push a movable box. S->C 140 goes to everyone, the pusher included, since the
+   * client does not predict pushes.
+   */
+  pushBox(
+    room: Room,
+    session: Session,
+    req: { objKey: number; fromRow: number; fromCol: number; toRow: number; toCol: number },
+  ): boolean {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return false;
+    let pushed;
+    try {
+      pushed = g.round.pushBox(session.slot, req, this.deps.now());
+    } catch (err) {
+      if (err instanceof RoundError) {
+        this.deps.log(`[${session.peer}] op110 rejected: ${err.message}`);
+        return false;
+      }
+      throw err;
+    }
+    if (pushed === null) return false;
+    for (const m of room.all()) pushedObject(m.session, { ...pushed, slot: session.slot });
     return true;
   }
 

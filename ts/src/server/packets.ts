@@ -613,6 +613,48 @@ export function itemPickedUp(
 }
 
 /**
+ * S->C 139 bomb kick/throw (sub_4EC6AE): `u8 slot|(act<<4), u16 bombKey, u8 row, u8 col`.
+ *
+ * `act` 0..3 is the kick direction (sub_4425CF); 4 and above is the thrown/punch path
+ * (sub_442542 with `act - 4`). `row`/`col` are where the bomb is *now*, so a client that
+ * predicted a different rest cell corrects it from this packet.
+ */
+export function bombKicked(
+  session: Session,
+  init: { slot: number; act: number; bombKey: number; row: number; col: number },
+): void {
+  session.send(
+    new PacketWriter(139, S2C_MODE)
+      .u8(((init.act & 0x0f) << 4) | (init.slot & 0x0f))
+      .u16(init.bombKey & 0xffff)
+      .u8(init.row & 0xff)
+      .u8(init.col & 0xff),
+  );
+}
+
+/**
+ * S->C 140 pushed ground object (sub_4EC806): six u8 fields.
+ *
+ * The sender is included because C->S 110 is *not* executed locally -- unlike bomb placement,
+ * there is no client prediction of a push, so a packet that skipped the sender would leave its
+ * own box in the old cell.
+ */
+export function pushedObject(
+  session: Session,
+  init: { objKey: number; fromRow: number; fromCol: number; toRow: number; toCol: number; slot: number },
+): void {
+  session.send(
+    new PacketWriter(140, S2C_MODE)
+      .u8(init.objKey & 0xff)
+      .u8(init.fromRow & 0xff)
+      .u8(init.fromCol & 0xff)
+      .u8(init.toRow & 0xff)
+      .u8(init.toCol & 0xff)
+      .u8(init.slot & 0xff),
+  );
+}
+
+/**
  * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
  *
  * The server spawns one "Game/Ghost" object per player slot when the round starts. They are

@@ -61,6 +61,11 @@ export class GameAssets {
     return this.templates;
   }
 
+  /** Every map name, in archive order (index == map id). */
+  names(): readonly string[] {
+    return this.mapNames.map((m) => m.name);
+  }
+
   /** Load by client-facing name (`Village00`, with or without `.i16`). */
   mapByName(name: string): MapData | null {
     const wanted = name.toLowerCase().replace(/\.i16$/, '');

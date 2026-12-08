@@ -348,6 +348,37 @@ export class ChannelDispatcher implements Dispatcher {
         this.games.pickUpItem(room, session, { instId, typeId });
         return;
       }
+      case 110: {
+        // Push a ground object: u8 objKey, u8 fromRow, u8 fromCol, u8 toRow, u8 toCol, u8 slot.
+        const objKey = r.u8();
+        const fromRow = r.u8();
+        const fromCol = r.u8();
+        const toRow = r.u8();
+        const toCol = r.u8();
+        const reqSlot = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if (reqSlot !== session.slot) {
+          this.log(`[${session.peer}] op110 slot spoof req=${reqSlot} actual=${session.slot}`);
+          return;
+        }
+        this.games.pushBox(room, session, { objKey, fromRow, fromCol, toRow, toCol });
+        return;
+      }
+      case 112: {
+        // Kick a bomb: u8 slot, u8 row, u8 col. Row comes before col (sub_4E8C5B).
+        const reqSlot = r.u8();
+        const row = r.u8();
+        const col = r.u8();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if (reqSlot !== session.slot) {
+          this.log(`[${session.peer}] op112 slot spoof req=${reqSlot} actual=${session.slot}`);
+          return;
+        }
+        this.games.kickBomb(room, session, { row, col });
+        return;
+      }
       case 16: {
         this.handleChat(session, r);
         return;

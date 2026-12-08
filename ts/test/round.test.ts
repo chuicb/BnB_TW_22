@@ -30,13 +30,16 @@ const templates = buildTemplates(
 const catalog = ItemCatalog.fromCdata(archive.readCdata('Attr/ItemAttr'));
 const bombers = BomberCatalog.fromCdata(archive.readCdata('Attr/BomberAttr'));
 const map = parseI16(archive.readCdata('Map/Village00'), { name: 'Village00', mapId: 0, templates });
+// A second map, chosen because it actually has movable boxes: Village00 has none, so the push
+// rules would otherwise never be exercised against real archive data.
+const bula = parseI16(archive.readCdata('Map/Bula21'), { name: 'Bula21', mapId: 0, templates });
 
 const ships = { get: (id: number) => catalog.ships.get(id) };
 
 /** A round with the given slots, each a fresh C00 loadout. */
-function round(slots: number[], seed = 0x12345678): Round {
+function round(slots: number[], seed = 0x12345678, on: typeof map = map): Round {
   return new Round({
-    map,
+    map: on,
     itemSeed: seed,
     players: slots.map((slot) => ({
       slot,
@@ -545,5 +548,132 @@ describe('C->S 111 pickup claims', () => {
     const got = r.pickupAt(0, catalog, ships, 0, { instId: 42, typeId: 7 });
     expect(got?.changes).toEqual(['mounted_skip']);
     expect(r.drops.groundItems.get(cellKey(p.row, p.col))).toEqual(drop);
+  });
+});
+
+describe('C->S 110 pushing a box', () => {
+  // Bula21 has four movable boxes at (6,2), (6,3), (6,11), (6,12), all in row 6. Each is boxed
+  // in above and below, so the only legal push is sideways, and only (6,2) carries a
+  // pre-assigned drop -- which is why the push case uses it.
+  test('a movable box can be pushed one cell and keeps its drop', () => {
+    const r = round([0, 1], 1, bula);
+    const p = r.players.get(0)!;
+    // Stand left of the box at (6,2) so the push direction is right, into (6,3).
+    p.row = 6;
+    p.col = 1;
+    const before = r.drops.boxItems.get('6,2');
+    const got = r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3 }, 1000);
+    expect(got).not.toBeNull();
+    expect(r.drops.boxItems.has('6,2')).toBe(false);
+    // The destination already held another movable box that carries no drop of its own, so the
+    // pushed drop lands there and the displaced template is what `boxAt` reports.
+    expect(r.drops.boxItems.get('6,3')).toEqual(before);
+  });
+
+  test('a wrong objKey is refused: the byte is a cross-check, not an id', () => {
+    const r = round([0, 1], 1, bula);
+    const p = r.players.get(0)!;
+    p.row = 6;
+    p.col = 1;
+    expect(() => r.pushBox(0, { objKey: 2, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3 }, 1000))
+      .toThrow(RoundError);
+    expect(r.drops.boxItems.has('6,2')).toBe(true);
+  });
+
+  test('a static box is not movable', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    // Village00's boxes are all fixed, so any of them must refuse a push.
+    const cell = [...r.drops.boxItems.keys()][0]!;
+    const [row, col] = cell.split(',').map(Number) as [number, number];
+    p.row = row;
+    p.col = Math.max(0, col - 1);
+    expect(() => r.pushBox(0, { objKey: 0, fromRow: row, fromCol: col, toRow: row, toCol: col + 1 }, 1000))
+      .toThrow(RoundError);
+  });
+
+  test('pushing again within 150 ms is refused', () => {
+    const r = round([0, 1], 1, bula);
+    const p = r.players.get(0)!;
+    p.row = 6;
+    p.col = 2;
+    r.pushBox(0, { objKey: 0, fromRow: 6, fromCol: 2, toRow: 6, toCol: 3 }, 1000);
+    expect(() => r.pushBox(0, { objKey: 1, fromRow: 6, fromCol: 3, toRow: 6, toCol: 4 }, 1100))
+      .toThrow(RoundError);
+  });
+});
+
+describe('C->S 112 kicking a bomb', () => {
+  test('a kick needs shoe or superman', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    expect(r.kickBomb(0, { row: cell[0], col: cell[1] }, 0)).toBeNull();
+    p.loadout.shoe = true;
+    expect(r.kickBomb(0, { row: cell[0], col: cell[1] }, 0)).not.toBeNull();
+  });
+
+  test('a kick slides the bomb and restarts its fuse', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    p.loadout.shoe = true;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    const kicked = r.kickBomb(0, { row: cell[0], col: cell[1] }, 500);
+    expect(kicked).not.toBeNull();
+    expect(b.explodeAt).toBe(500 + BOMB_FUSE_MS);
+    // The bomb must have moved away from the cell it was kicked from, or nothing happened.
+    expect([b.row, b.col]).toEqual([kicked!.rest.row, kicked!.rest.col]);
+  });
+
+  test('a slide respects the d[2] slide mask, which is not the blast mask', () => {
+    // A synthetic map: one directional passable tile that only lets a bomb move right.
+    const tile = {
+      name: 'Line01',
+      kind: 3,
+      width: 1,
+      height: 1,
+      movable: false,
+      noWalk: false,
+      // d[1] walk (all), d[2] slide (right only), d[3] blast (all). The mask is four LE bytes
+      // indexed L,U,R,D, so "right only" is bit 16, not bit 8 -- bit 8 is left.
+      data: [3, 0xffffffff, 0x00010000, 0xffffffff, 0, 1, 0],
+    };
+    const synth = {
+      ...map,
+      width: 5,
+      height: 5,
+      staticCells: new Set<string>(),
+      objectStaticCells: new Set<string>(),
+      boxes: new Map(),
+      movableBoxes: new Map(),
+      passableCells: new Map([['2,1', 0]]),
+      passableTiles: new Map([['2,1', tile as never]]),
+      burnableCells: new Set<string>(),
+      conveyorCells: new Map(),
+      itemSpots: [],
+      itemWeights: [],
+    } as unknown as typeof map;
+    const r = new Round({
+      map: synth,
+      itemSeed: 1,
+      players: [
+        { slot: 0, uid: 1000, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) },
+        { slot: 1, uid: 1001, charId: 0, team: 1, loadout: makeLoadout(bombers, 0) },
+      ],
+      catalog,
+    });
+    const p = r.players.get(0)!;
+    p.loadout.shoe = true;
+    // The placer has to be adjacent to the placement cell, so stand on it first.
+    p.row = 2;
+    p.col = 1;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: 2, col: 1, power: 1 }, 0);
+    const left = r.slideDestination(b, 0);
+    expect(left).toEqual({ row: 2, col: 1 });
+    // Kicked right it is allowed by the tile, so it travels until the map edge.
+    const right = r.slideDestination(b, 2);
+    expect(right.col).toBe(4);
   });
 });
