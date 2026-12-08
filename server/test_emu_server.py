@@ -1674,7 +1674,10 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         orig = emu.Session.send_body
 
         def recorder(self, body, mode=2, is_connect=False):
-            op = body[0] if is_connect else struct.unpack_from(">H", body, 0)[0]
+            # `body` already carries the scalar XOR for modes 1..3; decode it the same way
+            # the receiver will, instead of assuming a plain big-endian prefix.
+            op = (bc.decode_u8(body[:1], mode) if is_connect
+                  else bc.decode_u16(body[:2], mode))
             emitted[op] = emitted.get(op, 0) + 1
             return orig(self, body, mode, is_connect)
 

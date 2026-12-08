@@ -280,7 +280,10 @@ class Session:
             transport.abort()
             return
         frame = bc.build_frame(body, mode, self.crypto, is_connect=is_connect)
-        op = body[0] if is_connect else struct.unpack_from(">H", body, 0)[0]
+        # `body` already went through the scalar-XOR writers for modes 1..3, so the leading
+        # opcode must be read back through the matching decoder.
+        op = (bc.decode_u8(body[:1], mode) if is_connect
+              else bc.decode_u16(body[:2], mode))
         LOG.debug("[%s/%s] S->C op=%d (0x%02X) mode=%d %s ctrS_next=%d len=%d",
                   self.peer, self.role, op, op, mode, "connect" if is_connect else "normal",
                   self.crypto.ctr_s, len(frame))
@@ -3187,8 +3190,13 @@ class BnBServer:
             if iid is not None:
                 room.picked_items.add(iid)
                 room.items.pop(iid, None)
-        echo = bytes([row, col, ((slot & 0x0F) << 4) | direction])
-        self._room_send(room, 154, lambda w, _m: w.raw(echo))
+        # S->C 154 is read by CGameStage::sub_4F672F case 154 -> sub_4ECD11 as THREE separate
+        # single-byte fields (three consecutive sub_6974B0 calls), not as one raw block. Writing
+        # them through raw() packed the first two bytes into one 0xA569-XOR'd u16, which the
+        # client's byte reader would then return as 0xF9/0x31 instead of 2/6.
+        self._room_send(room, 154,
+                        lambda w, _m: w.u8(row).u8(col)
+                                       .u8(((slot & 0x0F) << 4) | direction))
         LOG.info("[room %d] op123 Drill -> S->C 154 slot=%d box=(%d,%d) destroyed=%s rem_hp=%d drop=%s",
                  room.room_id, slot, row, col, destroyed, rem_hp,
                  (drop.inst_id, drop.type_id) if drop is not None else None)
@@ -5010,7 +5018,10 @@ class ProtocolTestClient:
 
     def send(self, w: bc.PacketWriter) -> None:
         assert self.writer is not None
-        op = struct.unpack_from(">H", w.body(), 0)[0] if not w.is_connect else w.body()[0]
+        # w.opcode is the logical opcode; w.body() has the scalar XOR baked in for modes 1..3,
+        # so re-decoding it here would double-XOR (this used to read a plain BE u16 and quietly
+        # worked only because mode 3 was (wrongly) left un-XOR'd).
+        op = w.opcode & (0xFF if w.is_connect else 0xFFFF)
         enter_lobby = op == 78 and self.stage in (12, 13)
         self.writer.write(w.build(self.crypto))
         if enter_lobby:
@@ -5030,15 +5041,19 @@ class ProtocolTestClient:
             raise AssertionError(
                 f"REAL-CLIENT STAGE DROP: S->C {pkt.opcode} arrived in a TCP batch dispatched as "
                 f"stage {st} (client next_stage={self.next_stage}); CA.exe would discard it!")
+        # Payload fields are read through CPacketReader::sub_696670 / sub_6966B0, which apply
+        # the scalar XOR for every mode except 0, so byte 0 of the *wire* payload is not the
+        # logical first field. Decode it before branching on its value.
         p = pkt.payload
+        first = bc.decode_u8(p[:1], pkt.mode) if p else None
         if pkt.opcode == 13:
             # vtbl+192 -> CSelectServerStage::sub_56A9DA -> CStage::sub_4B96B1 -> stage 11
             self.next_stage = 11
-        elif pkt.opcode in (79, 80) and p and p[0] == 0:
+        elif pkt.opcode in (79, 80) and first == 0:
             self.next_stage = 12
         elif pkt.opcode == 113:
             self.next_stage = 13
-        elif pkt.opcode == 153 and p and p[0] != 3:
+        elif pkt.opcode == 153 and first is not None and first != 3:
             self.next_stage = 12
         elif pkt.opcode == 135:
             self.next_stage = 13
@@ -5082,7 +5097,12 @@ class ProtocolTestClient:
             got = r.u8()
             if (got & 0xF0) != want:
                 continue
-            return bc.PacketReader(bytes([got]) + bytes(r.raw(r.remaining)), self.s2c_mode)
+            # Rewind to 0 and hand back a fresh cursor over the SAME wire bytes: `got` came from
+            # decoding wire[0], so re-encoding it with the mode-aware primitive restores the
+            # original byte and keeps the tail's encoding consistent. Splicing a decoded byte
+            # onto raw wire bytes is what broke this before.
+            return bc.PacketReader(bc.encode_u8(got, self.s2c_mode) + r.data[r.pos:],
+                                   self.s2c_mode)
 
     async def expect(self, opcode: int) -> Tuple[bc.DecodedPacket, bc.PacketReader]:
         while True:

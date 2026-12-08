@@ -1,0 +1,16 @@
+{
+  "name": "bnb-tw-server",
+  "version": "0.1.0",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "self-test": "bun run src/selftest.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "7.1.1-rc"
+  }
+}

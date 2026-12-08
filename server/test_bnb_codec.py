@@ -79,10 +79,28 @@ class TestPrimitivesAndCiphers(unittest.TestCase):
             XOR_U64  0x71B18589  sub_669280: bytes 4..7 are XOR'd, low half passes through
             ROLL_INIT_XOR 0x53351D9C  sub_695B00: v7 = a4 ^ 0x53351D9C
 
-        Note the asymmetry this pins on purpose: uses_scalar_xor is True only for modes 1 and
-        2. Mode 3 leaves u8/u16/u32/raw plain (like mode 0) while still rolling-XORing the
-        body and CRC8-ing the tail, and the client only ever builds CSendPacket objects with
-        length-mode 2, so nothing on the wire needs mode-3 scalar XOR.
+        Mode membership comes straight from the instruction-level branch that every typed
+        writer and reader in CA.exe performs:
+
+            v6 = mode;
+            if (v6 != 0) { if ((unsigned) (v6 - 1) <= 2) <XOR variant>; else <plain>; }
+            else <plain>;
+
+        so modes 1, 2 AND 3 XOR, and only mode 0 is plain.  Evidence, all read out of the dump:
+
+          writers  u8  sub_695FE0   u16 sub_696070   u32 sub_696100   u64 sub_696190
+                   raw sub_696210 -> sub_6692F0 (4/2/1 byte blocks)
+          readers  u8  sub_6974B0   u16 sub_6966B0   u32 sub_6966F0   u64 sub_6967D0
+                   raw sub_696770 -> sub_669490 (4/2/1 byte blocks)
+          connect  op  sub_6969C0/6969F0 for the writer, sub_6963B0 for the reader
+
+        The frame codec corroborates it: sub_695E20 case 3 writes the length with
+        sub_669250 (XOR_U32), exactly as case 2 writes it with sub_669230 (XOR_U16), and
+        both cases decrypt the body with the same sub_695B00 rolling cipher.
+
+        An earlier revision of this test asserted the opposite for mode 3 ("spec table").
+        That belief made mode 3 differ from mode 2 in the length field *and* in every
+        field encoding, which no single wire path can read back. It is corrected here.
         """
         self.assertEqual(bc.XOR_U8, 0x5A)
         self.assertEqual(bc.XOR_U16, 0xA569)
@@ -99,12 +117,12 @@ class TestPrimitivesAndCiphers(unittest.TestCase):
 
         self.assertTrue(bc.uses_scalar_xor(1))
         self.assertTrue(bc.uses_scalar_xor(2))
+        self.assertTrue(bc.uses_scalar_xor(3))
         self.assertFalse(bc.uses_scalar_xor(0))
-        self.assertFalse(bc.uses_scalar_xor(3),
-                         "mode 3 carries plain scalars (spec table), not XOR'd ones")
-        # mode 3 must still differ from mode 0 in the length field and trailer
-        self.assertEqual(bc.encode_u8(0, 3), bc.encode_u8(0, 0))
-        self.assertEqual(bc.encode_u16(0x1234, 3), bc.encode_u16(0x1234, 0))
+        # mode 3 differs from mode 2 ONLY in the length field width, not in field encoding.
+        self.assertEqual(bc.encode_u8(0x11, 3), bc.encode_u8(0x11, 2))
+        self.assertEqual(bc.encode_u16(0x1234, 3), bc.encode_u16(0x1234, 2))
+        self.assertNotEqual(bc.encode_u8(0x11, 3), bc.encode_u8(0x11, 0))
 
     def test_rolling_xor_step_matches_re_literal_multiword(self):
         """ROLL_STEP must equal the RE literal 1674226915 (0x63CAACE3), verified independently.

@@ -144,11 +144,22 @@ def rolling_xor_decrypt(cipher: bytes, seed: int) -> bytes:
 
 # ---------------------------------------------------------------------------
 # Primitive / block transforms
-#   mode in (1, 2) -> XOR'd big-endian ("encoded")
-#   mode in (0, 3) -> plain big-endian
+#   modes 1, 2, 3 -> XOR'd big-endian ("encoded")
+#   mode 0        -> plain big-endian
 # ---------------------------------------------------------------------------
 def uses_scalar_xor(mode: int) -> bool:
-    return mode in (1, 2)
+    """True for every mode that carries a scalar XOR on typed fields and on the length.
+
+    RE: the typed writers/readers all branch the same way --
+        v6 = mode; if (v6 != 0) { if ((unsigned) (v6 - 1) <= 2) <XOR writer>; else <plain>; }
+        else <plain>;
+    so modes 1, 2 **and 3** XOR; only mode 0 is plain.
+      writer u8  sub_695FE0, u16 sub_696070, u32 sub_696100, u64 sub_696190
+      reader u8  sub_696670, u16 sub_6966B0, u32 sub_6966F0
+    An earlier revision returned (1, 2) only, which silently wrote mode-3 opcodes and
+    payload words in the clear and disagreed with every real mode-3 frame.
+    """
+    return mode in (1, 2, 3)
 
 
 def encode_u8(v: int, mode: int) -> bytes:
@@ -556,8 +567,8 @@ def parse_frame(frame: bytes, mode: int, state: SocketCipherState, is_connect: b
             raise ChecksumError(f"CRC-8 mismatch: got 0x{got_crc:02X}, expected 0x{calc_crc:02X}")
 
     op_len = 1 if is_connect else 2
-    # Opcode itself is written via at_u8/at_u16 (sub_695650 -> vft+68), so modes 1/2 apply
-    # scalar XOR (^0x5A / ^0xA569) BEFORE rolling XOR; sub_6963B0/sub_697510 undo it on read.
+    # The opcode is read through the mode-aware typed readers (sub_696670 / sub_6966B0),
+    # so it carries the same scalar XOR as any other field in modes 1..3.
     opcode = decode_u8(body[:1], mode) if is_connect else decode_u16(body[:2], mode)
     if advance:
         state.ctr_r = (state.ctr_r + state.step_r) & MASK32
@@ -611,7 +622,8 @@ class PacketWriter:
         self.buf += smartstream_encode_packet(payload, self.mode); return self
 
     def body(self) -> bytes:
-        # sub_695650 writes opcode through at_u16/at_u8 -> scalar XOR applies in modes 1/2.
+        # The opcode is an ordinary typed field: CSendPacket::sub_695690 (u16, vft+76) and
+        # the connect variant write it, and both apply the scalar XOR for modes 1..3.
         hdr = (encode_u8(self.opcode & 0xFF, self.mode) if self.is_connect
                else encode_u16(self.opcode & 0xFFFF, self.mode))
         return hdr + bytes(self.buf)
@@ -621,6 +633,14 @@ class PacketWriter:
 
 
 class PacketReader:
+    """Mode-aware cursor over a decoded frame body (opcode already stripped).
+
+    `payload` is the *wire* representation: fields still carry the scalar XOR for modes
+    1..3, exactly as CA.exe's CPacketReader reads them (sub_6974B0 / sub_6966B0 / ...).
+    `u8()/u16()/u32()/u64()/raw()` therefore decode on the way out.
+
+    """
+
     def __init__(self, payload: bytes, mode: int = 2):
         self.data = payload
         self.mode = mode

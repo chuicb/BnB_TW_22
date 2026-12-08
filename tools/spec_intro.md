@@ -142,13 +142,13 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 
 ### 2.3 Normal 封包（`CSendPacket`，2-byte Big-Endian opcode）
 
-| Offset | Mode 0（純 BE） | Mode 1（XOR + CRC32） | Mode 2（XOR + CRC8，**遊戲預設**） | Mode 3（純欄位 + 滾動 XOR + CRC8） |
+| Offset | Mode 0（純 BE） | Mode 1（XOR + CRC32） | Mode 2（XOR + CRC8，**C→S 遊戲預設**） | Mode 3（XOR + CRC8 + 32-bit 長度，**S→C 遊戲預設**） |
 |---:|---|---|---|---|
 | `0` | `chk` (1B) | `chk` (1B) | `chk` (1B) | `chk` (1B) |
 | `1` | `gap` (1B，保留/未用) | `gap` (1B) | `gap` (1B) | `gap` (1B) |
 | `2..` | `BE16(bodyLen)` @2 | `BE16(bodyLen ^ 0xA569)` @2 | `BE16(bodyLen ^ 0xA569)` @2 | `BE32(bodyLen ^ 0x96CA5395)` @2 |
 | Body 起點 | `@4` | `@4` | `@4` | `@6` |
-| Body 內容（純量階段） | `BE16(op)` + plain BE 欄位（`ctr!=0` 時 op 經置換表） | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op)` + plain BE 欄位 |
+| Body 內容（純量階段） | `BE16(op)` + plain BE 欄位（`ctr!=0` 時 op 經置換表） | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 | `BE16(op ^ 0xA569)` + 純量 XOR 欄位 |
 | Body 線路加密 | 無 | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` | `RollingXorEnc(body, ctr)` |
 | Trailer | 無 | **`BE32(crc32_bnb(ctr, body))`**（**純 BE32，不 XOR**，`sub_669030`） | `u8 crc8_bnb(ctr & 0xFF, body)` | `u8 crc8_bnb(ctr & 0xFF, body)` |
 | 總長度 `N` | `4 + bodyLen` | `8 + bodyLen` | `5 + bodyLen` | `7 + bodyLen` |
@@ -159,7 +159,22 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
 >
 > **其他重要提醒**：
 > 1. Mode 1 尾端 CRC-32 由 `sub_669030` 寫入，是**純 Big-Endian u32**（不要套用 `^0x96CA5395`）。
-> 2. Mode 3 雖然基本型別（含 opcode、u8/u16/u32）與 raw block **不做純量 XOR**（同 Mode 0），但 **Body 仍做滾動 XOR、長度欄仍 XOR `0x96CA5395`、尾端仍有 CRC-8**。
+> 2. **Mode 3 的基本型別（含 opcode、u8/u16/u32/u64）與 raw block 一樣做純量 XOR**，與 Mode 2 完全相同；兩者**唯一差別是長度欄寬度**（Mode 3 為 32-bit `^0x96CA5395`，`sub_669250`）、**body 起點 `@6`** 與 **總長度 `7 + bodyLen`**。Body 仍做滾動 XOR、尾端仍為 CRC-8。
+>
+>    RE 依據：每個型別的寫入器／讀取器都走同一個三分支（`v6 = mode; if (v6 != 0) { if ((unsigned)(v6-1) <= 2) <XOR 版>; else <純版>; } else <純版>;`），故 **mode 1/2/3 一律走 XOR 版，只有 mode 0 是純版**。
+>
+>    | 型別 | 寫入器 | 讀取器 |
+>    |---|---|---|
+>    | u8 | `sub_695FE0` | `sub_6974B0` |
+>    | u16 | `sub_696070` | `sub_6966B0` |
+>    | u32 | `sub_696100` | `sub_6966F0` |
+>    | u64 | `sub_696190` | `sub_6967D0` |
+>    | raw block | `sub_696210` → `sub_6692F0`（4/2/1 分塊） | `sub_696770` → `sub_669490`（4/2/1 分塊） |
+>    | connect op（u8） | `sub_6969C0` / `sub_6969F0` | `sub_6963B0` |
+>
+>    框架層交叉印證：`sub_695E20` 的 `case 2` 用 `sub_669230`（`^0xA569`）寫 u16 長度、`case 3` 用 `sub_669250`（`^0x96CA5395`）寫 u32 長度，兩者對 body 用的是**同一個** `sub_695B00` 滾動密碼。若 mode 3 欄位真的不做純量 XOR，同一條讀取路徑就會與 mode 2 產生不相容的 body。
+>
+>    > 本節先前版本誤記為「Mode 3 不做純量 XOR（同 Mode 0）」，與同節「Opcode 也先做純量 XOR」自相矛盾；已依上表 RE 證據更正。
 > 3. Mode 0/1/2 長度欄為 16-bit（`bodyLen ≤ 65,535`）；Mode 3 為 32-bit（上限 `0x1FFFE`）。例如壓縮後的 `csysstr` Stage B 封包 body 長達 **82,473 B**，**只能用 Mode 3 傳送**，用 Mode 2 會溢出。
 
 > **純量 XOR 常數的 RE 出處（逐值核對，勿憑記憶轉寫）**：五個常數各自獨立，**不是彼此的嵌套或延伸**（`XOR_U16` 的低位是 `0x69`，與 `XOR_U8=0x5A` 無關；`XOR_U32` 的低 16 位是 `0x5395`，也非 `XOR_U16`）。
