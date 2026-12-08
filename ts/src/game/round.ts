@@ -24,7 +24,7 @@ import {
   type BlastMap,
   type BlastTileDirections,
 } from './blast.ts';
-import { PlayerLoadout, applyPickup, type PickupItem, type ShipTable } from './loadout.ts';
+import { PlayerLoadout, applyPickup, consumeActive, type PickupItem, type ShipTable } from './loadout.ts';
 import { planMapDrops, type DropPlan, type ItemCatalog } from './items.ts';
 import {
   blastDirs as tileBlastDirs,
@@ -44,6 +44,9 @@ export const BOMB_FUSE_MS = 2500;
  * throw across the map detonates mid-air.
  */
 export const THROWN_FUSE_MS = 3000;
+
+/** How long a granted use credit stays valid (ACTIVE_CREDIT_TTL in the reference). */
+export const CREDIT_TTL_MS = 2000;
 
 /** An enemy pop is only credited within this Chebyshev distance, in cells (96 px / 40). */
 export const KILL_REACH_CELLS = 2;
@@ -139,6 +142,10 @@ export class Round {
   private readonly movedBoxes = new Map<string, MapBox>();
   /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
   private readonly lastPushAt = new Map<number, number>();
+  /** `(slot:useAction)` -> deadline for a granted use credit. */
+  private readonly credits = new Map<string, number>();
+  /** `(slot:typeId)` -> deadline for a request already deducted, so a retry is not double-charged. */
+  private readonly preDeducted = new Map<string, number>();
   /** The round's own clock in ms, advanced by every state-changing call. */
   private clockMs = 0;
   /** Every unbroken box, keyed by cell. Lives here, not on the map: the map is shared. */
@@ -149,6 +156,9 @@ export class Round {
   private readonly passable: Map<string, BlastTileDirections>;
   private readonly blastMap: BlastMap;
 
+  /** Items, needed by the action handlers to resolve `fields[2]` use actions. */
+  private readonly catalog: ItemCatalog;
+
   constructor(init: {
     map: MapData;
     itemSeed: number;
@@ -156,6 +166,7 @@ export class Round {
     catalog: ItemCatalog;
   }) {
     this.map = init.map;
+    this.catalog = init.catalog;
     this.itemSeed = init.itemSeed >>> 0;
     for (const p of init.players) {
       const spawn = init.map.spawns[p.slot % Math.max(1, init.map.spawns.length)];
@@ -482,6 +493,71 @@ export class Round {
     player.trappedAt = 0;
     void init.now;
     return { ok: true };
+  }
+
+  /**
+   * Grant a short-lived use credit for an action item.
+   *
+   * The client sends C->S 113 act=0 to *use* the item and then, on a 200 ms flush, the action it
+   * enables (C->S 120 for a dart, C->S 107|0x40 for a remote bomb). The two arrive as separate
+   * packets, so the server has to remember that this slot is allowed to do the second one.
+   * Without the credit the later packet is indistinguishable from a client that never had the
+   * item.
+   */
+  grantCredit(slot: number, useAction: number, now: number): void {
+    this.credits.set(`${slot}:${useAction}`, now + CREDIT_TTL_MS);
+  }
+
+  /** Spend a credit, or report that the slot never had one. */
+  consumeCredit(slot: number, useAction: number, now: number): boolean {
+    const key = `${slot}:${useAction}`;
+    const until = this.credits.get(key);
+    if (until === undefined || until <= now) {
+      this.credits.delete(key);
+      return false;
+    }
+    this.credits.delete(key);
+    return true;
+  }
+
+  /** Whether a credit is still live, without spending it. */
+  hasCredit(slot: number, useAction: number, now: number): boolean {
+    const until = this.credits.get(`${slot}:${useAction}`);
+    return until !== undefined && until > now;
+  }
+
+  /**
+   * C->S 113 act=0: consume the active or cash charges the client claims it spent.
+   *
+   * The reference is all-or-nothing: if the slot cannot pay for every requested charge, nothing
+   * happens at all -- not a partial spend, and not a granted credit. A `pre_deducted` marker
+   * covers the legitimate case where the same request is retransmitted.
+   */
+  spendActive(
+    slot: number,
+    req: { activeUsed: number; typeId: number; cashUsed: number },
+    now: number,
+  ): { ok: boolean; reason?: string; useAction: number } {
+    const player = this.players.get(slot);
+    if (player === undefined || !player.alive) return { ok: false, reason: 'no such live slot', useAction: -1 };
+    const preKey = `${slot}:${req.typeId}`;
+    const alreadyPre = (this.preDeducted.get(preKey) ?? 0) > now;
+    const item = this.catalog.get(req.typeId);
+    const useAction = item?.fields[2] ?? -1;
+
+    if (req.cashUsed > 0 && !alreadyPre) {
+      const have = player.loadout.cashItems.get(req.typeId) ?? 0;
+      if (have < req.cashUsed) return { ok: false, reason: `cash ${have} < ${req.cashUsed}`, useAction };
+    }
+    if (req.activeUsed > 0 && !alreadyPre) {
+      const ok = consumeActive(player.loadout, new Set([req.typeId]), req.activeUsed);
+      if (!ok) return { ok: false, reason: 'active charges insufficient', useAction };
+    }
+    if (alreadyPre) this.preDeducted.delete(preKey);
+    if (req.cashUsed > 0 && !alreadyPre) {
+      player.loadout.cashItems.set(req.typeId, (player.loadout.cashItems.get(req.typeId) ?? 0) - req.cashUsed);
+    }
+    return { ok: true, useAction };
   }
 
   /** Slots currently in a bubble, in slot order. */

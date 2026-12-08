@@ -18,6 +18,8 @@ import {
   bombPlaced,
   drillAck,
   itemPickedUp,
+  playerAction,
+  playerDeath,
   pushedObject,
   roundStart,
 } from '../src/server/packets.ts';
@@ -26,6 +28,8 @@ import { Session } from '../src/server/session.ts';
 interface Sent {
   opcode: number;
   reader: PacketReader;
+  /** The decrypted payload, for length assertions. */
+  raw: Uint8Array;
 }
 
 /**
@@ -44,7 +48,7 @@ function capture(): { session: Session; sent: Sent[] } {
   const mirror = new SocketCipherState(false);
   session.attachSink((bytes: Uint8Array) => {
       const pkt = parseFrame(bytes, 3, mirror);
-    sent.push({ opcode: pkt.opcode, reader: new PacketReader(pkt.payload) });
+    sent.push({ opcode: pkt.opcode, reader: new PacketReader(pkt.payload), raw: pkt.payload });
   });
   return { session, sent };
 }
@@ -376,5 +380,97 @@ describe('S->C 154', () => {
     expect(raw.length).toBe(3);
     const r = sent[0]!.reader;
     expect([r.u8(), r.u8(), r.u8()]).toEqual([2, 6, 0]);
+  });
+});
+
+describe('S->C 144 player action', () => {
+  test('the header packs act and slot and carries the acted-on position', () => {
+    const { session, sent } = capture();
+    playerAction(session, { slot: 3, px: 320, py: 200, tail: { act: 8 }, isActor: false });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.opcode).toBe(144);
+    const r = sent[0]!.reader;
+    expect(r.u8()).toBe(0x83); // act 8 in the high nibble, slot 3 in the low one
+    expect(r.u16()).toBe(320);
+    expect(r.u16()).toBe(200);
+    expect(r.remaining).toBe(0); // act 8 reads nothing more
+  });
+
+  test('act 0 carries the three charge bytes for every recipient', () => {
+    const { session, sent } = capture();
+    playerAction(session, {
+      slot: 1, px: 40, py: 80,
+      tail: { act: 0, activeUsed: 1, typeId: 97, cashUsed: 2 },
+      isActor: true,
+    });
+    const r = sent[0]!.reader;
+    r.u8(); r.u16(); r.u16();
+    expect(r.u8()).toBe(1);
+    expect(r.u8()).toBe(97);
+    expect(r.u8()).toBe(2);
+    expect(r.remaining).toBe(0);
+  });
+
+  test('act 12 is four bytes longer for the actor than for the peers', () => {
+    // This is the trap in this packet: one broadcast, two lengths. A peer that read the extra
+    // u32 would consume the next packet's header.
+    const actor = capture();
+    playerAction(actor.session, {
+      slot: 0, px: 100, py: 100, tail: { act: 12, targetSlot: 2, msgId: 0xdeadbeef }, isActor: true,
+    });
+    const peer = capture();
+    playerAction(peer.session, {
+      slot: 0, px: 100, py: 100, tail: { act: 12, targetSlot: 2, msgId: 0xdeadbeef }, isActor: false,
+    });
+    const ra = actor.sent[0]!.reader;
+    ra.u8(); ra.u16(); ra.u16();
+    expect(ra.u8()).toBe(2);
+    expect(ra.u32()).toBe(0xdeadbeef);
+    expect(ra.remaining).toBe(0);
+
+    const rp = peer.sent[0]!.reader;
+    rp.u8(); rp.u16(); rp.u16();
+    expect(rp.u8()).toBe(2);
+    expect(rp.remaining).toBe(0); // no msgId for the peers
+    expect(actor.sent[0]!.raw.length - peer.sent[0]!.raw.length).toBe(4);
+  });
+
+  test('act 4 carries the killer and one record per dropped item', () => {
+    const { session, sent } = capture();
+    playerAction(session, {
+      slot: 1, px: 40, py: 40,
+      tail: { act: 4, killerSlot: 0, entries: [{ row: 3, col: 4, instId: 9 }, { row: 5, col: 6, instId: 10 }] },
+      isActor: false,
+    });
+    const r = sent[0]!.reader;
+    r.u8(); r.u16(); r.u16();
+    expect(r.u8()).toBe(0);
+    expect(r.u8()).toBe(2);
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([3, 4, 9]);
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([5, 6, 10]);
+    expect(r.remaining).toBe(0);
+  });
+
+  test('act 15 sends nothing to peers but a value to the actor', () => {
+    const peer = capture();
+    playerAction(peer.session, { slot: 2, px: 0, py: 0, tail: { act: 15, hasVal: 1, msgId: 7 }, isActor: false });
+    const rp = peer.sent[0]!.reader;
+    rp.u8(); rp.u16(); rp.u16();
+    expect(rp.remaining).toBe(0);
+
+    const actor = capture();
+    playerAction(actor.session, { slot: 2, px: 0, py: 0, tail: { act: 15, hasVal: 1, msgId: 7 }, isActor: true });
+    const ra = actor.sent[0]!.reader;
+    ra.u8(); ra.u16(); ra.u16();
+    expect(ra.u8()).toBe(1);
+    expect(ra.u32()).toBe(7);
+  });
+
+  test('S->C 158 is the single slot byte that actually sets the death flag', () => {
+    const { session, sent } = capture();
+    playerDeath(session, 5);
+    expect(sent[0]!.opcode).toBe(158);
+    expect(sent[0]!.reader.u8()).toBe(5);
+    expect(sent[0]!.reader.remaining).toBe(0);
   });
 });

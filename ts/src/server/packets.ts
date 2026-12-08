@@ -677,6 +677,89 @@ export function drillAck(
 }
 
 /**
+ * S->C 144 player action broadcast (sub_4F267E): `u8 slot|act<<4, u16 px, u16 py`, then a tail
+ * whose shape depends on `act` -- and in two cases on whether the recipient is the actor.
+ *
+ * The tails, all verified against the sender functions:
+ *   act 0  -> u8 activeUsed, u8 typeId, u8 cashUsed             (3B, everyone)
+ *   act 1  -> nothing (the client's case 1 does not read the reader)
+ *   act 2  -> nothing
+ *   act 3  -> u8 flag                                            (1B)
+ *   act 4  -> u8 killerSlot, u8 n, n*{u8 row, u8 col, u8 instId}
+ *   act 5  -> u8 n, n*{u8 slot, u16 x, u16 y}
+ *   act 6/7/8/10/11/13 -> nothing
+ *   act 9  -> u8 b0, u8 b1, u8 b2                                (3B)
+ *   act 12 -> u8 targetSlot, and *only the actor* also reads u32 msgId
+ *   act 14 -> u8 skinIdx, u8 flag
+ *   act 15 -> nothing on peers; the actor additionally reads u8 hasVal [+ u32 msgId]
+ *
+ * Getting a tail wrong shifts every following field, and the two "actor only" cases mean the
+ * same broadcast is legitimately longer for one recipient than for the others.
+ */
+export type PlayerActionTail =
+  | { act: 0; activeUsed: number; typeId: number; cashUsed: number }
+  | { act: 1 | 2 | 6 | 7 | 8 | 10 | 11 | 13 }
+  | { act: 3; flag: number }
+  | { act: 4; killerSlot: number; entries: ReadonlyArray<{ row: number; col: number; instId: number }> }
+  | { act: 5; entries: ReadonlyArray<{ slot: number; x: number; y: number }> }
+  | { act: 9; b0: number; b1: number; b2: number }
+  | { act: 12; targetSlot: number; msgId?: number }
+  | { act: 14; skinIdx: number; flag: number }
+  | { act: 15; hasVal?: number; msgId?: number };
+
+export function playerAction(
+  session: Session,
+  init: { slot: number; px: number; py: number; tail: PlayerActionTail; isActor: boolean },
+): void {
+  const { tail } = init;
+  const w = new PacketWriter(144, S2C_MODE);
+  w.u8(((tail.act & 0x0f) << 4) | (init.slot & 0x0f)).u16(init.px & 0xffff).u16(init.py & 0xffff);
+  switch (tail.act) {
+    case 0:
+      w.u8(tail.activeUsed & 0xff).u8(tail.typeId & 0xff).u8(tail.cashUsed & 0xff);
+      break;
+    case 3:
+      w.u8(tail.flag & 0xff);
+      break;
+    case 4:
+      w.u8(tail.killerSlot & 0xff).u8(tail.entries.length & 0xff);
+      for (const e of tail.entries) w.u8(e.row & 0xff).u8(e.col & 0xff).u8(e.instId & 0xff);
+      break;
+    case 5:
+      w.u8(tail.entries.length & 0xff);
+      for (const e of tail.entries) w.u8(e.slot & 0xff).u16(e.x & 0xffff).u16(e.y & 0xffff);
+      break;
+    case 9:
+      w.u8(tail.b0 & 0xff).u8(tail.b1 & 0xff).u8(tail.b2 & 0xff);
+      break;
+    case 12:
+      w.u8(tail.targetSlot & 0xff);
+      // Only sub_446195 (the actor) reads the message id; peers must not see these four bytes.
+      if (init.isActor) w.u32((tail.msgId ?? 0) >>> 0);
+      break;
+    case 14:
+      w.u8(tail.skinIdx & 0xff).u8(tail.flag & 0xff);
+      break;
+    case 15:
+      if (init.isActor) {
+        const hasVal = tail.hasVal ?? 0;
+        w.u8(hasVal & 0xff);
+        if (hasVal !== 0) w.u32((tail.msgId ?? 0) >>> 0);
+      }
+      break;
+    default:
+      // act 1/2/6/7/8/10/11/13 carry no tail at all.
+      break;
+  }
+  session.send(w);
+}
+
+/** S->C 158 real death (sub_4F13F5): `u8 slot`. The only packet that sets the death flag. */
+export function playerDeath(session: Session, slot: number): void {
+  session.send(new PacketWriter(158, S2C_MODE).u8(slot & 0xff));
+}
+
+/**
  * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
  *
  * The server spawns one "Game/Ghost" object per player slot when the round starts. They are

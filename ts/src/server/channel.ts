@@ -394,6 +394,30 @@ export class ChannelDispatcher implements Dispatcher {
         this.games.drillBox(room, session, { row, col, direction: packed & 0x03 });
         return;
       }
+      case 113: {
+        // Player action: u8 (act<<4)|slot, u16 px, u16 py, then an act-specific tail. The slot
+        // nibble must be the sender's own, exactly as for 110/112/123; without that check a
+        // client could drive another player's avatar.
+        const head = r.u8();
+        const act = head >> 4;
+        const slot = head & 0x0f;
+        const px = r.u16();
+        const py = r.u16();
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        if (slot !== (session.slot & 0x0f)) {
+          this.log(`[${session.peer}] op113 slot nibble rejected: got=${slot} actual=${session.slot}`);
+          return;
+        }
+        // The coordinates are pixel space on a 640x520 stage; anything outside it is garbage and
+        // would otherwise be divided into a cell index on the far side of the map.
+        if (px >= 640 || py >= 520) {
+          this.log(`[${session.peer}] op113 position out of range: ${px},${py}`);
+          return;
+        }
+        this.games.playerAction(room, session, { act, px, py, reader: r });
+        return;
+      }
       case 16: {
         this.handleChat(session, r);
         return;

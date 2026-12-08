@@ -79,6 +79,9 @@ export const USE_ACTION_SKIN_NEEDLE = 46;
 export const USE_ACTION_RESCUE_COIN = 47;
 
 /** Type ids the action handlers compare against, so a caller does not hard-code them. */
+/** Skin-needle item ids (95..105): all pop the holder's own bubble on use. */
+export const SKIN_NEEDLE_IDS: ReadonlySet<number> = new Set(Array.from({ length: 11 }, (_, i) => 95 + i));
+
 export const TYPE_ID_DART = 84;
 export const TYPE_ID_NIDDLE = 86;
 export const TYPE_ID_POTION = 88;

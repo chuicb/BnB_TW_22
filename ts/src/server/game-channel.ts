@@ -16,6 +16,19 @@
  */
 import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.ts';
 import { makeLoadout, Round, RoundError, type PlacedBomb } from '../game/round.ts';
+import {
+  SKIN_NEEDLE_IDS,
+  STATUS_FRAME_SEC,
+  TYPE_ID_CP_NIDDLE,
+  TYPE_ID_NIDDLE,
+  TYPE_ID_RESCUE_COIN,
+  USE_ACTION_DART,
+  USE_ACTION_POTION,
+  USE_ACTION_REMOTE_BOMB,
+  USE_ACTION_SHIELD,
+  consumeActive,
+  cureNegative,
+} from '../game/loadout.ts';
 import type { MapData } from '../game/map.ts';
 import {
   bombBatch,
@@ -28,12 +41,15 @@ import {
   loadRequest,
   mapLoad,
   mapSelected,
+  playerAction,
+  playerDeath,
   playerLoadDone,
   pushedObject,
   roundStart,
   type SlotSpawn,
 } from './packets.ts';
 import type { Session } from './session.ts';
+import type { PacketReader } from '../wire/packet.ts';
 import type { Room } from './room.ts';
 
 /** How long to wait for every load ack before dropping the stuck clients. */
@@ -512,6 +528,234 @@ export class GameChannels {
       });
     }
     return true;
+  }
+
+  /**
+   * C->S 113: the player-action family, re-packed as S->C 144 (and 158 for a real death).
+   *
+   * `act` in the high nibble of b0 selects the behaviour; the low nibble must be the sender's
+   * own slot. Each act has its own tail, and two of them (12 and 15) are longer for the actor
+   * than for the other members, so this cannot be a blanket broadcast.
+   */
+  playerAction(
+    room: Room,
+    session: Session,
+    msg: { act: number; px: number; py: number; reader: PacketReader },
+  ): void {
+    const g = this.games.get(room.roomId);
+    if (g?.round == null) return;
+    const round = g.round;
+    const now = this.deps.now();
+    const slot = session.slot;
+
+    // act 12 reports the *target's* pixel position in the header, not the sender's, so the
+    // sender's own position must not be moved from it.
+    if (msg.act !== 12) {
+      round.setPosition(slot, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
+    }
+
+    /** Send one 144 to every member, choosing the actor-specific tail per recipient. */
+    const broadcast = (tail: Parameters<typeof playerAction>[1]['tail']): void => {
+      for (const m of room.all()) {
+        playerAction(m.session, { slot, px: msg.px, py: msg.py, tail, isActor: m.session === session });
+      }
+    };
+
+    switch (msg.act) {
+      case 1: {
+        // Ride broken by flame. The client's case 1 reads nothing, so no tail is written.
+        const player = round.players.get(slot);
+        if (player === undefined || !player.alive || player.loadout.mountType < 0) return;
+        player.loadout.mountType = -1;
+        player.loadout.mountShip = 0;
+        player.loadout.mountHp = 0;
+        player.loadout.mountAbilities.clear();
+        broadcast({ act: 1 });
+        return;
+      }
+      case 2: {
+        // Enter a bubble voluntarily (a ghost contact while mounted).
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || p.trapped || p.loadout.mountType >= 0) return;
+        p.trapped = true;
+        p.trappedAt = now;
+        broadcast({ act: 2 });
+        return;
+      }
+      case 3: {
+        // Escape a bubble alive. flag != 0 is the self-needle path (target must be 255);
+        // flag == 0 names the rescuing teammate.
+        const target = msg.reader.u8();
+        const flag = msg.reader.u8();
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || !p.trapped) return;
+        if (flag !== 0) {
+          if (target !== 255) return;
+          if (!consumeActive(p.loadout, new Set([TYPE_ID_NIDDLE]))) return;
+        } else if (!round.escapeTrapped(slot, { rescuer: target, now }).ok) {
+          return;
+        }
+        if (flag !== 0 && !round.escapeTrapped(slot, { rescuer: null, now }).ok) return;
+        broadcast({ act: 3, flag });
+        return;
+      }
+      case 4: {
+        // Death report: the dying client lists what it drops and who it thinks popped it.
+        const killer = msg.reader.u8();
+        const count = msg.reader.u8();
+        if (count > 64) return;
+        const entries = Array.from({ length: count }, () => ({
+          row: msg.reader.u8(),
+          col: msg.reader.u8(),
+          instId: msg.reader.u8(),
+        }));
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive) return;
+        // Only a genuinely trapped player can be popped; an untrapped client reporting its own
+        // death is either the ghost-contact instant-death path or a forged packet, and the
+        // reference lets both through with no killer credit.
+        const credited = killer !== 255 ? killer : null;
+        round.popTrapped(slot, credited, now);
+        broadcast({ act: 4, killerSlot: credited ?? 255, entries });
+        for (const m of room.all()) playerDeath(m.session, slot);
+        const winner = round.winner();
+        if (winner !== null) this.finishRound(room, winner);
+        return;
+      }
+      case 6: {
+        // Winner pose: not a state change, but it is what tells the room the match is decided.
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || p.trapped) return;
+        broadcast({ act: 6 });
+        const winner = round.winner();
+        if (winner !== null) this.finishRound(room, winner);
+        return;
+      }
+      case 8: {
+        // SetPos: already applied above, and the client's case 8 reads nothing.
+        broadcast({ act: 8 });
+        return;
+      }
+      case 9: {
+        const b0 = msg.reader.u8();
+        const b1 = msg.reader.u8();
+        const b2 = msg.reader.u8();
+        broadcast({ act: 9, b0, b1, b2 });
+        return;
+      }
+      case 0: {
+        // Use an active or cash item. All-or-nothing: an unpaid request grants nothing, in
+        // particular no dart or remote-bomb credit.
+        const activeUsed = msg.reader.u8();
+        const typeId = msg.reader.u8();
+        const cashUsed = msg.reader.u8();
+        if (cashUsed > 0 && msg.reader.remaining >= 4) msg.reader.u32();
+        const spent = round.spendActive(slot, { activeUsed, typeId, cashUsed }, now);
+        if (!spent.ok) {
+          this.deps.log(`[${session.peer}] op113 act=0 rejected: ${spent.reason}`);
+          return;
+        }
+        if (activeUsed === 0 && cashUsed === 0) return; // pure echo, nothing consumed
+        const player = round.players.get(slot);
+        if (player !== undefined) {
+          if (spent.useAction === USE_ACTION_DART || spent.useAction === USE_ACTION_REMOTE_BOMB) {
+            round.grantCredit(slot, spent.useAction, now);
+          } else if (spent.useAction === USE_ACTION_POTION) {
+            cureNegative(player.loadout);
+          } else if (spent.useAction === USE_ACTION_SHIELD) {
+            // act=0 only arms the shield; act=10 is what applies it.
+            player.loadout.setStatus('shield_pending', 600, now);
+            player.loadout.eventItems.set('shield_ms', 2000);
+          }
+        }
+        broadcast({ act: 0, activeUsed, typeId, cashUsed });
+        return;
+      }
+      case 10: {
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive) return;
+        if (p.loadout.hasStatus('shield_pending', now)) {
+          p.loadout.clearStatus('shield_pending');
+          const ms = p.loadout.eventItems.get('shield_ms') ?? 2000;
+          // Frames are 60 ms each (STATUS_FRAME_SEC), so the duration is expressed in frames.
+          p.loadout.setStatus('shield', Math.max(1, Math.round(ms / 1000 / STATUS_FRAME_SEC)), now);
+        } else if (!p.loadout.hasStatus('shield', now)) {
+          return; // never used a shield: nothing to apply
+        }
+        broadcast({ act: 10 });
+        return;
+      }
+      case 11: {
+        // Shield absorbed one flame hit; consume it.
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || !p.loadout.hasStatus('shield', now)) return;
+        p.loadout.clearStatus('shield');
+        broadcast({ act: 11 });
+        return;
+      }
+      case 12: {
+        // Couple needle: rescue a trapped same-team partner. The header carries the target's
+        // position, which is why act 12 skips the sender's own position update above.
+        const target = msg.reader.u8();
+        const msgId = msg.reader.remaining >= 4 ? msg.reader.u32() : 0;
+        const p = round.players.get(slot);
+        const t = round.players.get(target);
+        if (p === undefined || t === undefined) return;
+        if (!p.alive || p.trapped || target === slot || t.team !== p.team) return;
+        if (!t.alive || !t.trapped) return;
+        if (!consumeActive(p.loadout, new Set([TYPE_ID_CP_NIDDLE]))) return;
+        round.setPosition(target, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
+        round.escapeTrapped(target, { rescuer: null, now });
+        broadcast({ act: 12, targetSlot: target, msgId });
+        return;
+      }
+      case 13: {
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || !p.trapped) return;
+        round.escapeTrapped(slot, { rescuer: null, now });
+        broadcast({ act: 13 });
+        return;
+      }
+      case 14: {
+        // Skin needle: the trapped sender already popped its own bubble locally.
+        const skinIdx = msg.reader.u8();
+        const flag = msg.reader.u8();
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || !p.trapped) return;
+        // ids 95..105 are the skin needles, all sharing the same "pop your own bubble" effect.
+        if (!consumeActive(p.loadout, SKIN_NEEDLE_IDS)) return;
+        round.escapeTrapped(slot, { rescuer: null, now });
+        broadcast({ act: 14, skinIdx, flag });
+        return;
+      }
+      case 15: {
+        // Rescue coin: spawns an effect for everyone; it does NOT revive the sender.
+        const hasValRaw = msg.reader.u8();
+        const typeId = msg.reader.u8();
+        if (typeId !== TYPE_ID_RESCUE_COIN) return;
+        const v9 = msg.reader.u8();
+        let msgId = 0;
+        if (v9 > 0 && msg.reader.remaining >= 4) {
+          msgId = msg.reader.u32();
+          if (msg.reader.remaining >= 1) {
+            const localIdx = msg.reader.u8();
+            if (localIdx !== 255 && msg.reader.remaining >= 2) msg.reader.string();
+          }
+        }
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive || p.trapped) return;
+        if (room.f2002 !== 14) return; // the coin only exists in this room mode
+        if (!consumeActive(p.loadout, new Set([TYPE_ID_RESCUE_COIN]))) return;
+        // hasVal is the *remaining* count and is clamped to 1 by the reference; it is what the
+        // peers use to decide whether to draw a value after the effect.
+        void hasValRaw;
+        broadcast({ act: 15, hasVal: Math.min(1, v9), msgId });
+        return;
+      }
+      default:
+        this.deps.log(`[${session.peer}] op113 unhandled act=${msg.act} (logged only)`);
+        return;
+    }
   }
 
   /**
