@@ -66,6 +66,54 @@ class TestPrimitivesAndCiphers(unittest.TestCase):
                 dec = bc.rolling_xor_decrypt(enc, seed)
                 self.assertEqual(dec, plain, f"seed={seed:#x} n={n}")
 
+    def test_rolling_xor_step_matches_re_literal_multiword(self):
+        """ROLL_STEP must equal the RE literal 1674226915 (0x63CAACE3), verified independently.
+
+        sub_6966F0 encrypts in 32-bit words:
+
+            v7 = a4 ^ 0x53351D9C;          // ROLL_INIT_XOR
+            ...
+            v7 -= 1674226915;              // per word i >= 1
+
+        The binary spells the step in *decimal*, and an earlier transcription here read it as
+        0x63C72463 (1673995363) -- a different number, off by 231552. Every pre-existing golden
+        vector encrypted exactly one word, where only ROLL_INIT_XOR participates, so the typo
+        survived: encrypt/decrypt round-trips and 4/6-byte goldens all stayed green while any
+        payload of 8+ bytes diverged from the real client at byte 4.
+
+        So this recomputes the whole transform from the RE arithmetic rather than calling the
+        implementation, and cross-checks a 16-byte vector where the step actually applies.
+        """
+        import struct as _struct
+        RE_INIT_XOR = 0x53351D9C
+        RE_STEP = 1674226915
+        self.assertEqual(bc.ROLL_INIT_XOR, RE_INIT_XOR)
+        self.assertEqual(bc.ROLL_STEP, RE_STEP, "ROLL_STEP must be the RE literal 1674226915")
+
+        def reference(plain: bytes, seed: int) -> bytes:
+            n = len(plain); nw = n >> 2
+            s = (seed ^ RE_INIT_XOR) & 0xFFFFFFFF
+            out = bytearray(n)
+            if nw:
+                words = _struct.unpack_from(f"<{nw}I", plain, 0)
+                _struct.pack_into("<I", out, 0, words[0] ^ s)
+                prev = words[0]
+                for i in range(1, nw):
+                    s = (s - RE_STEP) & 0xFFFFFFFF
+                    _struct.pack_into("<I", out, 4 * i, words[i] ^ prev ^ s)
+                    prev = words[i]
+            # tail bytes XOR against the low bytes of the final word
+            for k in range(n - (n & 3), n):
+                out[k] = plain[k] ^ ((s >> (8 * (k & 3))) & 0xFF)
+            return bytes(out)
+
+        for seed in (0, 40, 0x11223344, 0xAABBCCDD):
+            for nbytes in (4, 8, 12, 16, 20):
+                plain = bytes(((i * 37 + nbytes * 11) & 0xFF) for i in range(nbytes))
+                self.assertEqual(bc.rolling_xor_encrypt(plain, seed), reference(plain, seed),
+                                 f"seed={seed:#x} n={nbytes}: divergence from RE arithmetic")
+                self.assertEqual(bc.rolling_xor_decrypt(reference(plain, seed), seed), plain)
+
     def test_rolling_xor_golden_4bytes(self):
         # nwords=1, tail=0: c[0] = p[0] ^ (seed ^ 0x53351D9C)
         seed = 40

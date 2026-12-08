@@ -95,7 +95,7 @@
 
 ```text
 protocol/
-  opcodes.json        # 298 個有效 opcode 的雙向變體、verified_layout、RTTI 類別歸屬與 csysstr 線索
+  opcodes.json        # 299 個有效 opcode 的雙向變體、verified_layout、RTTI 類別歸屬與 csysstr 線索
   csysstr.json        # 5,335 條繁中系統字串（由 csysstr.ssd 解出）
   stringtable.json    # 114 筆道具/資源字串（由 stringtable.ini 解出）
   filterstr.json      # 30 筆禁語過濾規則（由 filterstr.ssd 解出）

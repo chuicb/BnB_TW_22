@@ -170,12 +170,12 @@ class TestInspector(unittest.TestCase):
     def test_truncated_and_hex_log_parsing(self):
         chunks = bi.parse_hex_text(
             "C->S: 0f 00 a5 6f 11 7a a3 99 c6 cb 04\n"
-            "00000000  0f 00 a5 63 11 7a a3 99 97 32 6d ef 30 3e b4  |....c...|\n",
+            "00000000  0f 00 a5 63 11 7a a3 99 17 bb 6a ef 30 38 a6  |....c...|\n",
             default_dir="c2s",
         )
         self.assertEqual(len(chunks), 2)
         self.assertEqual(chunks[0][1].hex(), "0f00a56f117aa399c6cb04")
-        self.assertEqual(chunks[1][1].hex(), "0f00a563117aa39997326def303eb4")
+        self.assertEqual(chunks[1][1].hex(), "0f00a563117aa39917bb6aef3038a6")
         insp = bi.SessionInspector(self.dec, s2c_mode=3, c2s_mode=2, key_a=0, auto_mode=False)
         r0 = insp.feed("c2s", chunks[0][1])[0]
         # 11-byte short ping (u32 timeGetTime only) is a valid verified layout.

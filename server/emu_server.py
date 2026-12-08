@@ -339,6 +339,10 @@ class Session:
 
 # Authoritative game grid bounds (CA.exe CGameContext+76520/+76532; stride = 15 cells per row):
 # cell (row, col) -> pixel (x = 40*col, y = 40*row + 39); player (row = (py-15)//40, col = (px+20)//40).
+# Village00 in Fx.idx: the FFA default map (18=Camp01 is the 4-team fixture). Named so the
+# fallback below and the --map-id help text cannot disagree about what "the default" means.
+DEFAULT_MAP_ID = 298
+
 GRID_ROWS = 13  # 0..12
 GRID_COLS = 15  # 0..14
 MAX_INST_ID = 250  # CObjectInstanceMan holds 250 instances (sub_585715 / sub_585780)
@@ -415,8 +419,13 @@ class Room:
     members: Dict[int, Session] = field(default_factory=dict)  # slot -> Session
     started: bool = False
     round_started: bool = False
-    map_id: int = 298
-    map_name: str = "Village00"
+    # map_id/map_name must always be set together -- create_room() and the op87 map-change
+    # path both assign the pair, and S->C 113 carries map_name as the mapId's name. The
+    # dataclass defaults therefore stay deliberately unset-in-spirit (empty name) so a room
+    # built without an explicit pair is obviously incomplete rather than silently claiming to
+    # be Village00/298 while holding some other map_id.
+    map_id: int = DEFAULT_MAP_ID
+    map_name: str = ""
     world: int = 1
     channel: int = 0
     round_deadline_handle: Optional[asyncio.TimerHandle] = None
@@ -1057,7 +1066,7 @@ class BnBServer:
                  udp_port: Optional[int] = 8521,
                  force_resource_sync: bool = True, channel_name: str = "新手頻道 1",
                  allow_solo: bool = False, auto_start: bool = False,
-                 map_id: int = 298):
+                 map_id: int = DEFAULT_MAP_ID):
         self.redirect_ip = redirect_ip
         self.redirect_port = redirect_port
         self.login_ip = login_ip
@@ -1109,8 +1118,14 @@ class BnBServer:
         if map_id in valid_ids:
             self.default_map_id = map_id
         else:
-            self.default_map_id = 298 if 298 in valid_ids else (min(valid_ids) if valid_ids else 0)
-        self.default_map_name = valid_ids.get(self.default_map_id, "Village00")
+            # Requested map is not in Fx.idx (or the table failed to load). Fall back to
+            # DEFAULT_MAP_ID -- Village00, the FFA map the self-test harness and the spec's
+            # worked examples assume -- then to the lowest id, then to 0 when nothing loaded.
+            self.default_map_id = (DEFAULT_MAP_ID if DEFAULT_MAP_ID in valid_ids
+                                   else (min(valid_ids) if valid_ids else 0))
+        # Name is always derived from the table -- never from a second hard-coded literal,
+        # so map_id and map_name cannot drift apart if the default map changes.
+        self.default_map_name = valid_ids.get(self.default_map_id, "")
         self.esfn_payload = br.load_local_payload("esfn.ssd")
 
         # Stage-B resource payloads (decompressed CISmartStream contents).
@@ -4984,6 +4999,20 @@ class ProtocolTestClient:
                 pass
             self.writer = None
 
+    def abort(self) -> None:
+        """Drop the connection immediately, without awaiting a clean shutdown.
+
+        close() is the polite path and needs an await. Test cleanup that runs inside a
+        finally block of a failing test -- or a fuzz loop tearing down many connections --
+        wants a fire-and-forget teardown that cannot itself raise or block. transport.abort()
+        sends RST and skips wait_closed(), which is what makes it safe there.
+        """
+        if self.writer is not None:
+            transport = self.writer.transport
+            if transport is not None:
+                transport.abort()
+            self.writer = None
+
 
 def read_cuser_summary(r: bc.PacketReader) -> dict:
     """Parse sub_4A42E8 CUser summary fields from a mode-3 S->C reader."""
@@ -5872,7 +5901,8 @@ def main() -> None:
     ap.add_argument("--login-ip", default="127.0.0.1", help="IP written into multisvr.ssd sync")
     ap.add_argument("--redirect-ip", default=None, help="IP written into S->C 7 and S->C 135 (default: --login-ip)")
     ap.add_argument("--channel-name", default="新手頻道 1", help="channel title sent in S->C 16")
-    ap.add_argument("--map-id", type=int, default=298, help="default Fx.idx mapId (298 = Village00, 18 = Camp01)")
+    ap.add_argument("--map-id", type=int, default=DEFAULT_MAP_ID,
+                    help="default Fx.idx mapId (298 = Village00, 18 = Camp01)")
     ap.add_argument("--allow-solo", action="store_true", help="allow chief to start with 1 player")
     ap.add_argument("--auto-start", action="store_true", help="auto-start once all non-chief players are ready")
     ap.add_argument("--no-force-sync", action="store_true", help="only push Stage B resources when client version differs")

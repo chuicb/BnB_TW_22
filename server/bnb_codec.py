@@ -29,7 +29,13 @@ XOR_U16 = 0xA569
 XOR_U32 = 0x96CA5395
 XOR_U64 = 0x71B18589
 ROLL_INIT_XOR = 0x53351D9C
-ROLL_STEP = 0x63C72463  # 1674226915
+# sub_695B00 (encrypt) / sub_695BA0 (decrypt): `v7 = a4 ^ 0x53351D9C` first, then
+# `v7 -= 1674226915` per word after the first. The decimal literal is the source of truth --
+# the binary spells it in decimal -- and an earlier transcription here read it as 0x63C72463,
+# a different number (off by 231552). That typo survived every golden vector because they all
+# encrypt a single word, where only ROLL_INIT_XOR participates; any payload of 8+ bytes
+# diverged from the real client starting at byte 4.
+ROLL_STEP = 1674226915  # 0x63CAACE3
 
 # ---------------------------------------------------------------------------
 # CRC-32 (non-reflected, poly 0x04C11DB7, init=seed, no final XOR) — sub_668E80
