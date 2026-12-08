@@ -1606,6 +1606,46 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             r.string()                                     # extra
             self.assertEqual(r.remaining, 0, "op 71 reply must be fully consumed")
 
+    def test_specific_spec_claims_carry_re_evidence(self):
+        """Any segment making a concrete claim must cite RE evidence.
+
+        A claim is "concrete" when its desc names a function (sub_XXXXXX), a hex address,
+        or an enum-like `n=` mapping. Evidence is any of: a variant `sites` list, a variant
+        `entry`, or a segment-level `verified_layout`.
+
+        Rationale: this spec's real failure mode has not been missing entries -- it has been
+        plausible-looking guesses written as fact. Rounds 27-29 alone found an invented 1..6
+        state enum on op 71, three entries pointing at dialog-window code (81/88/213), and a
+        map lookup cited as op 0's handler. Each looked complete. None were true.
+
+        Segments without a concrete claim are exempt: a bare opcode name plus "unknown" is
+        honest and does not need a citation. So is a segment that explicitly discloses the
+        correction -- "【已修正】", "尚未定位", "低信度" all mean the text states what was
+        disproved rather than asserting an unverified mechanism, which is itself evidence.
+        """
+        import json, re, pathlib
+        root = pathlib.Path(__file__).resolve().parent.parent
+        doc = json.loads((root / "protocol" / "opcodes.json").read_text(encoding="utf-8"))
+        CLAIM = re.compile(r"sub_[0-9A-F]{6}|0x[0-9A-F]{5,}|\d\s*=\s*\w")
+        unbacked = []
+        for k, e in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for x in (e.get(side) or []):
+                    if not isinstance(x, dict):
+                        continue
+                    desc = x.get("desc") or ""
+                    if not CLAIM.search(desc):
+                        continue
+                    if any(tag in desc for tag in ("【已修正】", "尚未定位", "低信度", "未經證實")):
+                        continue
+                    vs = x.get("variants") or []
+                    if (any(v.get("sites") for v in vs)
+                            or any(v.get("entry") for v in vs)
+                            or "verified_layout" in x):
+                        continue
+                    unbacked.append((int(k), side, x.get("name", "")[:40], desc[:70]))
+        self.assertEqual(unbacked, [], f"concrete claims without RE evidence: {unbacked}")
+
     def test_every_documented_field_pc_lands_inside_a_real_function(self):
         """Every field `pc` in opcodes.json must fall inside a decompiled function range.
 

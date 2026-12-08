@@ -13,7 +13,7 @@
 > - `server/bnb_sim.py`：純函式確定性對局規則（`Attr/ItemAttr` 131 項權重表解析、`sub_58667F` 名稱查表、`CItemBoxOwner` MSVC LCG 32,768 格預分配掉寶 `plan_map_drops`、`sub_4E6AB4` 單阻擋快照連鎖爆破 `compute_blast`（十字／射線／環形／`(2p+1)²` 方形、多耐久箱 `hit_blocker_cells`、植物燒毀旗標）、`GAME_DIRS=((0,-1),(-1,0),(0,1),(1,0))`（`0=L,1=U,2=R,3=D`，`dir^2` 反向）與 `slide_destination` 滑行停球格預測；`Attr/BomberAttr` 11 角色能力上下限 `BomberCatalog`、`PlayerLoadout` 能力鏡像、`apply_pickup`（`sub_587178`／坐騎自動補主動道具 `sub_4490D0`）、`release_item` 噴裝釋出池所有權（RE 確認 `sub_586BC9/586C9A` **不扣能力值**）、依 `ItemAttr.f[2]` 查表 `use_action_type_ids()` 與 `consume_active` 主動道具扣次；319/319 圖 `instId` 連續且 `<125`）
 > - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推 MovableBox 含發送者（`.i16` 硬牆／`objKey`／曼哈頓距 1／緊鄰推箱者／每箱 0.15s 冷卻／玩家佔格仲裁）、`112→139`（C→S `[slot,row,col]` **row 在前**；須持 Shoe 或 Superman 且緊鄰活球、踢向下一格非實體）依 `GAME_DIRS`（`0=L,1=U,2=R,3=D`）推斷踢球方向並預測停球格、`120→145` 需 Dart 額度且排除發送者、**`123→154` 鑽地機破箱**（`ItemDrill 118 / f2=27`，含發送者全員回 S→C **154**，多耐久箱 `-1 HP`，破箱保留 `itemSeed` 掉寶且不發 142/151/181）、`125` 箱子診斷去重、`111→141` 地面道具先到先吃與 `BomberAttr` 上限能力鏡像（Lucci／Treasure `f1==0 && f2∈{97,99}` 補 `(mult,pcroom)`＝一般房 **`(1,0)`**，`(0,0)` 會令金額乘 0；107 校驗 Chebyshev≤1、水球數上限、`0x20` 拳套丟自有球、`0x40` 遙控額度並覆寫權威火力；op89 `char_id` 限定 `0..10`，`12` 隨機由伺服器解析）、`142→181` 綠惡魔時間窗內持有物噴出（col-major Fisher-Yates 重排，**不扣能力**）、`126` 未受困者接觸 `Game/Ghost` 幽靈槽 `0..7` 單向通知（不扣針、無 S→C）、`113→144` 動作重打包（`act=0` 主動道具核銷／`pre_deducted` 額度／Potion 88／Shield 91 武裝 `shield_pending`；`act=2` 進水球；`act=3` 脫困存活〔`flag=1` 自救針 86 `target=255`；`flag=0` 同 `effective_team` ≤64px〕；`act=4` 受害者死亡噴裝仲裁〔敵隊 ≤96px 或逾時，不扣能力〕→全員 `144 act=4`＋`158`；`act=8` SetPos／`act=9` +3B `sub_4470E1`；`act=10` 護盾生效、`act=11` 護盾擋下消耗；`act=12` 情侶針 94；`act=13` 受困脫困；`act=14` 造型針 95..105；`act=15` 復活幣 106〔**非自救**，須存活未受困且 `f2002==14`〕）與 `--bubble-timeout` 逾時補戳；`.i16` `raw[2]==1` 為 FFA（`effective_team(s)=s`），隊制取隊色並於 op87 換圖夾取隊數（先對變更者發 104 再發 109）；S→C 113 9B 出生點 tuple 為 `(slot, slot%nspawn, char_id, effective_team, 0, 0)`；每局重抽 `itemSeed` 重現 `CItemBoxOwner` 預分配掉寶、單快照連鎖逐波扣箱血／燒寶與 3.5s fallback 引信 `--fuse-fallback`）、依 `effective_team` 判定最後存活並延遲結算 `153`、更新 `UserProfile`（勝 `wins+1, exp+100, lucci+50*max(1,mult), grade=max(grade,1+exp//1000)`；敗 `losses+1, exp+20`）且下一批完整重建 8 槽 `93→102(佔用)→104(佔用)→103(空槽)→104(房長)→109`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、`(world, channel)` 頻道隔離（獨立房號、容量、50 房目錄分頁、12 人在線分頁、同頻道聊天／密語）、op6 一次性票券核銷（缺票／重放／過期／`v23==0` 斷線）、TX 背壓（1 MiB 停讀／256 KiB 復讀／8 MiB 中止）、負載截斷與串流失步的分級處理（`drain_frames` 只把 handler 的 `PacketCodecError` 視為**單一封包**問題並丟棄該包，連線存活；框架／校驗碼失敗仍視為串流失步而斷線，兩者語意嚴格區分）、RX 上限與聊天消毒（≤160 字元，前導 `/` 先補空白再截斷）、聊天權杖桶（`CHAT_BURST=5` 次後每 `0.4s` 補一次；`op16` 會依觀眾數 N 放大成 N 個 S→C 21，故必須限流；`op20` 共用同一桶）、同時連線數上限（`MAX_SESSIONS=512`，超出即關閉新連線）、C→S 3/4/12 註冊（`NewUser_CheckId`→S→C 5、`RegisterSubmit`/`Login_RegisterAccount`→S→C 6）、C→S 70 玩家資訊（S→C 70 為固定 48 欄位模板 `0x4368BF`，兩個選用分支因特徵表指標恆為 NULL 而不序列化）、C→S 21 邀請→S→C 25、72 彩色喇叭（金色 21）、79 房長改設定→S→C 93、91/92 強制退場投票、95 準備室格點→S→C 104、97 第二聊天分頁、146/320/329/333 活動與拍賣（記錄不回應）、C→S 10 帳號可用性／踢除確認（帶 str 與空負載兩種變體皆回 S→C 5，`CLoginStage::sub_567400`）、房間總數上限 `MAX_ROOMS=500`（集中在 `create_room()`，`op75`／`op81` 皆受約束，超限回 `79 code=3`）、大廳名單廣播一次性排序（每頻道只排序一次，非每接收者一次）、玩家檔案快取上限（`MAX_PROFILES=10000`，是**軟限**：溢出時先淘汰**離線**帳號的 LRU 資料列，線上者一律保留 UID／勝敗／Lucci——實測線上帳號數超過上限時，上限被允許超出而非淘汰線上資料，因為淘汰線上列等同損毀戰績；批量淘汰 `max(excess, cap//10)` 攤還成本，已驗證 20 次連線/斷線循環與 3 輪對局中雙 `transport.abort()` 後 timer、room、session、ticket 全數歸零且不累積）、**競態免疫的架構保證**（`dispatch_channel` 與 8 個 `call_later` 回呼全部 0 `await`，因此狀態更新不可被打斷，event loop 無法在半套用狀態下交錯另一個封包或 timer；所有延遲回呼一律以 `room_id` 查表而非持有 `Room`/`Session` 參照，並在 `room is None`／`started`／`round_started`／`round_ending` 不符時靜默返回；兩者各有測試以 AST 靜態檢查與執行期惰性驗證鎖定）、Stage 批次邊界延遲同步；無 `badpass`／`dup`／world 96..99／`0xDEAD` 魔術後門；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`、`--fuse-fallback`、`--bubble-timeout`）
 > - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/20/78/79/80/82/85/86/112/113/125/135/137–142/144–146/149/151/153/154(`Game_DrillBoxAck`)/156/158/165–167/170/171/173/174/180/181/190/191 與 C→S 6/16/20/40/64/67/75/76(無密碼與密碼窗兩變體)/78/80/87/95/107–113/120/123(`Game_DrillBox`)/125/126/129–131/134/136–138/141–143/145/147–149 精確解碼、12×28B `pageSlot` 越界與 Lucci `(0,0)` 歸零警示、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識；PCAP／PCAPNG 支援 Ethernet（含 VLAN/QinQ）、RAW IP（依版本 nibble）、DLT 228/229、Linux SLL/SLL2、BSD NULL/LOOP，**IPv4 與 IPv6**（有界延伸標頭走訪，略過非首片分片））
-> - **測試套件**：`test_bnb_codec.py`（**20/20**，含亂數輸入穩健性）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**55/55**），共 **114/114** 全部通過；`emu_server.py --self-test` 通過
+> - **測試套件**：`test_bnb_codec.py`（**20/20**，含亂數輸入穩健性）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**56/56**），共 **115/115** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
 
@@ -3219,7 +3219,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 14 | `0x0E` | [TCP] Stage_Virt200：Stage 虛擬槽 +200 | C | （空負載，僅 u16 opcode） |
 | 15 | `0x0F` | [TCP] Stage_Common_15：通用狀態封包 15 | CLobby, CSelectServer, C | （空負載，僅 u16 opcode） |
 | 16 | `0x10` | [TCP] Lobby_EnterInfo：頻道驗證(C→S 6)後大廳資訊（CStage::sub_4BB82A；只填資料並設 j[1998]=14 大廳策略，【不切 Stage】！須接 S→C 13 才切 stage 11）：u8 w1, u8 w2, u32 a, u32 b, u32 fxstockVer, u32 stringtableVer, u32 packagemapVer, str channelName, [Feat(23)=F 台版無], u32 slotCount(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}（sub_5935DC：固定 12×28B 陣列，28*pageSlot 無邊界檢查，超過 12 筆或 pageSlot≥12 會越界寫入；僅列同 (world, channel) 在線名單） | CGame, C | `u8 w1`, `u8 w2`, `u32 a` |
-| 17 | `0x11` | [TCP] Stage_Enter16：切換至 stage 16（無負載，sub_4B96E5） | C | （空負載，僅 u16 opcode） |
+| 17 | `0x11` | [TCP] Stage_Enter16：切換至 stage 16（無負載）。【已修正】原引用 sub_4B96E5 有誤：該函式本體僅一行 return sub_5AAA5C(dword_929D6C, 16)，是呼叫端的 stage 切換動作，並非封包處理函式；真正的 S→C 17 接收點尚未定位。 | C | （空負載，僅 u16 opcode） |
 | 18 | `0x12` | [TCP] TCP_S2C_18 | C | `u32` → `u32` |
 | 19 | `0x13` | [TCP] Stage_Virt220：Stage 虛擬槽 +220 | C | （空負載，僅 u16 opcode） |
 | 20 | `0x14` | [TCP] Ranking_TopN：Top-10 排行榜（sub_4B9D2B：u8 n × {u32 score, u16 id}；僅 i<10 寫入 sub_49F113；隨 stage 10 C→S 40 以真實 profile EXP 排序下發；注意與 C→S 20 密語不同） | C | `u8 n (<=10 stored)`, `n * {u32 score, u16 uidOrRank}` |
@@ -3290,8 +3290,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 115 | `0x73` | [TCP] Room_SlotExtraState：準備室槽位額外狀態（sub_4D2190：u8 slot, u8, u8, u8, u16, u8） | CChatting, CExchange, CGame, CPrepare | `u8 slot`, `u8 f1`, `u8 f2` |
 | 116 | `0x74` | [TCP] Room_ChiefAbuseWarning：濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay） | CChatting, CExchange, CPrepare, CShopNew | `u8` |
 | 117 | `0x75` | [TCP] Room_KickNoChief：無房主導致離開房間（無負載；BanCauseNoChief） | CChatting, CPrepare | （空負載，僅 u16 opcode） |
-| 118 | `0x76` | [TCP] Ladder_MatchWait：天梯配對等待（無負載，sub_4D62E7；LadderWait） | CPrepare | （空負載，僅 u16 opcode） |
-| 119 | `0x77` | [TCP] Ladder_MatchCancel：天梯配對取消（無負載，sub_4D639F；LadderCancel） | CPrepare | （空負載，僅 u16 opcode） |
+| 118 | `0x76` | [TCP] Ladder_MatchWait：天梯配對等待（無負載）。【已修正】原以 sub_4D62E7 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderWait"。字串本身佐證了語意，但真正的 S→C 118 接收點尚未定位。 | CPrepare | （空負載，僅 u16 opcode） |
+| 119 | `0x77` | [TCP] Ladder_MatchCancel：天梯配對取消（無負載）。【已修正】原以 sub_4D639F 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderCancel"。字串本身佐證了語意，但真正的 S→C 119 接收點尚未定位。 | CPrepare | （空負載，僅 u16 opcode） |
 | 120 | `0x78` | [TCP] Event_BonusRates：活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom） | CChat | `u8` |
 | 121 | `0x79` | [TCP] TCP_S2C_121 | CChatting | `u8` → `u16` → `u32` → `u32` → `u32` |
 | 122 | `0x7A` | [TCP] TCP_S2C_122 | C | `u8` → `u32` → `str` |
@@ -3415,7 +3415,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 264 | `0x108` | [TCP] TCP_S2C_264 | CChat | `u8` → `u8` → `str` → `u8` |
 | 265 | `0x109` | [TCP] Challenge_265：伺服器挑戰（u32, str, u32 → 客戶端自動回 C→S 320） | C | `u32` → `str` → `u32` |
 | 267 | `0x10B` | [TCP] TCP_S2C_267 | CChat | `u8` |
-| 268 | `0x10C` | [TCP] Packet_268：sub_4B9E20 | C | （空負載，僅 u16 opcode） |
+| 268 | `0x10C` | [TCP] Packet_268_CountedU32Triples：可變長度清單：u8 count，接著 count 個 {u32 a, u32 b, u32 c}。【已修正】原僅標註 sub_4B9E20，實測該函式以 sub_6974B0 讀 u8 count，再迴圈呼叫 sub_5832DB；後者以 sub_697580 讀 u32 定項數，每項再讀 3 個 u32（共 12 位元組），逐項餵給 sub_582E93。故此封包並非無負載。 | C | `u8 count`, `count x {u32 a, u32 b, u32 c}` |
 | 269 | `0x10D` | [TCP] TCP_S2C_269 | C | `u8` |
 | 270 | `0x10E` | [TCP] TCP_S2C_270 | CUserMarket | `u32` |
 | 271 | `0x10F` | [TCP] TCP_S2C_271 | CUserMarket | `u32` |
@@ -3428,7 +3428,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 278 | `0x116` | [TCP] UserMarket_ItemExpiredNotice：拍賣物品到期通知（CLobbyStage::sub_4C5863：str accountOrNick, u32, u32…；UMItemExpired1 / UMItemExpired2；CShopStageNew/CUserMarketStage::sub_539A17；注意 stringtable 下發是 S→C 200，非 278） | CLobby, CShopNew, CUserMarket | `str` → `u32` → `u32` |
 | 279 | `0x117` | [TCP] TCP_S2C_279 | CLobby, CShopNew, CUserMarket | `str` → `u32` → `u32` → `u32` |
 | 280 | `0x118` | [TCP] TCP_S2C_280 | CUserMarket | `u32` → `u32` |
-| 281 | `0x119` | [TCP] Empty_Notify_281：空通知（sub_4B8F3F） | C | （空負載，僅 u16 opcode） |
+| 281 | `0x119` | [TCP] Empty_Notify_281：空通知（無負載）。【已修正】原引用的 sub_4B8F3F 實為 C→S 332 的發送端：CSendPacket::possible_ctor_or_dtor_3(v1, 332) 建構 opcode 332，負載由 sub_4B8B1B 決定（依 sub_5CDBD9(flag) 回傳 163/1/36/22/13/4/0 之一）。該函式不是 S→C 281 的接收點，原歸屬有誤。 | C | （空負載，僅 u16 opcode） |
 | 282 | `0x11A` | [TCP] TCP_S2C_282 | C | `u16` → `u32` |
 | 283 | `0x11B` | [TCP] TCP_S2C_283 | C | `u16` → `u32` → `u32` |
 | 284 | `0x11C` | [TCP] Challenge_284：伺服器挑戰（無負載 → 客戶端自動回 C→S 333） | C | （空負載，僅 u16 opcode） |
@@ -3713,7 +3713,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 17 (`0x11`)
 
 - **協定／名稱**：`TCP` · **Stage_Enter16**
-- **說明**：切換至 stage 16（無負載，sub_4B96E5）
+- **說明**：切換至 stage 16（無負載）。【已修正】原引用 sub_4B96E5 有誤：該函式本體僅一行 return sub_5AAA5C(dword_929D6C, 16)，是呼叫端的 stage 切換動作，並非封包處理函式；真正的 S→C 17 接收點尚未定位。
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
@@ -4652,7 +4652,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 118 (`0x76`)
 
 - **協定／名稱**：`TCP` · **Ladder_MatchWait**
-- **說明**：天梯配對等待（無負載，sub_4D62E7；LadderWait）
+- **說明**：天梯配對等待（無負載）。【已修正】原以 sub_4D62E7 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderWait"。字串本身佐證了語意，但真正的 S→C 118 接收點尚未定位。
 - **直接處理 Stage**：`CPrepareStage`
 - **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（0 個讀取點；來源：CPrepare）：
@@ -4662,7 +4662,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 119 (`0x77`)
 
 - **協定／名稱**：`TCP` · **Ladder_MatchCancel**
-- **說明**：天梯配對取消（無負載，sub_4D639F；LadderCancel）
+- **說明**：天梯配對取消（無負載）。【已修正】原以 sub_4D639F 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderCancel"。字串本身佐證了語意，但真正的 S→C 119 接收點尚未定位。
 - **直接處理 Stage**：`CPrepareStage`
 - **處理函式所屬類別**：`CPrepareStage`, `CSessionStage`
 - **變體 1**（0 個讀取點；來源：CPrepare）：
@@ -6000,12 +6000,17 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### S→C 268 (`0x10C`)
 
-- **協定／名稱**：`TCP` · **Packet_268**
-- **說明**：sub_4B9E20
+- **協定／名稱**：`TCP` · **Packet_268_CountedU32Triples**
+- **說明**：可變長度清單：u8 count，接著 count 個 {u32 a, u32 b, u32 c}。【已修正】原僅標註 sub_4B9E20，實測該函式以 sub_6974B0 讀 u8 count，再迴圈呼叫 sub_5832DB；後者以 sub_697580 讀 u32 定項數，每項再讀 3 個 u32（共 12 位元組），逐項餵給 sub_582E93。故此封包並非無負載。
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
-- **變體 1**（0 個讀取點；來源：C）：
-  （空負載，僅 u16 opcode）
+- **人工審計線路版面（TW，`0x4B9E20`）**：
+  ```text
+  u8 count
+  count x {u32 a, u32 b, u32 c}
+  ```
+- **變體 1**（2 個讀取點；來源：C）：
+  `u8` → `u32*3`
 
 #### S→C 269 (`0x10D`)
 
@@ -6127,7 +6132,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 281 (`0x119`)
 
 - **協定／名稱**：`TCP` · **Empty_Notify_281**
-- **說明**：空通知（sub_4B8F3F）
+- **說明**：空通知（無負載）。【已修正】原引用的 sub_4B8F3F 實為 C→S 332 的發送端：CSendPacket::possible_ctor_or_dtor_3(v1, 332) 建構 opcode 332，負載由 sub_4B8B1B 決定（依 sub_5CDBD9(flag) 回傳 163/1/36/22/13/4/0 之一）。該函式不是 S→C 281 的接收點，原歸屬有誤。
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（0 個讀取點；來源：C）：
