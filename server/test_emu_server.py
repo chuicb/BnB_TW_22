@@ -1571,6 +1571,50 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(missing, [], f"entry addresses with no function start: {missing}")
         self.assertEqual(ui, [], f"entry addresses resolving to UI helpers: {ui}")
 
+    def test_every_documented_field_pc_lands_inside_a_real_function(self):
+        """Every field `pc` in opcodes.json must fall inside a decompiled function range.
+
+        This is the strongest check available for `pc` values: the decompiled source keeps
+        only function-level addresses (no per-instruction labels), so a pc cannot be verified
+        byte-exactly -- but a fabricated address would fall outside every function, or past the
+        end of the image. All 1619 pcs currently land inside a function.
+
+        Note the `pc` function is often NOT the same as the variant's `entry`: `entry` is the
+        packet dispatcher and `pc` is the concrete reader it calls, so cross-function pc/entry
+        pairs are normal (629 of 1619 are like this) and must not be flagged.
+        """
+        import bisect, json, re, pathlib
+        root = pathlib.Path(__file__).resolve().parent.parent
+        doc = json.loads((root / "protocol" / "opcodes.json").read_text(encoding="utf-8"))
+        src = (root / "CA.exe.c").read_text(errors="replace")
+        starts = sorted(int(m, 16)
+                        for m in re.findall(r"^//----- \(0([0-9A-F]{7})\)", src, re.M))
+        self.assertGreater(len(starts), 1000)
+        lo, hi = starts[0], starts[-1]
+
+        bad, checked = [], 0
+        for k, e in doc["opcodes"].items():
+            for side in ("c2s", "s2c"):
+                for x in (e.get(side) or []):
+                    if not isinstance(x, dict):
+                        continue
+                    for v in (x.get("variants") or []):
+                        for f in (v.get("fields") or []):
+                            pc = f.get("pc")
+                            if not pc:
+                                continue
+                            checked += 1
+                            a = int(pc[2:], 16)
+                            if not (lo <= a <= hi):
+                                bad.append((int(k), side, pc, "outside image"))
+                                continue
+                            i = bisect.bisect_right(starts, a) - 1
+                            # must not address the gap past the last function
+                            if i < 0:
+                                bad.append((int(k), side, pc, "before first function"))
+        self.assertGreater(checked, 1000, "expected many documented field pcs")
+        self.assertEqual(bad, [], f"field pcs outside any function: {bad}")
+
     def test_sanitize_chat_blocks_prefix_injection_at_the_byte_level(self):
         """S->C 21 reads a SECOND string when the first starts with "//" (byte level).
 

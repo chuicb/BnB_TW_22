@@ -145,7 +145,7 @@
     {
      "proto": "TCP",
      "name": "Stage_Virt180_Or_UDP0",
-     "desc": "基底槽 +180 / UDP 遊戲同步 0",
+     "desc": "基底槽 +180 / UDP 遊戲同步 0【低信度】此為「虛擬槽」條目：op 0 在 S→C 主要由 UDP 遊戲同步使用，TCP 側是否真有 5 欄位負載未經證實；原 entry 0x69E5F0 經查為 std::map 查找（紅黑樹遍歷），非封包處理函式，已移除。",
      "stages": [
       "CStage"
      ],
@@ -182,7 +182,7 @@
        "stages": [
         "CStage_TCP"
        ],
-       "entry": "0x69E5F0"
+       "entry_unverified": true
       }
      ]
     },
