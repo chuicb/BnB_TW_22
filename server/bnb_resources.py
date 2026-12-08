@@ -234,10 +234,28 @@ def encode_multisvr(groups: List[Dict[str, object]], servers: List[Dict[str, obj
 #   populationRaw = (populationRaw & ~0xFF) | ((populationRaw & 0xFF) % 5); capacity = 18
 # ---------------------------------------------------------------------------
 
+# Wire order of one channel record (sub_5671C3). Declared once and consumed by
+# decode_channel_list below, so the two cannot drift apart; the reader for each field is
+# chosen by name in _CHANNEL_READERS.
 CHANNEL_FIELDS = (
     "name", "f37900", "f41996", "capacity", "world",
     "f46092", "population", "f48144", "f52240", "f56336", "f60432",
 )
+
+
+_CHANNEL_READERS = {
+    "name": lambda r: r.cp_str(),
+    "f37900": lambda r: r.u16(),
+    "f41996": lambda r: r.u32(),
+    "capacity": lambda r: r.u32(),
+    "world": lambda r: r.u16(),
+    "f46092": lambda r: r.u32(),
+    "population": lambda r: r.u32(),
+    "f48144": lambda r: r.u8(),
+    "f52240": lambda r: r.u8(),
+    "f56336": lambda r: r.u16(),
+    "f60432": lambda r: r.u16(),
+}
 
 
 def decode_channel_list(payload: bytes, apply_client_quirk: bool = False) -> List[Dict[str, object]]:
@@ -245,19 +263,9 @@ def decode_channel_list(payload: bytes, apply_client_quirk: bool = False) -> Lis
     count = r.u16()
     out: List[Dict[str, object]] = []
     for _ in range(count):
-        ch: Dict[str, object] = {
-            "name": r.cp_str(),
-            "f37900": r.u16(),
-            "f41996": r.u32(),
-            "capacity": r.u32(),
-            "world": r.u16(),
-            "f46092": r.u32(),
-            "population": r.u32(),
-            "f48144": r.u8(),
-            "f52240": r.u8(),
-            "f56336": r.u16(),
-            "f60432": r.u16(),
-        }
+        ch: Dict[str, object] = {}
+        for field in CHANNEL_FIELDS:
+            ch[field] = _CHANNEL_READERS[field](r)
         if apply_client_quirk:
             pop = int(ch["population"])
             cap = int(ch["capacity"])

@@ -139,6 +139,50 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", br.nx_idx_decrypt(blob), 0)[0], 0)
 
 
+    def test_channel_list_wire_order_is_single_sourced(self) -> None:
+        """CHANNEL_FIELDS must be the only declaration of the channel record layout.
+
+        It used to be a dead constant with the field order written out a second time inside
+        decode_channel_list; nothing tied the two together, so an edit to one would silently
+        mis-parse real channel lists. The decoder now iterates CHANNEL_FIELDS, and this test
+        pins the order against the wire format.
+        """
+        self.assertEqual(br.CHANNEL_FIELDS, (
+            "name", "f37900", "f41996", "capacity", "world",
+            "f46092", "population", "f48144", "f52240", "f56336", "f60432",
+        ))
+        self.assertEqual(set(br._CHANNEL_READERS), set(br.CHANNEL_FIELDS),
+                         "every declared field needs exactly one reader")
+
+    def test_channel_list_roundtrip_field_order(self) -> None:
+        """Encode one channel by hand and confirm each field lands where declared."""
+        import struct as _s
+        name = "測試".encode("cp950")
+        payload = _s.pack("<H", 1)
+        payload += _s.pack("<I", len(name)) + name   # raw_str: u32 length prefix
+        payload += _s.pack("<H", 0x1111)          # f37900
+        payload += _s.pack("<I", 0x22223333)      # f41996
+        payload += _s.pack("<I", 7)               # capacity
+        payload += _s.pack("<H", 3)               # world
+        payload += _s.pack("<I", 0x44445555)      # f46092
+        payload += _s.pack("<I", 42)              # population
+        payload += _s.pack("<B", 9)               # f48144
+        payload += _s.pack("<B", 8)               # f52240
+        payload += _s.pack("<H", 0)               # f56336
+        payload += _s.pack("<H", 0)               # f60432
+
+        ch = br.decode_channel_list(payload)[0]
+        self.assertEqual(list(ch), list(br.CHANNEL_FIELDS), "dict built in declared order")
+        self.assertEqual(ch["name"], "測試")
+        self.assertEqual(ch["f37900"], 0x1111)
+        self.assertEqual(ch["f41996"], 0x22223333)
+        self.assertEqual(ch["capacity"], 7)
+        self.assertEqual(ch["world"], 3)
+        self.assertEqual(ch["f46092"], 0x44445555)
+        self.assertEqual(ch["population"], 42)
+        self.assertEqual(ch["f48144"], 9)
+        self.assertEqual(ch["f52240"], 8)
+
     def test_esfn_and_fx_idx_map_table(self):
         esfn = br.load_local_payload("esfn.ssd")
         self.assertIsNotNone(esfn)

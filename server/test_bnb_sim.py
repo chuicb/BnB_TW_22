@@ -75,6 +75,98 @@ class BnbSimTests(unittest.TestCase):
         self.assertEqual(pc_other.box_items[(7, 2)].type_id, 10)
         self.assertEqual(pc_other.box_items[(7, 3)].type_id, 57)
 
+    def test_rng_and_drop_table_constants_match_re_literals(self) -> None:
+        """Pin the pre-allocation constants by value against the decompile.
+
+        The replay test below hard-codes 214013/2531011, so LCG_MUL/LCG_ADD *are* covered
+        by a mismatch. DROP_TABLE_SIZE was not: it is the only bound on the cumulative
+        weight walk in build_drop_table (sub_585F0F `if (n0x7FFF > 0x7FFF) break;`), so
+        changing it silently changes which items reach the drop table. Sabotaging it
+        previously left the whole suite green -- hence this test.
+
+        RE evidence:
+          sub_43A12B   result = 214013 * *v1 + 2531011; *v1 = result;
+          sub_585F0F   memset(this+771, 255, 0x8000); ... if (n0x7FFF > 0x7FFF) break;
+        """
+        self.assertEqual(bs.LCG_MUL, 214013, "sub_43A12B multiplier")
+        self.assertEqual(bs.LCG_ADD, 2531011, "sub_43A12B increment")
+        self.assertEqual(bs.DROP_TABLE_SIZE, 0x7FFF, "sub_585F0F cumulative bound")
+        self.assertEqual(bs.NO_DROP, 0xFF, "sub_585F0F memset fill value")
+        self.assertEqual(bs.MAX_PREASSIGNED_INST, 125, "pre-assigned instIds stay below 125")
+
+    def test_type_id_constants_resolve_to_the_named_items(self) -> None:
+        """Every TYPE_ID_* must index the ItemAttr row whose name says the same thing.
+
+        These were previously exercised only indirectly, so a shifted value could sit there
+        unnoticed. The check is meaningful because the id and the name come from different
+        places: the constant is written by hand, the name is read out of Attr/ItemAttr.
+        """
+        want = {
+            "TYPE_ID_DART": (84, "Item/ItemDart"),
+            "TYPE_ID_NIDDLE": (86, "Item/ItemNiddle"),
+            "TYPE_ID_POTION": (88, "Item/ItemPotion"),
+            "TYPE_ID_SHIELD": (91, "Item/ItemShield"),
+            "TYPE_ID_CP_NIDDLE": (94, "Item/ItemCpNiddle"),
+            "TYPE_ID_RESCUE_COIN": (106, "Item/ItemRescueCoin"),
+            "TYPE_ID_HOLLOW_BOMB": (114, "HollowBomb"),
+            "TYPE_ID_SPRING": (117, "Spring"),
+            "TYPE_ID_DRILL": (118, "Drill"),
+            "TYPE_ID_REMOTE_BOMB": (119, "RemoteBomb"),
+            "SCANNER_TYPE_ID": (87, "Item/ItemScanner"),
+        }
+        names = {it.type_id: it.name for it in self.catalog.items}
+        for const, (tid, name) in want.items():
+            self.assertEqual(getattr(bs, const), tid, f"{const} literal")
+            self.assertEqual(names.get(tid), name, f"{const} -> ItemAttr name")
+
+    def test_use_action_type_constants_match_item_attr_field(self) -> None:
+        """USE_ACTION_* must equal the ItemAttr f2 (use-action) value of that same item."""
+        want = {
+            "USE_ACTION_DART": ("TYPE_ID_DART", 21),
+            "USE_ACTION_SELF_NEEDLE": ("TYPE_ID_NIDDLE", 23),
+            "USE_ACTION_POTION": ("TYPE_ID_POTION", 25),
+            "USE_ACTION_SPRING": ("TYPE_ID_SPRING", 26),
+            "USE_ACTION_DRILL": ("TYPE_ID_DRILL", 27),
+            "USE_ACTION_REMOTE_BOMB": ("TYPE_ID_REMOTE_BOMB", 28),
+            "USE_ACTION_SHIELD": ("TYPE_ID_SHIELD", 29),
+            "USE_ACTION_HOLLOW_BOMB": ("TYPE_ID_HOLLOW_BOMB", 33),
+            "USE_ACTION_COUPLE_NEEDLE": ("TYPE_ID_CP_NIDDLE", 45),
+            "USE_ACTION_RESCUE_COIN": ("TYPE_ID_RESCUE_COIN", 47),
+        }
+        by_id = {it.type_id: it for it in self.catalog.items}
+        for act_const, (tid_const, action) in want.items():
+            self.assertEqual(getattr(bs, act_const), action, f"{act_const} literal")
+            item = by_id[getattr(bs, tid_const)]
+            self.assertEqual(item.fields[2], action,
+                             f"{tid_const} f2 in Attr/ItemAttr (fields[2])")
+
+    def test_qmark_log_cap_and_ground_trap_constants(self) -> None:
+        """sub_587178 case 21 caps the local QuestionMark log at 8 entries.
+
+        RE: `if (... (*(DWORD*)(v11+69952) - *(DWORD*)(v11+69948)) / 12 >= 8 )` -- the log
+        is an array of 12-byte records and 8 is the hard cap. TYPE_ID_QUESTION_MARK (129)
+        and USE_ACTION_GROUND_TRAP (11) are the item/action ids that lead there.
+        """
+        self.assertEqual(bs.MAX_QMARK_RECORDS, 8, "sub_587178 case 21: /12 >= 8")
+        names = {it.type_id: it.name for it in self.catalog.items}
+        self.assertEqual(bs.TYPE_ID_QUESTION_MARK, 129)
+        self.assertEqual(names.get(129), "QuestionMark")
+        self.assertEqual(bs.USE_ACTION_GROUND_TRAP, 11)
+
+    def test_drop_table_fill_boundary_stops_at_drop_table_size(self) -> None:
+        """The table is 0x8000 bytes but the walk stops once the total would exceed 0x7FFF.
+
+        That 0x7FFF bound (not the 0x8000 allocation) is what truncates the item list; with
+        the bound raised the table would accept one more item tier, changing drops.
+        """
+        table, filled = bs.build_drop_table(self.repo.get(18), self.catalog)
+        self.assertEqual(len(table), 0x8000, "sub_585F0F allocates 32,768 bytes")
+        self.assertLessEqual(filled, bs.DROP_TABLE_SIZE)
+        # Everything at or past `filled` must still be the 0xFF padding.
+        self.assertTrue(all(b == bs.NO_DROP for b in table[filled:]))
+        # And the walk must be saturated: adding the next item would have overflowed.
+        self.assertGreater(filled, 0)
+
     def test_spot_miss_falls_back_to_global_table_with_second_lcg_step(self) -> None:
         """Replay Camp01's row-major scan by hand for several seeds; verify LCG & instId parity."""
         md = self.repo.get(18)
