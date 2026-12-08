@@ -2224,7 +2224,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 typeId (== CGOItem+96, ItemAttr index)
   ```
   - 備註：3B NORMAL GROUND ITEM PICKUP request (sub_4EF031 collision -> sub_4E91BC 10-entry per-slot dedup queue -> sub_4E8BEA 200ms flush). Client does NOT apply the item locally and retries until S2C 141 arrives. Server atomically claims live ground instId with matching typeId (first-come-first-served, proximity <=1 cell), applies ItemAttr effect to PlayerLoadout (capped by BomberAttr) and broadcasts S2C 141 to ALL.
-- **變體 1** ：（空負載，僅 opcode）
+- **變體 1** ：`u8`() → `u8`() → `u8`()
   - 呼叫者：
 - **系統字串線索**：`SendBanMsg`（已寄送強制踢出的申請訊息給予其他玩家，
 
@@ -2247,7 +2247,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 col (stage+49520)
   ```
   - 備註：3B per-slot 10-entry dedup queue when colliding/kicking a bomb. sub_4E8C5B writes -8=row (stage+49516) FIRST, then -4=col (stage+49520): ROW BEFORE COL (same order as S2C 139). Server requires alive untrapped kicker with Shoe or Superman, a live bomb at (row,col) adjacent to the kicker, and non-solid next cell. Infers kick dir via GAME_DIRS: 0=Left,1=Up,2=Right,3=Down (dir^2 = opposite); predicts rest cell internally (solid cells & other live bombs block) and broadcasts S2C 139 (with the START cell) to ALL.
-- **變體 1** ：（空負載，僅 opcode）
+- **變體 1** ：`u8`() → `u8`() → `u8`()
   - 呼叫者：
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
@@ -4448,6 +4448,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   `u8` → `u32` → `u8`
 - **變體 2**（2 個讀取點；來源：CShopNew）：
   `u8` → `u32`
+- **變體 3**（5 個讀取點；來源：CPrepare）：
+  `u8` → `u32` → `u8` → `u16` → `u8`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 104 (`0x68`)
@@ -4542,8 +4544,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u16 mapId
   u32 mapGroup
   ```
-- **變體 1**（1 個讀取點；來源：CChatting, CPrepare）：
-  `u16`
+- **變體 1**（2 個讀取點；來源：CChatting, CPrepare）：
+  `u16` → `u32`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 110 (`0x6E`)
