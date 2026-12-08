@@ -1121,3 +1121,135 @@ test('93 rejects with S->C 112 code 2 when a guest is not ready', async () => {
   expect(server!.channelDispatcher.lobby.all()[0]!.started).toBe(false);
   chief.end();
 });
+
+describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
+  /** A server that actually has a relay port, so S->C 125 has somewhere to point. */
+  async function startWithRelay(): Promise<{ loginPort: number; channelPort: number }> {
+    server = new BnbServer({
+      host: '127.0.0.1',
+      loginPort: 0,
+      channelPort: 0,
+      udpPort: 0,
+      redirectIp: '127.0.0.1',
+      defaultMapId: 0,
+      defaultMapName: 'Village00',
+      assetRoot: ROOT,
+      log: () => {},
+    });
+    return await server.start();
+  }
+
+  /** Two players already in a started round, with the chief at slot 0 and the guest at 1. */
+  async function startedPair(tag: string) {
+    const ports = await startWithRelay();
+    const { cli: chief, roomNo } = await createRoom(ports, `${tag}a${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `${tag}b${Date.now() % 100000}`, roomNo);
+    ready(guest, 1);
+    ready(chief, 0);
+    await chief.until(182);
+    await guest.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+    await guest.until(135);
+    return { chief, guest };
+  }
+
+  test('147 enables both directions, because the reporter did not switch itself', async () => {
+    // C->S 149's reporter has already moved to the relay locally; 147's has not. Enabling only
+    // one direction on 147 would leave the peer's traffic never arriving -- exactly the failure
+    // the client was reporting.
+    const { chief, guest } = await startedPair('f147');
+    guest.send(new PacketWriter(147, 2).u8(0).u32(1200).u8(1));
+    // Slot 1 -> slot 0 and slot 0 -> slot 1.
+    const toChief = await chief.until(125, 2000);
+    expect(new PacketReader(toChief.pkt.payload, 3).u8()).toBe(1);
+    const toGuest = await guest.until(125, 2000);
+    expect(new PacketReader(toGuest.pkt.payload, 3).u8()).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
+  test('149 enables only the reverse direction, since the sender already switched', async () => {
+    const { chief, guest } = await startedPair('f149');
+    guest.send(new PacketWriter(149, 2).u8(0));
+    // Only the chief is told to relay to slot 1. The guest is not told to relay to slot 0,
+    // because it already did so itself before sending this packet.
+    const toChief = await chief.until(125, 2000);
+    expect(new PacketReader(toChief.pkt.payload, 3).u8()).toBe(1);
+    await expect(guest.until(125, 400)).rejects.toThrow();
+    chief.end();
+    guest.end();
+  });
+
+  test('the same edge is never announced twice', async () => {
+    // Repeating 125 is not harmful on the wire but hides a duplicate, and the client has no
+    // reason to see one. A second 147 for the same peer must add no second packet.
+    const { chief, guest } = await startedPair('fdup');
+    guest.send(new PacketWriter(147, 2).u8(0).u32(1200).u8(1));
+    await chief.until(125, 2000);
+    await guest.until(125, 2000);
+    guest.send(new PacketWriter(147, 2).u8(0).u32(1400).u8(1));
+    await expect(chief.until(125, 400)).rejects.toThrow();
+    chief.end();
+    guest.end();
+  });
+
+  test('147 naming the sender own slot changes nothing', async () => {
+    // Reported by the Python oracle: a self-slot target must be ignored without touching state.
+    // Without this check the room would negotiate a relay edge from a player to themselves.
+    const { chief, guest } = await startedPair('fself');
+    guest.send(new PacketWriter(147, 2).u8(1).u32(999).u8(1));
+    await expect(chief.until(125, 400)).rejects.toThrow();
+    expect(server!.channelDispatcher.lobby.all()[0]!.relayLinks.size).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
+  test('149 on an already complete pair emits no second 125', async () => {
+    // 147 completed both directions; the sender telling us its punch failed afterwards is
+    // redundant, and repeating 125 would tell a client to set a flag it already has.
+    const { chief, guest } = await startedPair('fdupe');
+    guest.send(new PacketWriter(147, 2).u8(0).u32(1200).u8(1));
+    await chief.until(125, 2000);
+    await guest.until(125, 2000);
+    guest.send(new PacketWriter(149, 2).u8(0));
+    await expect(chief.until(125, 400)).rejects.toThrow();
+    chief.end();
+    guest.end();
+  });
+
+  test('147 naming a slot nobody occupies changes nothing', async () => {
+    const { chief, guest } = await startedPair('fbad');
+    guest.send(new PacketWriter(147, 2).u8(9).u32(1200).u8(1));
+    await expect(chief.until(125, 400)).rejects.toThrow();
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.relayLinks.size).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
+  test('148 is recorded and never echoed', async () => {
+    // S->C 148 is an unrelated kill/result UI. Echoing this would paint a fabricated kill
+    // screen -- the worst possible response to a desync report.
+    const { chief, guest } = await startedPair('f148');
+    guest.send(new PacketWriter(148, 2).u8(0).u32(1001).u8(2));
+    for (const cli of [chief, guest]) {
+      await expect(cli.until(148, 400)).rejects.toThrow();
+    }
+    chief.end();
+    guest.end();
+  });
+
+  test('146 is acknowledged without ever emitting S->C 146', async () => {
+    // S->C 146 is Game_MapObjectState, not a timebomb ack. Sending it back would move a map
+    // object to a nonsense cell.
+    const { chief, guest } = await startedPair('f146');
+    guest.send(new PacketWriter(146, 2).u8(3));
+    for (const cli of [chief, guest]) {
+      await expect(cli.until(146, 400)).rejects.toThrow();
+    }
+    chief.end();
+    guest.end();
+  });
+});

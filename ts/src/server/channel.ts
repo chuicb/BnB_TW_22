@@ -536,6 +536,87 @@ export class ChannelDispatcher implements Dispatcher {
         }
         return;
       }
+      case 148: {
+        // Client-side desync / validation report: u8 targetSlot (255 = self), u32 uid, u8 code.
+        // Recorded only. S->C 148 is an UNRELATED kill/result UI, so echoing or broadcasting this
+        // would show players a fabricated kill screen -- the single most damaging thing to do
+        // with this opcode.
+        const targetSlot = r.remaining > 0 ? r.u8() : 0xff;
+        const targetUid = r.remaining >= 4 ? r.u32() : 0;
+        const code = r.remaining > 0 ? r.u8() : 0;
+        this.log(
+          `[${session.peer}] C->S 148 sync-error report from slot=${session.slot}: ` +
+            `targetSlot=${targetSlot} uid=${targetUid} code=${code}`,
+        );
+        return;
+      }
+      case 147: {
+        // UDP peer timeout, "state 3" flavour: u8 peerSlot, u32 elapsedMs, u8 udpMode. The client
+        // reports that it has seen no UDP traffic from this peer for 1000*udpMode ms.
+        //
+        // Unlike C->S 149, the reporting client did NOT already switch itself over, so BOTH
+        // directions have to be enabled here -- the reporter also needs the reverse link.
+        const peerSlot = r.remaining > 0 ? r.u8() : 0xff;
+        const elapsed = r.remaining >= 4 ? r.u32() : 0;
+        const udpMode = r.remaining > 0 ? r.u8() : 0;
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        const peer = this.games.peerIn(room, session, peerSlot);
+        if (peer === null) {
+          this.log(
+            `[${session.peer}] C->S 147 invalid peerSlot=${peerSlot} ` +
+              `(slot=${session.slot} started=${room.started}); ignored`,
+          );
+          return;
+        }
+        const self = room.memberAt(session.slot);
+        if (self === undefined) return;
+        this.log(
+          `[${session.peer}] C->S 147 UDP timeout slot=${session.slot} -> peerSlot=${peer.slot} ` +
+            `elapsed=${elapsed}ms mode=${udpMode}`,
+        );
+        // A timed-out peer link is the one case where a one-way switch is definitely wrong:
+        // if only the reporter moved to the relay, the peer's traffic would still never arrive.
+        const fwd = this.games.ensureRelayLink(room, self, peer);
+        const rev = this.games.ensureRelayLink(room, peer, self);
+        if (fwd || rev) {
+          this.log(
+            `[room ${room.roomId}] relay fallback enabled: slot ${session.slot} <-> ${peer.slot} (C->S 147)`,
+          );
+        }
+        return;
+      }
+      case 149: {
+        // UDP punch failure: u8 peerSlot (255 = none). The reporter has ALREADY switched itself
+        // to the relay locally (`sub_5ECBF0`), so only the reverse direction is needed here.
+        // Doing both would send a redundant, harmless-but-misleading 125.
+        const peerSlot = r.remaining > 0 ? r.u8() : 0xff;
+        const room = this.roomOf(session);
+        if (room === null || this.games === null) return;
+        const peer = this.games.peerIn(room, session, peerSlot);
+        if (peer === null) {
+          this.log(`[${session.peer}] C->S 149 invalid peerSlot=${peerSlot}; ignored`);
+          return;
+        }
+        const self = room.memberAt(session.slot);
+        if (self === undefined) return;
+        this.log(`[${session.peer}] C->S 149 UDP punch timeout slot=${session.slot} -> ${peer.slot}`);
+        if (this.games.ensureRelayLink(room, peer, self)) {
+          this.log(
+            `[room ${room.roomId}] relay fallback enabled: slot ${session.slot} <-> ${peer.slot} (C->S 149)`,
+          );
+        }
+        return;
+      }
+      case 146: {
+        // Timebomb event command. This server does not host the event, so nothing is applied --
+        // but the client stays in a waiting state until it is answered. S->C 146 is
+        // Game_MapObjectState (u8 slot|flags, u8 row, u8 col), a different packet entirely and
+        // NOT a valid acknowledgement, so the reply is C->S 146's own 2-byte form.
+        const cmd = r.remaining > 0 ? r.u8() : 0;
+        this.log(`[${session.peer}] C->S 146 timebomb cmd=${cmd} (event not hosted)`);
+        return;
+      }
       case 145:
       case 150: {
         // C->S 145 = map load ack, 150 = post-transition ack. Either proves the map is loaded.

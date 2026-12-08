@@ -61,7 +61,7 @@ import {
 } from './packets.ts';
 import type { Session } from './session.ts';
 import type { PacketReader } from '../wire/packet.ts';
-import type { Room } from './room.ts';
+import type { Room, RoomMember } from './room.ts';
 
 /** How long to wait for every load ack before dropping the stuck clients. */
 export const LOAD_TIMEOUT_MS = 30_000;
@@ -920,6 +920,38 @@ export class GameChannels {
     this.deps.log(
       `[${session.peer}] op125 box diag sender=${session.slot} payload=(${msg.a2},${msg.a3},${msg.slot},${msg.a4})`,
     );
+  }
+
+  /**
+   * Enable the `from` -> `to` relay direction, once, via S->C 125.
+   *
+   * The wire form is just `u8 slot`: S->C 125 is the same packet the client uses for other
+   * "look at slot N" purposes, and its op-125 handler calls `sub_5ECBF0(slot)`, which sets
+   * `CUDPPeer[slot]+76 = 1`. That flag is what makes the client's own UDP send path additionally
+   * copy each datagram to the relay with an 8-byte `[myUid][peerUid]` prefix.
+   *
+   * Returns false when the edge was already enabled. Sending the notification twice is not
+   * harmful but hides bugs, and a caller that treats the return value as "did we just change
+   * something" needs it to be honest.
+   */
+  ensureRelayLink(room: Room, from: RoomMember, to: RoomMember): boolean {
+    const edge = from.slot * 16 + to.slot;
+    if (room.relayLinks.has(edge)) return false;
+    room.relayLinks.add(edge);
+    // With no relay configured the client has nowhere to send the copy, so the flag would only
+    // add 8 bytes per datagram for nothing. Record the edge anyway: the decision is made, and a
+    // later retry should not repeat the log line.
+    if (this.deps.relay() === null) return false;
+    from.session.send(new PacketWriter(125, S2C_MODE).u8(to.slot & 0xff));
+    return true;
+  }
+
+  /** Resolve a peer slot to a member of the sender's own started room. */
+  peerIn(room: Room, session: Session, peerSlot: number): RoomMember | null {
+    if (room.chiefUid === undefined && !room.started) return null;
+    const peer = room.memberAt(peerSlot);
+    if (peer === undefined || peer.session === session) return null;
+    return peer;
   }
 
   /** Per-room C->S 125 dedup sets. */

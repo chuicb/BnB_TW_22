@@ -106,6 +106,15 @@ export class Room {
     return [...this.members.keys()].sort((a, b) => a - b);
   }
 
+  /**
+   * Directed relay edges already negotiated, as `fromSlot * 16 + toSlot`.
+   *
+   * Directed, not undirected: S->C 125 tells one client to start prefixing traffic to one peer,
+   * so enabling A->B says nothing about B->A. Storing an unordered pair would silently skip the
+   * reverse notification and leave one direction on raw UDP.
+   */
+  readonly relayLinks = new Set<number>();
+
   memberAt(slot: number): RoomMember | undefined {
     return this.members.get(slot);
   }
