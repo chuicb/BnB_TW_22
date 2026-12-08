@@ -114,3 +114,40 @@ describe('login ticket lifetime', () => {
     expect([...tickets.keys()]).toEqual(['fresh']);
   });
 });
+
+describe('chat token bucket', () => {
+  /**
+   * A chat line fans out to every listener, so an unbounded sender costs O(listeners) per
+   * packet. The limit therefore sits on the sender, and whisper draws from the same bucket --
+   * otherwise a single-delivery opcode would be a free way around it.
+   */
+  test('burst and refill match the spec', async () => {
+    const { CHAT_BURST, CHAT_REFILL_SEC } = await import('../src/server/channel.ts');
+    expect(CHAT_BURST).toBe(5);
+    expect(CHAT_REFILL_SEC).toBe(0.4);
+  });
+
+  test('the bucket allows a burst then refuses, and refills over time', async () => {
+    const { ChannelDispatcher } = await import('../src/server/channel.ts');
+    const { Session } = await import('../src/server/session.ts');
+    const d = Object.create(ChannelDispatcher.prototype) as {
+      takeChatToken: (s: unknown, now?: number) => boolean;
+    };
+    const s = new Session('channel', 'peer');
+    const t0 = 1_000_000;
+
+    // Five through, the sixth refused.
+    for (let i = 0; i < 5; i += 1) expect(d.takeChatToken(s, t0)).toBe(true);
+    expect(d.takeChatToken(s, t0)).toBe(false);
+
+    // 0.4s buys exactly one token.
+    expect(d.takeChatToken(s, t0 + 400)).toBe(true);
+    expect(d.takeChatToken(s, t0 + 400)).toBe(false);
+
+    // Credit does not bank past the burst: an idle minute still only allows CHAT_BURST.
+    const t1 = t0 + 60_000;
+    let allowed = 0;
+    for (let i = 0; i < 20; i += 1) if (d.takeChatToken(s, t1)) allowed += 1;
+    expect(allowed).toBe(5);
+  });
+});

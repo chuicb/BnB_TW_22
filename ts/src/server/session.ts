@@ -123,6 +123,17 @@ export class Session {
   /** True while input is paused because the peer is not draining our output. */
   readPaused = false;
 
+  /**
+   * Chat token bucket.
+   *
+   * A chat line fans out to every listener, so one unbounded sender costs O(listeners) per
+   * packet: the reference notes that C->S 16 becomes N S->C 21 for N viewers, which is why the
+   * rate limit is on the *sender* rather than the fan-out. Starts full.
+   */
+  chatTokens = 5;
+  /** When `chatTokens` was last replenished; 0 means "not yet started". */
+  chatTokensAt = 0;
+
   /** Bytes the sink refused and that are still waiting to go out. */
   get writeBacklogBytes(): number {
     return this.writeBacklog.length;

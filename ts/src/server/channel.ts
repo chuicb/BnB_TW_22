@@ -69,7 +69,14 @@ export const TICKET_TTL_SEC = 60;
 /** Lobby directory page size (rooms per S->C 82 batch). */
 export const LOBBY_ROOM_PAGE_SIZE = 50;
 
-/** Chat flood guard: burst then refill. */
+/**
+ * Chat flood guard: `CHAT_BURST` messages may be sent back to back, after which one token is
+ * replenished every `CHAT_REFILL_SEC`.
+ *
+ * On the sender, not the fan-out: one C->S 16 becomes one S->C 21 per listener, so an unbounded
+ * sender costs O(listeners) per packet. Shared with C->S 20 (whisper), which is a single
+ * delivery and would otherwise be a free way around the limit.
+ */
 export const CHAT_BURST = 5;
 export const CHAT_REFILL_SEC = 0.4;
 export const MAX_CHAT_CHARS = 160;
@@ -1097,6 +1104,12 @@ export class ChannelDispatcher implements Dispatcher {
         // assuming it did.
         const target = r.remaining > 0 ? sanitizeText(r.string(), 32) : '';
         const msg = r.remaining > 0 ? sanitizeText(r.string(), MAX_CHAT_CHARS) : '';
+        // Whisper draws from the same bucket: it is a single delivery, so without this it would
+        // be a free way to bypass the chat limit entirely.
+        if (!this.takeChatToken(session)) {
+          this.log(`[${session.peer}] C->S 20 whisper dropped: sender over ${CHAT_BURST} burst`);
+          return;
+        }
         const dst = target === '' ? null : this.findChannelUser(session, target);
         if (dst !== null && dst !== session && msg !== '') {
           chatLine(dst, `${sanitizeText(session.nick, 32)} -> ${sanitizeText(dst.nick, 32)} : ${msg}`);
@@ -1408,6 +1421,11 @@ export class ChannelDispatcher implements Dispatcher {
   private handleChat(session: Session, r: PacketReader): void {
     const raw = safeCp950(r.stringBytes());
     const text = sanitizeText(raw, MAX_CHAT_CHARS);
+    // Checked before the fan-out, not after: the cost being guarded is the fan-out itself.
+    if (!this.takeChatToken(session)) {
+      this.log(`[${session.peer}] C->S 16 chat dropped: sender over ${CHAT_BURST} burst`);
+      return;
+    }
     const room = this.roomOf(session);
     const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
     for (const peer of audience) chatLine(peer, text);
@@ -1667,6 +1685,28 @@ export class ChannelDispatcher implements Dispatcher {
     const chief = room.all().find((m) => m.uid === room.chiefUid);
     if (chief !== undefined) memberFlags(session, chief, room);
     session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
+  }
+
+  /**
+   * Token bucket for chat fan-out. Returns false when the sender is flooding.
+   *
+   * Replenishment is capped at `CHAT_BURST` so an idle client cannot bank credit and then burst
+   * through a whole window.
+   */
+  private takeChatToken(session: Session, now = Date.now()): boolean {
+    if (session.chatTokensAt === 0) {
+      session.chatTokensAt = now;
+    } else {
+      const refillMs = CHAT_REFILL_SEC * 1000;
+      session.chatTokens = Math.min(
+        CHAT_BURST,
+        session.chatTokens + (now - session.chatTokensAt) / refillMs,
+      );
+      session.chatTokensAt = now;
+    }
+    if (session.chatTokens < 1) return false;
+    session.chatTokens -= 1;
+    return true;
   }
 
   private markLobbyReady(session: Session): void {
