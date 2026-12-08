@@ -412,6 +412,18 @@ export class GameChannels {
         ghostDissolve(m.session, slot);
       }
       round.players.delete(slot);
+      // Two different things look like "the round is over" and the reference keeps them apart
+      // (emu_server.py:4806 vs 2509). Not enough players left to continue is an *abandonment*,
+      // not a win: the survivor never beat anyone. `allowSolo` suppresses the abandonment check
+      // precisely so a dummy account cannot be dropped to farm wins.
+      const survivors = room.all().length;
+      if (survivors < 2 && !this.deps.allowSolo) {
+        this.deps.log(`[room ${room.roomId}] round abandoned: only ${survivors} player(s) left`);
+        this.finishRound(room, null);
+        g.loadAcked.delete(slot);
+        g.loadRequested.delete(slot);
+        return;
+      }
       const winner = round.winner();
       if (winner !== null) this.finishRound(room, winner);
     }
@@ -419,8 +431,14 @@ export class GameChannels {
     g.loadRequested.delete(slot);
   }
 
-  /** Ends the match and returns the room to prepare. */
-  finishRound(room: Room, winner: number): void {
+  /**
+   * Ends the match and returns the room to prepare.
+   *
+   * `winner` is the winning *team*, or null when nobody won (the round was abandoned because too
+   * few players remained). The distinction matters for results: an abandoned round must not be
+   * recorded as a win for whoever happened to still be standing.
+   */
+  finishRound(room: Room, winner: number | null): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || g.round === null) return;
     room.roundStarted = false;
@@ -430,7 +448,11 @@ export class GameChannels {
       m.session.phase = 'prepare';
       m.ready = false;
     }
-    this.deps.log(`[room ${room.roomId}] round over, winner team ${winner}`);
+    this.deps.log(
+      winner === null
+        ? `[room ${room.roomId}] round over, no winner`
+        : `[room ${room.roomId}] round over, winner team ${winner}`,
+    );
   }
 
   private abandon(room: Room): void {
