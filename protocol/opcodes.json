@@ -7107,7 +7107,7 @@
     {
      "proto": "TCP",
      "name": "User_WhereIs",
-     "desc": "查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71）",
+     "desc": "查詢玩家所在位置（sub_4A63C9 → S→C 71）。【已修正】sub_4A63C9 簽名為 void __stdcall sub_4A63C9(int a1)，直接以 CSendPacketBase::sub_695630 寫入 a1，並非「localAccountIdx」。三個呼叫端：CSelectUserDlg（選角對話框，索引經 sub_5D949D 驗證範圍）、以及兩處僅在 sub_59DBD9()==128（頻道模式）時才發送的分支。因此此 u8 欄位只在頻道模式 128 存在，語意為「選取的目標索引」，確切對應關係尚未確立。",
      "default_mode": 2,
      "site_count": 1,
      "variants": [
@@ -7133,14 +7133,28 @@
      ],
      "owner_classes": [
       "CChatStage"
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4A63C9",
+      "sites": [
+       "0x4A63C9"
+      ],
+      "fields": [
+       "u8 a1  (僅頻道模式 128；sub_695630 直接寫入)"
+      ],
+      "callers": [
+       "CSelectUserDlg (line 199359)",
+       "channel-mode branch (line 197226)",
+       "line 176114"
+      ]
+     }
     }
    ],
    "s2c": [
     {
      "proto": "TCP",
      "name": "User_WhereIsResult",
-     "desc": "玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state(1=LoginServer2, 2=ShopServer2, 3=ChannelWaitRoom, 4=GameNow, 5=Exchange, 6=Practice), u32, str, u16, str）",
+     "desc": "玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → \"LoggedToLoginServer2\"；case 11 → \"LoggedToBnBShopServer2\"；case 10 且 where==-1 → \"UsingChannelWaitRoom\"（在頻道等待室大廳）。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。",
      "stages": [
       "CChatStage"
      ],
@@ -7163,8 +7177,13 @@
       "func": "0x4ACB63",
       "fields": [
        "u8 found",
-       "if found!=0: str nick, u8 state(1..6), u32 f, str s1, u16 portOrCh, str s2"
-      ]
+       "if found!=0: str nick, u8 state{1,10,11}, u32 f, str s1, i16 where, str s2"
+      ],
+      "state_enum": {
+       "1": "LoggedToLoginServer2",
+       "10": "UsingChannelWaitRoom(where==-1)",
+       "11": "LoggedToBnBShopServer2"
+      }
      }
     }
    ],
