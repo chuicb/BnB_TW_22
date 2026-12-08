@@ -92,6 +92,29 @@ export class Client {
     }
   }
 
+  /**
+   * Wait for the `nth` (0-based) packet with `opcode` and return its payload.
+   *
+   * `until` returns the *first* match it sees and leaves earlier non-matching frames in
+   * `received`, so a broadcast that emits the same opcode several times (one per member) cannot
+   * be read back by calling `until(same)` repeatedly -- the second call just returns the first
+   * packet again. This counts what has already arrived and keeps reading until the wanted
+   * occurrence shows up.
+   */
+  async nthOpcode(opcode: number, nth = 0, timeoutMs = 2000): Promise<Uint8Array> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const matches = this.received.filter((p) => p.opcode === opcode);
+      if (matches.length > nth) return matches[nth]!.payload;
+      if (Date.now() > deadline) {
+        throw new Error(
+          `timeout waiting for ${opcode} #${nth}; saw ${this.seen.join(',') || '(nothing)'}`,
+        );
+      }
+      await this.next(3, false, Math.max(1, deadline - Date.now()));
+    }
+  }
+
   /** Payload of the most recent packet with `opcode`, or undefined if none arrived. */
   lastBytes(opcode: number): Uint8Array | undefined {
     const last = this.received.filter((p) => p.opcode === opcode).at(-1);
