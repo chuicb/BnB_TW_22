@@ -63,8 +63,15 @@ import type { Session } from './session.ts';
 import type { PacketReader } from '../wire/packet.ts';
 import type { Room, RoomMember } from './room.ts';
 
-/** How long to wait for every load ack before dropping the stuck clients. */
-export const LOAD_TIMEOUT_MS = 30_000;
+/**
+ * How long to wait for every load ack before dropping the stuck clients.
+ *
+ * No spec row states this number; it is a server policy timeout, so the reference server's
+ * LOAD_TIMEOUT_SEC (20.0) is the only authority available and is matched here. Thirty seconds
+ * was an invention of this port and left a stuck loader holding a round for half again as long
+ * as the oracle would.
+ */
+export const LOAD_TIMEOUT_MS = 20_000;
 
 /**
  * How long to wait before flushing S->C 182 after S->C 113.

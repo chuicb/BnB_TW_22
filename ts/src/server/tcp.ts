@@ -23,6 +23,7 @@ import {
   MAX_SESSIONS,
   PARTIAL_FRAME_TIMEOUT_MS,
   Session,
+  WRITE_ABORT_BYTES,
   WRITE_HIGH_WATER_BYTES,
   WRITE_LOW_WATER_BYTES,
   describeCodecFailure,
@@ -97,6 +98,16 @@ export class TcpServer {
    * watermark, so checking every frame would just add a comparison to the hot path.
    */
   private applyBackpressure(session: Session): void {
+    // A paused peer is not making progress, so the backlog can only grow. Past the abort mark
+    // there is no recovery worth attempting: closing frees the memory now and the client can
+    // reconnect, whereas buffering further risks taking the whole process down.
+    if (session.writeBacklogBytes > WRITE_ABORT_BYTES) {
+      this.log(
+        `[${session.peer}] closing: ${session.writeBacklogBytes}B queued, exceeds ${WRITE_ABORT_BYTES}B`,
+      );
+      session.close();
+      return;
+    }
     if (session.readPaused) {
       if (session.writeBacklogBytes <= WRITE_LOW_WATER_BYTES) session.readPaused = false;
       return;

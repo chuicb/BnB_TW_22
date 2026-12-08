@@ -16,6 +16,7 @@
  *            dispatch switches on (role, phase) rather than on opcode alone.
  */
 import type { Socket } from 'bun';
+import { MAX_FRAME_BYTES } from '../wire/constants.ts';
 import { CheckByteError, PacketCodecError } from '../wire/errors.ts';
 import { parseFrame, peekFrameLength } from '../wire/frame.ts';
 import type { DecodedPacket } from '../wire/frame.ts';
@@ -56,7 +57,15 @@ export const S2C_MODE = 3;
 export const C2S_MODE = 2;
 
 /** Hard caps, matching the reference's guards. */
-export const MAX_RX_BUFFER = 1 << 20;
+/**
+ * Cap on bytes held waiting for frames to complete.
+ *
+ * Deliberately twice `MAX_FRAME_BYTES`: a peer may legally send a maximum-size frame followed
+ * immediately by the header of the next one, and both sit in the buffer until the first is
+ * yielded. A cap equal to one frame rejects that perfectly legal burst. The reference server
+ * uses the same 2x rule for the same reason.
+ */
+export const MAX_RX_BUFFER = 2 * MAX_FRAME_BYTES;
 
 /**
  * Outbound backlog watermarks, mirroring the Python server's WRITE_HIGH/LOW_WATER_BYTES.
@@ -68,6 +77,16 @@ export const MAX_RX_BUFFER = 1 << 20;
  */
 export const WRITE_HIGH_WATER_BYTES = 1 << 20;
 export const WRITE_LOW_WATER_BYTES = 256 << 10;
+
+/**
+ * Backlog past which the peer is treated as gone rather than slow.
+ *
+ * Pausing reads stops us *producing* output, but it does nothing about output already owed: a
+ * peer that keeps sending requests without ever draining responses grows the backlog until the
+ * process runs out of memory. Eight MiB is the reference server's threshold for the same call,
+ * and it is remote-triggerable -- one client can reach it alone.
+ */
+export const WRITE_ABORT_BYTES = 8 << 20;
 
 /**
  * How long a partial frame may sit in the RX buffer before the peer is presumed stuck.
