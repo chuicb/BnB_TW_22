@@ -13,7 +13,7 @@
 > - `server/bnb_sim.py`：純函式確定性對局規則（`Attr/ItemAttr` 131 項權重表解析、`sub_58667F` 名稱查表、`CItemBoxOwner` MSVC LCG 32,768 格預分配掉寶 `plan_map_drops`、`sub_4E6AB4` 單阻擋快照連鎖爆破 `compute_blast`（十字／射線／環形／`(2p+1)²` 方形、多耐久箱 `hit_blocker_cells`、植物燒毀旗標）、`GAME_DIRS=((0,-1),(-1,0),(0,1),(1,0))`（`0=L,1=U,2=R,3=D`，`dir^2` 反向）與 `slide_destination` 滑行停球格預測；`Attr/BomberAttr` 11 角色能力上下限 `BomberCatalog`、`PlayerLoadout` 能力鏡像、`apply_pickup`（`sub_587178`／坐騎自動補主動道具 `sub_4490D0`）、`release_item` 噴裝釋出池所有權（RE 確認 `sub_586BC9/586C9A` **不扣能力值**）、依 `ItemAttr.f[2]` 查表 `use_action_type_ids()` 與 `consume_active` 主動道具扣次；319/319 圖 `instId` 連續且 `<125`）
 > - `server/emu_server.py`：可啟動的三埠 `asyncio` 參考伺服器（登入 `:8510/tcp` + 頻道／大廳／準備室／開局 `:8520/tcp` + MTUDP 遊戲中繼 `:8521/udp`；涵蓋 Stage A/B、登入 `v18=UID/v23≠0`、頻道清單、導向重連 `16+13`、三項大廳資源表、聊天／密語／位置查詢、房間目錄 `82/85/86`、CCreateDlg 建房 `75`／密碼進房 `76`／換隊／準備、112 開局檢查、`109+113` 後延後 `182` 載圖、`145→135` 回合開始、對局權威鏡像仲裁（`107→138` 指派 `bombKey`＋同 `bombId` 冪等、`109→137` 立即引爆去重、`110→140` 推 MovableBox 含發送者（`.i16` 硬牆／`objKey`／曼哈頓距 1／緊鄰推箱者／每箱 0.15s 冷卻／玩家佔格仲裁）、`112→139`（C→S `[slot,row,col]` **row 在前**；須持 Shoe 或 Superman 且緊鄰活球、踢向下一格非實體）依 `GAME_DIRS`（`0=L,1=U,2=R,3=D`）推斷踢球方向並預測停球格、`120→145` 需 Dart 額度且排除發送者、**`123→154` 鑽地機破箱**（`ItemDrill 118 / f2=27`，含發送者全員回 S→C **154**，多耐久箱 `-1 HP`，破箱保留 `itemSeed` 掉寶且不發 142/151/181）、`125` 箱子診斷去重、`111→141` 地面道具先到先吃與 `BomberAttr` 上限能力鏡像（Lucci／Treasure `f1==0 && f2∈{97,99}` 補 `(mult,pcroom)`＝一般房 **`(1,0)`**，`(0,0)` 會令金額乘 0；107 校驗 Chebyshev≤1、水球數上限、`0x20` 拳套丟自有球、`0x40` 遙控額度並覆寫權威火力；op89 `char_id` 限定 `0..10`，`12` 隨機由伺服器解析）、`142→181` 綠惡魔時間窗內持有物噴出（col-major Fisher-Yates 重排，**不扣能力**）、`126` 未受困者接觸 `Game/Ghost` 幽靈槽 `0..7` 單向通知（不扣針、無 S→C）、`113→144` 動作重打包（`act=0` 主動道具核銷／`pre_deducted` 額度／Potion 88／Shield 91 武裝 `shield_pending`；`act=2` 進水球；`act=3` 脫困存活〔`flag=1` 自救針 86 `target=255`；`flag=0` 同 `effective_team` ≤64px〕；`act=4` 受害者死亡噴裝仲裁〔敵隊 ≤96px 或逾時，不扣能力〕→全員 `144 act=4`＋`158`；`act=8` SetPos／`act=9` +3B `sub_4470E1`；`act=10` 護盾生效、`act=11` 護盾擋下消耗；`act=12` 情侶針 94；`act=13` 受困脫困；`act=14` 造型針 95..105；`act=15` 復活幣 106〔**非自救**，須存活未受困且 `f2002==14`〕）與 `--bubble-timeout` 逾時補戳；`.i16` `raw[2]==1` 為 FFA（`effective_team(s)=s`），隊制取隊色並於 op87 換圖夾取隊數（先對變更者發 104 再發 109）；S→C 113 9B 出生點 tuple 為 `(slot, slot%nspawn, char_id, effective_team, 0, 0)`；每局重抽 `itemSeed` 重現 `CItemBoxOwner` 預分配掉寶、單快照連鎖逐波扣箱血／燒寶與 3.5s fallback 引信 `--fuse-fallback`）、依 `effective_team` 判定最後存活並延遲結算 `153`、更新 `UserProfile`（勝 `wins+1, exp+100, lucci+50*max(1,mult), grade=max(grade,1+exp//1000)`；敗 `losses+1, exp+20`）且下一批完整重建 8 槽 `93→102(佔用)→104(佔用)→103(空槽)→104(房長)→109`、離房 `78→103/104/86`、MTUDP 3B 打洞補發＋補集消除／type-1 權威綁定轉發／1B keepalive 不回 pong、`(world, channel)` 頻道隔離（獨立房號、容量、50 房目錄分頁、12 人在線分頁、同頻道聊天／密語）、op6 一次性票券核銷（缺票／重放／過期／`v23==0` 斷線）、TX 背壓（1 MiB 停讀／256 KiB 復讀／8 MiB 中止）、負載截斷與串流失步的分級處理（`drain_frames` 只把 handler 的 `PacketCodecError` 視為**單一封包**問題並丟棄該包，連線存活；框架／校驗碼失敗仍視為串流失步而斷線，兩者語意嚴格區分）、RX 上限與聊天消毒（≤160 字元，前導 `/` 先補空白再截斷）、聊天權杖桶（`CHAT_BURST=5` 次後每 `0.4s` 補一次；`op16` 會依觀眾數 N 放大成 N 個 S→C 21，故必須限流；`op20` 共用同一桶）、同時連線數上限（`MAX_SESSIONS=512`，超出即關閉新連線）、C→S 3/4/12 註冊（`NewUser_CheckId`→S→C 5、`RegisterSubmit`/`Login_RegisterAccount`→S→C 6）、C→S 70 玩家資訊（S→C 70 為固定 48 欄位模板 `0x4368BF`，兩個選用分支因特徵表指標恆為 NULL 而不序列化）、C→S 21 邀請→S→C 25、72 彩色喇叭（金色 21）、79 房長改設定→S→C 93、91/92 強制退場投票、95 準備室格點→S→C 104、97 第二聊天分頁、146/320/329/333 活動與拍賣（記錄不回應）、C→S 10 帳號可用性／踢除確認（帶 str 與空負載兩種變體皆回 S→C 5，`CLoginStage::sub_567400`）、房間總數上限 `MAX_ROOMS=500`（集中在 `create_room()`，`op75`／`op81` 皆受約束，超限回 `79 code=3`）、大廳名單廣播一次性排序（每頻道只排序一次，非每接收者一次）、玩家檔案快取上限（`MAX_PROFILES=10000`，是**軟限**：溢出時先淘汰**離線**帳號的 LRU 資料列，線上者一律保留 UID／勝敗／Lucci——實測線上帳號數超過上限時，上限被允許超出而非淘汰線上資料，因為淘汰線上列等同損毀戰績；批量淘汰 `max(excess, cap//10)` 攤還成本，已驗證 20 次連線/斷線循環與 3 輪對局中雙 `transport.abort()` 後 timer、room、session、ticket 全數歸零且不累積）、**競態免疫的架構保證**（`dispatch_channel` 與 8 個 `call_later` 回呼全部 0 `await`，因此狀態更新不可被打斷，event loop 無法在半套用狀態下交錯另一個封包或 timer；所有延遲回呼一律以 `room_id` 查表而非持有 `Room`/`Session` 參照，並在 `room is None`／`started`／`round_started`／`round_ending` 不符時靜默返回；兩者各有測試以 AST 靜態檢查與執行期惰性驗證鎖定）、Stage 批次邊界延遲同步；無 `badpass`／`dup`／world 96..99／`0xDEAD` 魔術後門；含 `--self-test`、`--allow-solo`、`--auto-start`、`--map-id`、`--fuse-fallback`、`--bubble-timeout`）
 > - `server/bnb_inspect.py`：封包檢視器（支援 hex / Frida log / `.pcap` / `.pcapng`，TCP 串流重組、完整緩衝 `peek_frame_length`、自動模式切換、中途重同步，S→C 4/13/16/20/78/79/80/82/85/86/112/113/125/135/137–142/144–146/149/151/153/154(`Game_DrillBoxAck`)/156/158/165–167/170/171/173/174/180/181/190/191 與 C→S 6/16/20/40/64/67/75/76(無密碼與密碼窗兩變體)/78/80/87/95/107–113/120/123(`Game_DrillBox`)/125/126/129–131/134/136–138/141–143/145/147–149 精確解碼、12×28B `pageSlot` 越界與 Lucci `(0,0)` 歸零警示、`Fx.idx` 地圖名交叉驗證、MTUDP raw 3B 打洞／type-1／1B keepalive 與 8B 中繼前綴（含 9B keepalive）辨識；PCAP／PCAPNG 支援 Ethernet（含 VLAN/QinQ）、RAW IP（依版本 nibble）、DLT 228/229、Linux SLL/SLL2、BSD NULL/LOOP，**IPv4 與 IPv6**（有界延伸標頭走訪，略過非首片分片））
-> - **測試套件**：`test_bnb_codec.py`（**20/20**，含亂數輸入穩健性）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**54/54**），共 **113/113** 全部通過；`emu_server.py --self-test` 通過
+> - **測試套件**：`test_bnb_codec.py`（**20/20**，含亂數輸入穩健性）、`test_bnb_resources.py`（**8/8**）、`test_bnb_map.py`（**7/7**）、`test_bnb_inspect.py`（**10/10**）、`test_bnb_sim.py`（**14/14**）、`test_emu_server.py`（**55/55**），共 **114/114** 全部通過；`emu_server.py --self-test` 通過
 
 ## 可信度標記說明
 
@@ -1147,7 +1147,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 68 | `0x44` | TCP | [TCP] TCP_C2S_68 | 4 | `str` |
 | 69 | `0x45` | TCP | [TCP] TCP_C2S_69 | 1 | `u32`(arg1) |
 | 70 | `0x46` | TCP | [TCP] UserInfo_Request：查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult） | 4 | `u8`(**0**) → `str` |
-| 71 | `0x47` | TCP | [TCP] User_WhereIs：查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71） | 1 | `u8`(arg1) |
+| 71 | `0x47` | TCP | [TCP] User_WhereIs：查詢玩家所在位置（sub_4A63C9 → S→C 71）。【已修正】sub_4A63C9 簽名為 void __stdcall sub_4A63C9(int a1)，直接以 CSendPacketBase::sub_695630 寫入 a1，並非「localAccountIdx」。三個呼叫端：CSelectUserDlg（選角對話框，索引經 sub_5D949D 驗證範圍）、以及兩處僅在 sub_59DBD9()==128（頻道模式）時才發送的分支。因此此 u8 欄位只在頻道模式 128 存在，語意為「選取的目標索引」，確切對應關係尚未確立。 | 1 | `u8 a1  (僅頻道模式 128；sub_695630 直接寫入)` |
 | 72 | `0x48` | TCP | [TCP] Chat_MegaphoneColor：彩色喇叭（u8 1..5 喇叭種類, u8 15=喇叭道具類型, str msg，sub_4A3E36；無庫存彈 CNoSpeakerDlg） | 1 | `u8`(arg1) → `u8`(local) → `str` |
 | 73 | `0x49` | TCP | [TCP] TCP_C2S_73 | 2 | `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(ret(sub_4879BC)) → **⟲ 迴圈結束** |
 | 74 | `0x4A` | TCP | [TCP] TCP_C2S_74 | 1 | `u8`(arg1) → `u8`(arg2) |
@@ -1732,8 +1732,12 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 71 (`0x47`)
 
 - **協定／名稱**：`TCP` · **User_WhereIs**（Mode 2，共 1 個發送點）
-- **說明**：查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71）
+- **說明**：查詢玩家所在位置（sub_4A63C9 → S→C 71）。【已修正】sub_4A63C9 簽名為 void __stdcall sub_4A63C9(int a1)，直接以 CSendPacketBase::sub_695630 寫入 a1，並非「localAccountIdx」。三個呼叫端：CSelectUserDlg（選角對話框，索引經 sub_5D949D 驗證範圍）、以及兩處僅在 sub_59DBD9()==128（頻道模式）時才發送的分支。因此此 u8 欄位只在頻道模式 128 存在，語意為「選取的目標索引」，確切對應關係尚未確立。
 - **RTTI 類別歸屬**：`CChatStage`
+- **人工審計線路版面（TW，`0x4A63C9`）**：
+  ```text
+  u8 a1  (僅頻道模式 128；sub_695630 直接寫入)
+  ```
 - **變體 1** ：`u8`(arg1)
   - 呼叫者：`CChatStage::void __stdcall sub_4A63C9@0x4A63C9`
 - **系統字串線索**：`LoggedToLoginServer2`（）；`LoggedToBnBShopServer2`（）；`UsingChannelWaitRoom`（目前位於頻道等待室）；`UsingGameNow`（%s玩家與[%s]連線中
@@ -3250,7 +3254,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 67 | `0x43` | [TCP] TCP_S2C_67_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CLobby | （空負載，僅 u16 opcode） |
 | 69 | `0x45` | [TCP] TCP_S2C_69 | C | `u16` → `u8` → `str` → `u8` |
 | 70 | `0x46` | [TCP] PUserInfoResult：玩家個人資訊查詢結果（CPacket 模板，~130 欄位） | TemplatePacket | `u32` `his0x24` → `u32` `his0x1c` → `u8` `his0x20` → `str` `his0x44` → `u8` `his0x8c` → `str` `hi… |
-| 71 | `0x47` | [TCP] User_WhereIsResult：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state(1=LoginServer2, 2=ShopServer2, 3=ChannelWaitRoom, 4=GameNow, 5=Exchange, 6=Practice), u32, str, u16, str） | CChat | `u8 found`, `if found!=0: str nick, u8 state(1..6), u32 f, str s1, u16 portOrCh, str s2` |
+| 71 | `0x47` | [TCP] User_WhereIsResult：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → "UsingChannelWaitRoom"（在頻道等待室大廳）。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。 | CChat | `u8 found`, `if found!=0: str nick, u8 state{1,10,11}, u32 f, str s1, i16 where, str s2` |
 | 72 | `0x48` | [TCP] TCP_S2C_72_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChat | （空負載，僅 u16 opcode） |
 | 73 | `0x49` | [TCP] TCP_S2C_73_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChat | （空負載，僅 u16 opcode） |
 | 75 | `0x4B` | [TCP] Channel_HashRequest：要求客戶端回報本地 channel2 版本（CStage::sub_4B94A6：sub_5D9F0B 讀取玩家/會話資訊後自動送 C→S 9(u32 localHash)） | C | `u32` → `u32` → `str` |
@@ -4110,13 +4114,13 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 71 (`0x47`)
 
 - **協定／名稱**：`TCP` · **User_WhereIsResult**
-- **說明**：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state(1=LoginServer2, 2=ShopServer2, 3=ChannelWaitRoom, 4=GameNow, 5=Exchange, 6=Practice), u32, str, u16, str）
+- **說明**：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → "UsingChannelWaitRoom"（在頻道等待室大廳）。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。
 - **直接處理 Stage**：`CChatStage`
 - **處理函式所屬類別**：`CChatStage`
 - **人工審計線路版面（TW，`0x4ACB63`）**：
   ```text
   u8 found
-  if found!=0: str nick, u8 state(1..6), u32 f, str s1, u16 portOrCh, str s2
+  if found!=0: str nick, u8 state{1,10,11}, u32 f, str s1, i16 where, str s2
   ```
 - **變體 1**（1 個讀取點；來源：CChat）：
   `u8`

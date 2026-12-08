@@ -1571,6 +1571,41 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(missing, [], f"entry addresses with no function start: {missing}")
         self.assertEqual(ui, [], f"entry addresses resolving to UI helpers: {ui}")
 
+    async def test_whereis_reply_uses_state10_where_minus1_for_lobby(self):
+        """S->C 71 encoding: a peer sitting in the channel lobby reports state 10, where -1.
+
+        RE (sub_4ACB63) -- the reply switches on the `state` byte:
+            case 1  -> "LoggedToLoginServer2"
+            case 11 -> "LoggedToBnBShopServer2"
+            case 10 && where == -1 -> "UsingChannelWaitRoom"
+        `where` is read via sub_697510 (i16). So case 10 is specifically the lobby case.
+
+        This pins a spec correction: an earlier revision documented state as a 1..6 enum
+        (1=LoginServer2 ... 6=Practice) while the emulator wrote 10. The decompile shows
+        the emulator was right and that enum was invented.
+
+        Scope note, deliberately asserted rather than hidden: the emulator can only ever
+        resolve a query to the requester itself. C->S 71's u8 is a one-account-per-session
+        index (op31 carries u8(1) in this emulator), and the handler falls back to the
+        session's own nick for out-of-range indices. Cross-session whereis is therefore
+        NOT implemented -- this test does not pretend otherwise, it locks the reply layout
+        that the verified RE does support.
+        """
+        async with RunningServer() as srv:
+            _, a1 = await emu.client_login_and_redirect(HOST, srv.login_port, "where1", expect_ip=HOST)
+            g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, a1)
+
+            g1.send(bc.PacketWriter(71, 2).u8(0))
+            _, r = await g1.expect(71)
+            self.assertEqual(r.u8(), 1, "found flag must be 1")
+            self.assertEqual(r.string(), a1["nick"])
+            self.assertEqual(r.u8(), 10, "lobby peer reports state 10 (UsingChannelWaitRoom)")
+            r.u32()                                        # world
+            self.assertEqual(r.string(), a1["channel_name"])
+            self.assertEqual(r.i16(), -1, "state 10 requires where == -1, per the case-10 branch")
+            r.string()                                     # extra
+            self.assertEqual(r.remaining, 0, "op 71 reply must be fully consumed")
+
     def test_every_documented_field_pc_lands_inside_a_real_function(self):
         """Every field `pc` in opcodes.json must fall inside a decompiled function range.
 
