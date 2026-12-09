@@ -25,21 +25,28 @@
 
 export type StatusFrames = number | null;
 
+/**
+ * Two frame counts dominate the tables, both read off the decompiled setters: the long effect
+ * (~4 s at 60 Hz) and the short one (~2.4 s). Named so the *unit* is visible at each use -- these
+ * are frames, not milliseconds, and mixing the two was this file's original bug.
+ */
+const LONG_FRAMES = 244; // sub_445DBB / sub_43841C / sub_445E51 / sub_447B95
+const SHORT_FRAMES = 144; // sub_445DEE / sub_445E0F / sub_44B139 / sub_445EA5
+
 /** The status effect table: effect code -> [name, duration in frames]; null = permanent. */
 export const EFFECT_STATUS: ReadonlyMap<number, readonly [string, StatusFrames]> = new Map([
-  [7, ['hollow', 244]], // sub_445DBB; also clears goggle
-  [8, ['skeleton0', 144]], // sub_445DEE
-  [9, ['skeleton1', 144]], // sub_445E0F
-  [10, ['moonwalk', 144]], // sub_44B139; reverses facing
-  [11, ['superman', 144]], // sub_445EA5
+  [7, ['hollow', LONG_FRAMES]], // sub_445DBB; also clears goggle
+  [8, ['skeleton0', SHORT_FRAMES]], // sub_445DEE
+  [9, ['skeleton1', SHORT_FRAMES]], // sub_445E0F
+  [10, ['moonwalk', SHORT_FRAMES]], // sub_44B139; reverses facing
+  [11, ['superman', SHORT_FRAMES]], // sub_445EA5
   [12, ['greendevil', null]], // sub_4ED954: instant scatter, not a flag
   [15, ['skate', null]], // sub_447A3C: roller = max_speed, permanent
-  [16, ['powershield', 244]], // sub_43841C
-  [17, ['goggle', 244]], // sub_445E51; also clears hollow
-  [19, ['camouflage', 244]], // sub_447B95
+  [16, ['powershield', LONG_FRAMES]], // sub_43841C
+  [17, ['goggle', LONG_FRAMES]], // sub_445E51; also clears hollow
+  [19, ['camouflage', LONG_FRAMES]], // sub_447B95
 ]);
 
-/** One status frame. The client ticks at 60.06 Hz, so a frame is this many seconds. */
 /**
  * Length of one status frame, in **milliseconds**.
  *
@@ -47,6 +54,10 @@ export const EFFECT_STATUS: ReadonlyMap<number, readonly [string, StatusFrames]>
  * frames produced a deadline 14 ms in the future instead of 14.6 s, so every timed status
  * expired on the next check. It went unnoticed because nothing advanced the round's clock, so
  * the `now` reaching the comparison was always 0.
+ *
+ * UNVERIFIED: neither the reference server nor the protocol spec states a frame duration, so
+ * the value 60 is a reading of the client's "60.06 Hz" tick, not a measurement. It is kept as
+ * milliseconds because that is what `statusUntil` compares against; see §35.3 of the audit doc.
  */
 export const STATUS_FRAME_MS = 60;
 

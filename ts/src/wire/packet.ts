@@ -18,6 +18,7 @@
  *  2. `raw()` is the 4/2/1 block transform, NOT a byte copy, in modes 1..3. Reading bytes
  *     that a raw() wrote with individual u8() calls is a bug -- see rawblock.ts.
  */
+import { MAX_STRING_BYTES } from './constants.ts';
 import { PacketCodecError } from './errors.ts';
 import {
   decodeU16,
@@ -154,7 +155,7 @@ export class PacketWriter {
   }
 
   string(s: string | Uint8Array): this {
-    const b = toCp950Bytes(s, 0xffff);
+    const b = toCp950Bytes(s, MAX_STRING_BYTES);
     const e = encodeU16(b.length, this.mode);
     this.parts.push(Uint8Array.of((e >>> 8) & 0xff, e & 0xff));
     this.parts.push(encodeRawBlock(b, this.mode));
@@ -163,7 +164,7 @@ export class PacketWriter {
 
   /** sub_6956E0: mode-aware u16 length + rolling-XOR body (not a raw block). */
   encstring(s: string | Uint8Array, seed: number): this {
-    const b = toCp950Bytes(s, 0xffff);
+    const b = toCp950Bytes(s, MAX_STRING_BYTES);
     const e = encodeU16(b.length, this.mode);
     this.parts.push(Uint8Array.of((e >>> 8) & 0xff, e & 0xff));
     this.parts.push(rollingXorEncrypt(b, seed));

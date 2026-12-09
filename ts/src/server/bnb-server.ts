@@ -213,6 +213,12 @@ export class BnbServer {
           const handle = setTimeout(fn, ms);
           return { cancel: () => clearTimeout(handle) };
         },
+        // A finished round has to hand the client back to the prepare stage. Both of these live on
+        // the dispatcher, and `GameChannels` deliberately knows nothing about the lobby, so they
+        // are injected rather than reached for.
+        requestPrepareSync: (session, clearEmpty) =>
+          this.channelDispatcher.requestPrepareSyncFor(session, clearEmpty),
+        broadcastRoomUpdate: (room, mask) => this.channelDispatcher.announceRoomChanged(room, mask),
       });
       this.channelDispatcher.games = this.games;
     } else {

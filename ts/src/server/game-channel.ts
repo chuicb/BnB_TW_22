@@ -50,6 +50,7 @@ import {
   loadRequest,
   mapLoad,
   mapSelected,
+  roundEnd,
   carriedItemScatter,
   dartSpawn,
   playerAction,
@@ -116,6 +117,16 @@ export interface GameDeps {
   now: () => number;
   /** Schedule `fn` after `ms`; returns a handle for cancellation. */
   schedule(fn: () => void, ms: number): { cancel(): void };
+  /**
+   * Rebuild a member's prepare screen after their round ended.
+   *
+   * Injected rather than reaching into the channel: the prepare packets and their coalescing
+   * timer live on `ChannelDispatcher`, and `GameChannels` deliberately knows nothing about the
+   * lobby beyond `Room`. Optional so the many tests that build a `GameDeps` by hand keep working.
+   */
+  requestPrepareSync?: (session: Session, clearEmpty?: boolean) => void;
+  /** Tell the lobby directory the room's stage changed (S->C 83 mask 0x01 | 0x80). */
+  broadcastRoomUpdate?: (room: Room, mask: number) => void;
 }
 
 interface RoomGame {
@@ -447,7 +458,16 @@ export class GameChannels {
     for (const m of room.all()) {
       m.session.phase = 'prepare';
       m.ready = false;
+      // The round-end signal has to reach the client, or it stays in CGameStage 13 rendering a
+      // match the server has already forgotten. S->C 153 wipes all eight CUser objects and
+      // rebuilds 0..2; the prepare packets that follow must be deferred until after it, which is
+      // what `requestPrepareSync(..., clearEmpty = true)` is for.
+      roundEnd(m.session, room);
+      this.deps.requestPrepareSync?.(m.session, true);
     }
+    // 0x01 (in-game flag) | 0x80 (full state): the room just left stage 13 for 12, and the
+    // directory has to say so or the listing keeps advertising a match nobody is in.
+    this.deps.broadcastRoomUpdate?.(room, 0x01 | 0x80);
     this.deps.log(
       winner === null
         ? `[room ${room.roomId}] round over, no winner`

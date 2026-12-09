@@ -566,6 +566,27 @@ function slotBitsOf(slot: SlotSpawn): Uint8Array {
   return out;
 }
 
+/**
+ * S->C 153 as `end_round` sends it (sub_4F2D1A -> stage 12).
+ *
+ * Different payload from `returnToPrepare`: this form destroys all eight CUser objects and
+ * rebuilds slots 0..2 from three fixed entries, so it is the *round end* signal rather than a
+ * single occupant leaving. Layout: `u8 0 (n3 != 3 -> stage 12), u8 0, then 3 * {u8 1,
+ * raw 3-byte slotBits}`. The leading 1 per entry means "read raw[3] only, keep the existing
+ * CUser" -- writing 0 here would tell the client to rebuild the user from scratch.
+ */
+export function roundEnd(session: Session, room: Room): void {
+  const w = new PacketWriter(153, S2C_MODE).u8(0).u8(0);
+  for (let slot = 0; slot < 3; slot += 1) {
+    const member = room.memberAt(slot);
+    w.u8(1);
+    // An empty slot inside the fixed three still needs three bytes, and they must be zero:
+    // a non-zero chief bit on a vacant slot would promote nobody.
+    w.raw(member === undefined ? new Uint8Array(3) : slotBits(member, room));
+  }
+  session.send(w);
+}
+
 /** S->C 153 return to prepare (sub_4F2D1A -> stage 12): `u8, u32, u8, u16, u8`. */
 export function returnToPrepare(session: Session, init: { slot: number; leaveUid: number }): void {
   session.send(

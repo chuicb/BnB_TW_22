@@ -1556,6 +1556,11 @@ export class ChannelDispatcher implements Dispatcher {
     }
   }
 
+  /** Public entry for the match layer: a finished round changes the room's stage. */
+  announceRoomChanged(room: Room, mask: number): void {
+    this.broadcastRoomUpdate(room, mask);
+  }
+
   private broadcastRoomUpdate(room: Room, mask: number): void {
     for (const s of this.sessions) {
       if (s.closed || !s.lobbyReady) continue;
@@ -1646,6 +1651,14 @@ export class ChannelDispatcher implements Dispatcher {
       }
     }
     return dropped;
+  }
+
+  /**
+   * Rebuild a member's prepare screen. Called by the match layer when a round ends, because the
+   * client only leaves CGameStage 13 when it is told to -- see `GameChannels.finishRound`.
+   */
+  requestPrepareSyncFor(session: Session, clearEmpty = false): void {
+    this.requestPrepareSync(session, clearEmpty);
   }
 
   /** Drop a pending flush; called on leave and on disconnect. */
