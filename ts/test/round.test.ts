@@ -806,11 +806,15 @@ describe('bubbles: pop, rescue and timeout', () => {
   });
 
   test('a teammate in reach rescues alive', () => {
+    // On a team map, so `team` is a real team index. On a free-for-all map the same byte is
+    // only the outfit colour, and effectiveTeam() deliberately makes every player its own
+    // team -- which is why this test cannot run on Village00 with team: 0.
     const r = new Round({
-      map, itemSeed: 1,
+      map: bula, itemSeed: 1,
       players: [0, 1].map((slot) => ({ slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) })),
       catalog,
     });
+    expect(r.teamMode).toBe(true);
     const victim = r.players.get(0)!;
     const mate = r.players.get(1)!;
     trap(r, 0);
@@ -910,7 +914,7 @@ describe('round clock and bubble timeout', () => {
     // and this test needs two players on the *same* team -- team is one of the five conditions
     // and this test is about the sixth (distance).
     const r = new Round({
-      map,
+      map: bula,
       itemSeed: 0x12345678,
       players: [0, 1].map((slot) => ({
         slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
@@ -985,5 +989,55 @@ describe('round clock and bubble timeout', () => {
     expect(r.winner()).toBeNull();
     r.players.get(0)!.alive = false;
     expect(r.winner()).toBe(0);
+  });
+
+  test('on a free-for-all map two same-coloured players are enemies', () => {
+    // Village00 is mapMode 1, so prepare byte2 is outfit colour, not team. Two players who both
+    // picked colour 0 must not rescue each other: the reference returns the *slot* as the
+    // effective team on FFA maps for exactly this reason (emu_server.py effective_team). Reading
+    // the raw byte instead would let same-coloured strangers revive one another.
+    const r = new Round({
+      map,
+      itemSeed: 1,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+    expect(r.teamMode).toBe(false);
+    expect(r.effectiveTeam(0)).toBe(0);
+    expect(r.effectiveTeam(1)).toBe(1);
+
+    const victim = r.players.get(0)!;
+    const other = r.players.get(1)!;
+    victim.trapped = true;
+    victim.trappedAt = 0;
+    other.row = victim.row;
+    other.col = victim.col + 1;
+    expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toMatchObject({ ok: false });
+    expect(victim.trapped).toBe(true);
+  });
+
+  test('on a team map the same colour pair *is* a rescue', () => {
+    // The positive control: identical setup on Bula21 must succeed, so the test above is
+    // proving the map mode matters and not merely that rescues are broken.
+    const r = new Round({
+      map: bula,
+      itemSeed: 1,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+    expect(r.effectiveTeam(0)).toBe(0);
+    expect(r.effectiveTeam(1)).toBe(0);
+    const victim = r.players.get(0)!;
+    const other = r.players.get(1)!;
+    victim.trapped = true;
+    victim.trappedAt = 0;
+    other.row = victim.row;
+    other.col = victim.col + 1;
+    expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toMatchObject({ ok: true });
+    expect(victim.trapped).toBe(false);
   });
 });

@@ -602,7 +602,7 @@ export class Round {
       const r = this.players.get(rescuer);
       const valid =
         r !== undefined && r.alive && !r.trapped && rescuer !== slot &&
-        r.team === player.team &&
+        this.effectiveTeam(rescuer) === this.effectiveTeam(slot) &&
         Math.max(Math.abs(r.row - player.row), Math.abs(r.col - player.col)) * CELL_SIZE_PX
           <= RESCUE_REACH_PX;
       if (!valid) return { ok: false, reason: 'rescuer is not a valid teammate in reach' };
@@ -850,6 +850,21 @@ export class Round {
   /** Whether the map declares more than one team (`Map/*` raw[2] > 1 in the reference). */
   get teamMode(): boolean {
     return Math.max(1, this.map.mapMode) > 1;
+  }
+
+  /**
+   * The team this player actually competes as.
+   *
+   * On a team map the prepare-screen byte is a real team index (`team & 0x1F`). On a free-for-all
+   * map that same byte is only the outfit colour (0..7), so two players who picked the same
+   * colour would otherwise be treated as allies: one could touch-rescue the other, and a pop
+   * would not be credited. The reference returns the slot instead, which makes every player its
+   * own team.
+   */
+  effectiveTeam(slot: number): number {
+    const p = this.players.get(slot);
+    if (p === undefined) return -1;
+    return this.teamMode ? p.team & 0x1f : slot;
   }
 
   /** Pick up whatever is on the player's cell, without checking what they claimed it was. */
