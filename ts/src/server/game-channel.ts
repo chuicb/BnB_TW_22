@@ -156,6 +156,16 @@ export interface GameDeps {
   requestPrepareSync?: (session: Session, clearEmpty?: boolean) => void;
   /** Tell the lobby directory the room's stage changed (S->C 83 mask 0x01 | 0x80). */
   broadcastRoomUpdate?: (room: Room, mask: number) => void;
+  /**
+   * Persist a decided round's result.
+   *
+   * Spec L6344 gives the numbers (win: wins+1, exp+100, lucci+50*max(1,mult), and the grade
+   * curve; loss: losses+1, exp+20) and `AccountStore.applyRound` implements them -- but nothing
+   * ever called it, so every round ended with no result recorded and S->C 70 kept reporting the
+   * same grade and exp forever. Optional, like the other callbacks, so hand-built test deps
+   * keep compiling.
+   */
+  recordRoundResult?: (room: Room, winner: number) => void;
 }
 
 interface RoomGame {
@@ -550,6 +560,12 @@ export class GameChannels {
   private settleRound(room: Room, winner: number | null): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || g.round === null) return;
+    // Recorded before the round is torn down below, because the alive list lives on it.
+    // `winner === null` is an abandoned round: nobody is credited, which is what the reference's
+    // end_round(players_left) path does too -- it never reaches the profile loop.
+    if (winner !== null) {
+      this.deps.recordRoundResult?.(room, winner);
+    }
     room.roundStarted = false;
     room.started = false;
     g.round = null;

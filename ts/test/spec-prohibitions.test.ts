@@ -573,4 +573,41 @@ describe('C->S 142 carried-item scatter ownership', () => {
     expect(await guest.until(140, 400).then(() => true, () => false)).toBe(false);
   }, 25_000);
 
+
+  test('a decided round is recorded against both players', async () => {
+    // AccountStore.applyRound implemented the spec's numbers from the start and had no caller
+    // outside its own unit test, so every round finished with nothing written and S->C 70 kept
+    // reporting the login-time grade. This asserts the wire between the two.
+    const ports = await start();
+    await startRound(ports);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const store = server!.accountStore;
+    const chiefAccount = [...room.all()][0]!.session.account;
+    const before = store.get(chiefAccount)!;
+    expect(before.wins).toBe(0);
+
+    (server!.games as unknown as { finishRound(r: unknown, w: number | null): void })
+      .finishRound(room, 0);
+
+    // The settle is delayed for the animations, so the write happens later too.
+    const deadline = Date.now() + 7000;
+    while (Date.now() < deadline && store.get(chiefAccount)!.wins === 0) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const after = store.get(chiefAccount)!;
+    expect(after.wins).toBe(1);
+    expect(after.exp).toBe(100);   // WIN_EXP
+    expect(after.lucci).toBe(before.lucci + 50);
+    // The live session must move with the row, or the next S->C 70 shows stale numbers.
+    const chiefSession = [...room.all()][0]!.session;
+    expect(chiefSession.profile.wins).toBe(1);
+    expect(chiefSession.profile.grade).toBe(after.grade);
+
+    // The other slot lost: losses+1, exp+20, no Lucci.
+    const guestAccount = [...room.all()][1]!.session.account;
+    const guestRow = store.get(guestAccount)!;
+    expect(guestRow.losses).toBe(1);
+    expect(guestRow.exp).toBe(20);
+  }, 25_000);
 });
