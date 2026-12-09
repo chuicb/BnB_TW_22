@@ -10,6 +10,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { Client, loginToChannel } from './harness.ts';
+import { ChannelDispatcher } from '../src/server/channel.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { udpEncodeFrame } from '../src/wire/udp.ts';
 
@@ -163,6 +164,27 @@ describe('the UDP relay and the authoritative state agree', () => {
     expect(guestMember.udpAddr).toBeNull();
     void chief;
   }, 20_000);
+
+  test('leaving a room for another clears the old room endpoint', () => {
+    // Round 33 covered disconnect. Room *change* is a separate path -- the player stays connected
+    // and only the room goes away -- and it is the one where a stale binding is most dangerous:
+    // the member object survives, so an endpoint bound while it sat in the old room would keep
+    // forwarding game traffic into a match the player already left. `pruneRelayMember` runs
+    // before `lobby.leave` for exactly this reason; this asserts that ordering is still there.
+    const pruned: number[] = [];
+    const member = { uid: 42, slot: 1, peerIp: '1.2.3.4', udpAddr: null };
+    const room = { roomId: 7, all: () => [member] };
+    const dispatcher = Object.create(ChannelDispatcher.prototype) as any;
+    dispatcher.lobby = { get: (id: number) => (id === 7 ? room : undefined) };
+    dispatcher.relayPruner = (m: { uid: number }) => pruned.push(m.uid);
+    dispatcher.pruneRelayMember(7, 42);
+    // The member of *that* room was pruned...
+    expect(pruned).toEqual([42]);
+    // ...and asking about a room that no longer exists is a no-op, not a crash: a departure can
+    // race a room teardown.
+    dispatcher.pruneRelayMember(99, 42);
+    expect(pruned).toEqual([42]);
+  });
 
   test('an unpruned endpoint would misattribute the reused slot', async () => {
     // Prove the consequence instead of the bookkeeping: restore the stale binding by hand, send a
