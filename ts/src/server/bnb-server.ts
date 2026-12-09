@@ -132,6 +132,9 @@ export class BnbServer {
           if (m === null) return undefined;
           return { isTeam: m.mapMode > 1, teamCount: Math.max(1, m.mapMode) };
         };
+    const mapNameById = assets === null || assets === undefined
+      ? undefined
+      : (mapId: number): string | undefined => assets.names()[mapId];
     this.channelDispatcher = new ChannelDispatcher({
       redirectIp: cfg.redirectIp,
       redirectPort: cfg.channelPort,
@@ -153,6 +156,7 @@ export class BnbServer {
       },
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
+      ...(mapNameById === undefined ? {} : { mapNameById }),
       ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),
     });
 

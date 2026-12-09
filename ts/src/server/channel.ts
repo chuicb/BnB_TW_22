@@ -134,6 +134,14 @@ export interface ChannelConfig {
    */
   readonly mapByName?: (name: string) => { isTeam: boolean; teamCount: number } | undefined;
   /**
+   * Client-facing map name for a map id, when the archive is loaded.
+   *
+   * C->S 87 names the map by *id*, but `mapByName` keys on the name, so the team-count lookup
+   * needs this bridge. Without it a team-map switch cannot tell that the new map has fewer teams
+   * than the colours the members are currently wearing.
+   */
+  readonly mapNameById?: (mapId: number) => string | undefined;
+  /**
    * Parsed `Attr/MapGroup`.
    *
    * C->S 93 names the map as a (group, sub) pair of indices into this table, so without it the
@@ -1316,6 +1324,28 @@ export class ChannelDispatcher implements Dispatcher {
     if (room.chiefUid === session.uid && !room.started) {
       room.mapId = mapId;
       room.group = group;
+      // Colour has to fit the *new* map. An FFA map allows 0..7, so a member sitting on colour 5
+      // is legal there and out of range the moment the chief picks a two-team map: the client's
+      // sub_4D3B85 indexes a per-team table with it. Clamp round-robin and tell the affected
+      // members with S->C 104 *before* the S->C 109 below unlocks the map button -- the reference
+      // orders it that way (emu_server.py:2228-2236), and reversing it shows a colour the client
+      // has already drawn.
+      const name = this.cfg.mapNameById?.(mapId);
+      const meta = name === undefined ? undefined : this.cfg.mapByName?.(name);
+      if (name !== undefined) room.mapName = name;
+      if (meta !== undefined && meta.isTeam) {
+        const teams = Math.max(1, meta.teamCount);
+        let idx = 0;
+        for (const m of room.all()) {
+          const next = m.team < teams ? m.team : idx % teams;
+          if (m.team !== next) {
+            m.team = next;
+            m.session.team = next;
+            for (const peer of room.all()) memberFlags(peer.session, m, room);
+          }
+          idx += 1;
+        }
+      }
     }
     this.broadcastRoomUpdate(room, ROOM_MASK.map);
     for (const m of room.all()) {
