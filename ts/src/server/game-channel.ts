@@ -107,6 +107,34 @@ export const ROUND_SECONDS = 180;
 export const ROUND_END_DELAY_MS = 4000;
 
 /**
+ * The per-slot spawn tuple S->C 113 carries: `(slot, slot%nspawn, charId, team, 0, 0)`.
+ *
+ * The team field is the *effective* team, not the prepare-screen byte (spec L6344). On a
+ * free-for-all map that byte is only the outfit colour 0..7, so sending it would tell the client
+ * that same-coloured strangers are teammates and it would offer a rescue where sub_4F3D22 wants
+ * a pop. On FFA the effective team is therefore the slot; on a team map it is the colour-clamped
+ * team index.
+ *
+ * Extracted so the mapping is testable without decoding S->C 113: that body is a mode-3 encoded
+ * stream with a variable-width per-slot block, and hand-parsing it to reach the spawn table is
+ * exactly the kind of measurement this audit has already got wrong twice.
+ */
+export function spawnTuple(
+  slot: number,
+  charId: number,
+  rawTeam: number,
+  mapMode: number,
+  spawnCount: number,
+): SlotSpawn {
+  return {
+    slot,
+    spawnIndex: slot % Math.max(1, spawnCount),
+    charId,
+    team: Math.max(1, mapMode) > 1 ? rawTeam & 0x1f : slot,
+  };
+}
+
+/**
  * The acts spec L1122 drops once the round is decided.
  *
  * Each of these either spends an item or arms a new effect. Positions (act 8/9), ongoing bubble
@@ -330,12 +358,8 @@ export class GameChannels {
     // unchanged and would only widen the packet. The 0x80 form is sent when membership changes.
     this.deps.broadcastRoomUpdate?.(room, 0x01);
 
-    const slots: SlotSpawn[] = room.all().map((m) => ({
-      slot: m.slot,
-      spawnIndex: m.slot % Math.max(1, map.spawns.length),
-      charId: m.charId,
-      team: m.team,
-    }));
+    const slots: SlotSpawn[] = room.all().map((m) =>
+      spawnTuple(m.slot, m.charId, m.team, map.mapMode, map.spawns.length));
     const profiles = new Map(
       room.all().map((m) => [m.slot, { ...m.session.profile, nick: m.session.nick || m.session.profile.nick }]),
     );

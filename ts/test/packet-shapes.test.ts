@@ -31,6 +31,7 @@ import {
   slotCharResult,
   teamColorResult,
 } from '../src/server/packets.ts';
+import { spawnTuple } from '../src/server/game-channel.ts';
 import type { Session } from '../src/server/session.ts';
 import { PacketReader } from '../src/wire/packet.ts';
 import { S2C_MODE } from '../src/server/session.ts';
@@ -185,6 +186,35 @@ describe('S->C payload lengths match the spec field lists', () => {
     const dr = new PacketReader(d.payloads[0]!.subarray(2), S2C_MODE);
     dr.u8(); dr.u8();
     expect(dr.u8()).toBe((3 << 4) | 2);
+  });
+});
+
+
+describe('S->C 113 spawn tuple', () => {
+  // Spec L6344: `(slot, slot%nspawn, char_id, effective_team, 0, 0)`. The team field is the
+  // effective team, and that is the whole point of the function: a free-for-all map's prepare
+  // byte is only the outfit colour.
+  test('free-for-all gives every player its own team, whatever colour it picked', () => {
+    expect(spawnTuple(0, 0, 0, 1, 4).team).toBe(0);
+    expect(spawnTuple(1, 0, 0, 1, 4).team).toBe(1);
+    expect(spawnTuple(5, 0, 0, 1, 4).team).toBe(5);
+    // Same colour 3 on both, still two different teams.
+    expect(spawnTuple(2, 0, 3, 1, 4).team).toBe(2);
+    expect(spawnTuple(3, 0, 3, 1, 4).team).toBe(3);
+  });
+
+  test('a team map keeps the colour-clamped team index', () => {
+    expect(spawnTuple(0, 0, 0, 2, 8).team).toBe(0);
+    expect(spawnTuple(1, 0, 1, 2, 8).team).toBe(1);
+    // Bit 5 and above is not part of the team index in the reference.
+    expect(spawnTuple(2, 0, 0xe1, 2, 8).team).toBe(1);
+  });
+
+  test('spawnIndex wraps by the map spawn count', () => {
+    expect(spawnTuple(0, 0, 0, 1, 4).spawnIndex).toBe(0);
+    expect(spawnTuple(3, 0, 0, 1, 4).spawnIndex).toBe(3);
+    expect(spawnTuple(4, 0, 0, 1, 4).spawnIndex).toBe(0);
+    expect(spawnTuple(7, 0, 0, 1, 4).spawnIndex).toBe(3);
   });
 });
 
