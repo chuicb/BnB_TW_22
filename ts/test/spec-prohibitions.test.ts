@@ -1,11 +1,13 @@
 /**
- * One complete match, start to finish, with two real clients.
+ * The spec's prohibitions, one test each.
  *
- * Every other test in this suite checks one step in isolation. This one runs the whole chain --
- * lobby, room, prepare, load, round start, a bomb, an explosion, a death, the result -- so that a
- * break at a *seam* shows up. Seams are where the individual tests stop: 135 delivers the round,
- * but nothing previously proved that a bomb placed after it is accepted, or that the death it
- * causes reaches the survivor and returns the room to the prepare stage.
+ * Every sentence the spec writes as 嚴禁 / 不得 / must never is a rule somebody can later break
+ * without noticing: the code is right today, and no test says so. Round 44 established that
+ * maxim; this file is the second pass over all 15 clauses, plus the guards that fell out of it.
+ *
+ * The tests are deliberately mixed -- unit-level (Round directly) and wire-level (a real
+ * client) -- because the two catch different failures: a wire test proves the packet never goes
+ * out, a unit test proves the state never moved.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
@@ -15,7 +17,7 @@ import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, cellKey, parseI16 } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
 import { USE_ACTION_DART } from '../src/game/loadout.ts';
-import { Round, makeLoadout } from '../src/game/round.ts';
+import { CREDIT_TTL_MS, Round, makeLoadout } from '../src/game/round.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 const clients: Client[] = [];
@@ -411,5 +413,29 @@ describe('C->S 142 carried-item scatter ownership', () => {
     // Kick toward the wall: refused (null), and the bomb does not move.
     expect(r.kickBomb(0, { row: found!.row, col: found!.col }, 0)).toBeNull();
     expect(r.bombsAt(found!.row, found!.col).length).toBe(1);
+  });
+
+  test('a dart credit survives the client flush window but not forever', () => {
+    // Spec L1033: Dart/Remote are registered client-side and only flushed by sub_4E8A5D after
+    // >= 200 ms, so the wire order is `act=0 -> 120`. The credit act=0 granted therefore has to
+    // outlive that window, and must still expire so a stale credit cannot be hoarded.
+    const r = roundWith();
+    r.grantCredit(0, USE_ACTION_DART, 1000);
+    // 199 ms later: still unspent, and the flush cannot have happened yet.
+    expect(r.hasCredit(0, USE_ACTION_DART, 1199)).toBe(true);
+    // 250 ms later: the flush window has passed and the credit must still be there.
+    expect(r.hasCredit(0, USE_ACTION_DART, 1250)).toBe(true);
+    // Beyond CREDIT_TTL_MS it is gone.
+    expect(r.hasCredit(0, USE_ACTION_DART, 1000 + CREDIT_TTL_MS + 1)).toBe(false);
+  });
+
+  test('a credit is consumed once, not twice', () => {
+    // The flush is one packet per spare; a credit that survived its first use would let a single
+    // act=0 pay for an unlimited volley.
+    const r = roundWith();
+    r.grantCredit(0, USE_ACTION_DART, 1000);
+    expect(r.consumeCredit(0, USE_ACTION_DART, 1100)).toBe(true);
+    expect(r.consumeCredit(0, USE_ACTION_DART, 1100)).toBe(false);
+    expect(r.hasCredit(0, USE_ACTION_DART, 1100)).toBe(false);
   });
 });
