@@ -179,6 +179,12 @@ export class ChannelDispatcher implements Dispatcher {
     // survivors never got a winner.
     const leavingRoom = this.roomOf(session);
     const leavingSlot = session.slot;
+    // A crashed or dropped client never sends a leave frame, so this is the *only* path most
+    // departures take. Prune the relay endpoint before the room is torn down: `lobby.leave`
+    // repacks slots, and a stale `boundByAddr` entry keeps pointing at the member object that
+    // used to own that slot -- so the next player to inherit the slot is silently dropped as a
+    // slot spoof, or worse, has their traffic forwarded to the departed member's ghost.
+    if (leavingRoom !== null) this.pruneRelayMember(leavingRoom.roomId, session.uid);
     const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
     if (leavingRoom !== null && this.games !== null) {
       this.games.leave(leavingRoom, session, leavingSlot);
