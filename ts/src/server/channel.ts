@@ -1594,6 +1594,11 @@ export class ChannelDispatcher implements Dispatcher {
   private broadcastRoomRemove(roomNo: number, roomId: number): void {
     for (const s of this.sessions) {
       if (s.closed || !s.lobbyReady) continue;
+      // Lobby viewers only, exactly like `broadcastRoomUpdate`: a player already seated in a room
+      // is not displaying the directory, and the reference's `_lobby_viewers` requires
+      // `room_id is None`. Sending it anyway means the client gets a "clear roomNo N" for a slot
+      // it is not showing.
+      if (s.roomId !== null) continue;
       roomRemove(s, roomNo, roomId);
     }
   }
