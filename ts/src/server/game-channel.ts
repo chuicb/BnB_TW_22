@@ -1009,13 +1009,14 @@ export class GameChannels {
      * Send one 144, choosing the actor-specific tail per recipient.
      *
      * The recipient set is *not* uniform across acts, and this is the detail the spec is explicit
-     * about: act 4 and act 12 go to everyone including the sender, every other act goes to the
-     * others only. The reason is visible in what each act means. The sender of act 8 already
-     * moved itself, the sender of act 0 already spent the item, the sender of act 3 already ran
-     * its own local escape -- echoing those back makes the client replay an effect it has
-     * already applied. act 4 is the opposite: the dying client ran only its local item scatter
-     * and has *not* yet been through `sub_44A253`, so it needs the broadcast too, and act 12
-     * names a third party whose bubble the sender has no local copy of.
+     * about: act 4, act 12 and act 15 go to everyone including the sender, every other act goes
+     * to the others only. The reason is visible in what each act means. The sender of act 8
+     * already moved itself, the sender of act 0 already spent the item, the sender of act 3
+     * already ran its own local escape -- echoing those back makes the client replay an effect
+     * it has already applied. act 4 is the opposite: the dying client ran only its local item
+     * scatter and has *not* yet been through `sub_44A253`, so it needs the broadcast too; act 12
+     * names a third party whose bubble the sender has no local copy of; and act 15's actor is
+     * the *only* recipient that reads the `v9`/`msgId` tail at all.
      */
     const broadcast = (
       tail: Parameters<typeof playerAction>[1]['tail'],
@@ -1206,8 +1207,15 @@ export class GameChannels {
         const msgId = msg.reader.remaining >= 4 ? msg.reader.u32() : 0;
         const p = round.players.get(slot);
         const t = round.players.get(target);
+
+
         if (p === undefined || t === undefined) return;
-        if (!p.alive || p.trapped || target === slot || t.team !== p.team) return;
+        // `effectiveTeam`, not the raw team byte: on an FFA map (Map/* raw[2] == 1) the team
+        // byte is only the outfit colour (sub_4D4434), so two same-coloured strangers would
+        // rescue each other instead of popping each other. `effectiveTeam` returns the slot in
+        // that mode, which is what sub_4F3D22 relies on.
+        if (!p.alive || p.trapped || target === slot) return;
+        if (round.effectiveTeam(target) !== round.effectiveTeam(slot)) return;
         if (!t.alive || !t.trapped) return;
         if (!consumeActive(p.loadout, new Set([TYPE_ID_CP_NIDDLE]))) return;
         round.setPosition(target, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
@@ -1255,7 +1263,10 @@ export class GameChannels {
         // hasVal is the *remaining* count and is clamped to 1 by the reference; it is what the
         // peers use to decide whether to draw a value after the effect.
         void hasValRaw;
-        broadcast({ act: 15, hasVal: Math.min(1, v9), msgId });
+        // `toAll` on purpose: the reference sends act 15 with no `exclude_slot`, and the tail
+        // writer only gives the u8/u32 to `isActor` -- so excluding the sender would make those
+        // bytes unreachable and the payer would never see the effect it just paid for.
+        broadcast({ act: 15, hasVal: Math.min(1, v9), msgId }, true);
         return;
       }
       default:

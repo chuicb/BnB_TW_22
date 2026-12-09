@@ -15,6 +15,7 @@ import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
 import { USE_ACTION_DART } from '../src/game/loadout.ts';
+import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
 import { Client, loginToChannel } from './harness.ts';
@@ -589,7 +590,7 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     ackLoad(guest);
     await chief.until(135);
     const room = server!.channelDispatcher.lobby.all()[0]!;
-    return { chief, guest, round: gamesOf(room.roomId).round };
+    return { chief, guest, room, round: gamesOf(room.roomId).round };
   }
 
   test('act 8 is re-broadcast to everyone and moves the sender', async () => {
@@ -637,6 +638,81 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     // Nothing should arrive; `until` would throw on timeout, so treat that as the success case.
     const seen = await guest.until(144, 400).then(() => true, () => false);
     expect(seen).toBe(false); // enemy target: no broadcast
+    chief.end();
+    guest.end();
+  });
+
+  test('act 12 rescues by effective_team, not by outfit colour', async () => {
+    // On an FFA map (`Map/*` raw[2] == 1, which is Village00) the team byte is only the outfit
+    // colour (sub_4D4434). Two same-coloured strangers are still enemies in the match, and
+    // `effective_team` returns the slot there for exactly that reason. Comparing the raw byte
+    // would let a stranger rescue a player it should have popped.
+    //
+    // The colour has to be set *before* the round starts: `RoundPlayer.team` is captured from
+    // the room at spawn and is readonly afterwards, so setting it on the live round does nothing.
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, 'act12teamA');
+    const guest = await joinRoom(ports, 'act12teamB', roomNo);
+    chief.send(new PacketWriter(88, 2).u8(0x02));   // slot 0 -> colour 2
+    guest.send(new PacketWriter(88, 2).u8(0x12));   // slot 1 -> colour 2
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const round = gamesOf(room.roomId).round;
+    expect(round.teamMode).toBe(false);      // FFA: the colour byte is not the match team
+    const a = round.players.get(0)!;
+    const b = round.players.get(1)!;
+    expect(a.team).toBe(2);
+    expect(b.team).toBe(2);                  // same colour...
+    expect(round.effectiveTeam(0)).not.toBe(round.effectiveTeam(1));   // ...still enemies
+    b.trapped = true;
+    b.trappedAt = 0;
+    a.loadout.activeType = TYPE_ID_CP_NIDDLE;
+    a.loadout.activeCount = 1;
+    chief.send(new PacketWriter(113, 2).u8(0xc0).u16(40).u16(40).u8(1).u32(9));
+    // The rescue must be refused: nothing reaches either client, and the needle survives.
+    expect(await guest.until(144, 400).then(() => true, () => false)).toBe(false);
+    expect(b.trapped).toBe(true);
+    expect(a.loadout.activeType).toBe(TYPE_ID_CP_NIDDLE);
+    chief.end();
+    guest.end();
+  });
+
+  test('act 15 reaches the actor as well as the peers', async () => {
+    // The reference sends act 15 with no `exclude_slot`, and its tail writer gives the
+    // u8 hasVal / u32 msgId to the actor *only*. Excluding the sender therefore made those
+    // bytes unreachable: the coin's effect never appeared on the client that paid for it.
+    // The tail writer was right the whole time; the recipient set made it dead code.
+    const { chief, guest, room, round } = await twoUp('act15');
+    // `f2002` lives on the Room (C->S 75/94 byte), not the Round -- the coin only exists in
+    // room mode 14.
+    room.f2002 = 14;
+    const p = round.players.get(0)!;
+    p.loadout.activeType = TYPE_ID_RESCUE_COIN;
+    p.loadout.activeCount = 1;
+    // act is the HIGH nibble: act 15 is 0xF0 | slot, not 0x80.
+    chief.send(new PacketWriter(113, 2).u8(0xf0).u16(40).u16(40).u8(0).u8(TYPE_ID_RESCUE_COIN).u8(0));
+    // If nothing arrives, the reason is a rejected precondition rather than a recipient bug --
+    // check the state the handler reads before blaming the broadcast.
+    expect(room.f2002).toBe(14);
+    expect(p.alive).toBe(true);
+    expect(p.trapped).toBe(false);
+    // The actor reads the value tail; the peer gets the bodyless effect packet.
+    const { pkt: own } = await chief.until(144);
+    const ra = new PacketReader(own.payload, 3);
+    expect(ra.u8()).toBe(0xf0);
+    ra.u16(); ra.u16();
+    expect(ra.u8()).toBe(0);                // hasVal 0 (v9 was 0), no msgId follows
+    expect(ra.remaining).toBe(0);
+    const { pkt: peer } = await guest.until(144);
+    const rp = new PacketReader(peer.payload, 3);
+    expect(rp.u8()).toBe(0xf0);
+    rp.u16(); rp.u16();
+    expect(rp.remaining).toBe(0);           // peers read nothing past the header
     chief.end();
     guest.end();
   });
@@ -727,7 +803,7 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     // Then 158, which is the only packet that actually sets the client's death flag.
     const { pkt: death } = await chief.until(158);
     expect(new PacketReader(death.payload, 3).u8()).toBe(1);
-    // act 4 is one of the two acts that also reach the sender: the dying client has not run
+    // act 4 is one of the three acts that also reach the sender: the dying client has not run
     // sub_44A253 yet, so it needs the broadcast as much as its peers do.
     await guest.until(144);
     const { pkt: guestDeath } = await guest.until(158);
