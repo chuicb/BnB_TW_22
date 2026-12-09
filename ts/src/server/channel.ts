@@ -1324,32 +1324,42 @@ export class ChannelDispatcher implements Dispatcher {
     if (room.chiefUid === session.uid && !room.started) {
       room.mapId = mapId;
       room.group = group;
-      // Colour has to fit the *new* map. An FFA map allows 0..7, so a member sitting on colour 5
-      // is legal there and out of range the moment the chief picks a two-team map: the client's
-      // sub_4D3B85 indexes a per-team table with it. Clamp round-robin and tell the affected
-      // members with S->C 104 *before* the S->C 109 below unlocks the map button -- the reference
-      // orders it that way (emu_server.py:2228-2236), and reversing it shows a colour the client
-      // has already drawn.
       const name = this.cfg.mapNameById?.(mapId);
-      const meta = name === undefined ? undefined : this.cfg.mapByName?.(name);
       if (name !== undefined) room.mapName = name;
-      if (meta !== undefined && meta.isTeam) {
-        const teams = Math.max(1, meta.teamCount);
-        let idx = 0;
-        for (const m of room.all()) {
-          const next = m.team < teams ? m.team : idx % teams;
-          if (m.team !== next) {
-            m.team = next;
-            m.session.team = next;
-            for (const peer of room.all()) memberFlags(peer.session, m, room);
-          }
-          idx += 1;
-        }
-      }
+      // The clamp runs *before* the S->C 109 below unlocks the map button, so the member flags
+      // carrying the new colour are already on the wire when the client redraws.
+      this.clampTeamsToMap(room);
     }
     this.broadcastRoomUpdate(room, ROOM_MASK.map);
     for (const m of room.all()) {
       m.session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
+    }
+  }
+
+  /**
+   * Clamp every member's colour into the room's current map.
+   *
+   * Both ways a room's map can change -- C->S 87 and C->S 93 -- end here, so the rule cannot drift
+   * between them. That is exactly what happened before: the clamp was added to 87 and the start
+   * path kept handing the client a colour index the map had no team for.
+   *
+   * Keep a colour that still fits; reassign round-robin otherwise. Clamping everything to 0 would
+   * put the whole room on one team and make the match unplayable. Affected members get S->C 104,
+   * and 87 relies on it arriving before its S->C 109 (emu_server.py:2228-2236).
+   */
+  private clampTeamsToMap(room: Room): void {
+    const meta = this.cfg.mapByName?.(room.mapName);
+    if (meta === undefined || !meta.isTeam) return;
+    const teams = Math.max(1, meta.teamCount);
+    let idx = 0;
+    for (const m of room.all()) {
+      const next = m.team < teams ? m.team : idx % teams;
+      if (m.team !== next) {
+        m.team = next;
+        m.session.team = next;
+        for (const peer of room.all()) memberFlags(peer.session, m, room);
+      }
+      idx += 1;
     }
   }
 
@@ -1398,6 +1408,9 @@ export class ChannelDispatcher implements Dispatcher {
     room.mapName = name;
     // The map id is resolved lazily by the match layer from the name; a wrong id here would
     // only matter if the name lookup failed.
+    // Same clamp as C->S 87. This is the path the real start button takes, so leaving it out
+    // would cover only the branch nobody uses.
+    this.clampTeamsToMap(room);
   }
 
   /** Parsed `Attr/MapGroup`, or empty when the archive is not loaded. */
