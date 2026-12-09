@@ -183,6 +183,16 @@ export class Round {
   readonly itemSeed: number;
   /** Server-assigned keys start at 1 so that 0 stays usable as "none". */
   private nextBombKey = 1;
+
+  /**
+   * `CItemSpotOwner` ownership: instId -> owning slot, or absent when the item is on the ground.
+   *
+   * Spec L893 models the client's 250-entry pool (`map+20016`, 20 B per entry) whose `+4 ownerUid`
+   * is compared before C->S 142 is honoured, with `0x80000000` meaning released. Tracking it here
+   * is what stops a client scattering an item somebody else is holding -- without it any peer can
+   * duplicate any pool item onto the floor.
+   */
+  private readonly pickedOwner = new Map<number, { slot: number; typeId: number }>();
   /** Client request id -> the bomb it created, for idempotent retransmissions. */
   private readonly bombsByRequest = new Map<number, PlacedBomb>();
   /** Box template that has been pushed away from its map position, keyed by its new cell. */
@@ -676,6 +686,90 @@ export class Round {
     player.col = Math.max(0, Math.min(this.width - 1, col));
   }
 
+  /**
+   * sub_4E10A1: may a scattered item land on this cell?
+   *
+   * In bounds, not solid, no ground item, no bomb, and nobody standing there. Spec L893 requires
+   * the target to satisfy every one of these; a scatter into a wall would place an item no client
+   * can ever reach, and one onto a live player would drop it at their feet for a free pickup.
+   */
+  canScatterTo(row: number, col: number): boolean {
+    if (row < 0 || col < 0 || row >= this.map.height || col >= this.map.width) return false;
+    if (this.isSolid(row, col)) return false;
+    const key = cellKey(row, col);
+    if (this.drops.groundItems.has(key)) return false;
+    if (this.bombsAt(row, col).length > 0) return false;
+    for (const p of this.players.values()) {
+      if (p.alive && p.row === row && p.col === col) return false;
+    }
+    return true;
+  }
+
+  /**
+   * sub_4E154E + sub_4E1377: the cells a scatter may pick from, col-major then shuffled.
+   *
+   * The shuffle is not decoration. Candidate cells are collected in col-major order, so without
+   * it every scatter from the same cell would land in the same place and players would learn to
+   * predict -- and camp -- the drop point. `rng` is injected so the order is reproducible in
+   * tests.
+   */
+  scatterCells(centerRow: number, centerCol: number, limit: number, rng: () => number): { row: number; col: number }[] {
+    if (limit <= 0) return [];
+    const cands: { row: number; col: number }[] = [];
+    for (let c = 0; c < this.map.width; c++) {
+      for (let r = 0; r < this.map.height; r++) {
+        if (r === centerRow && c === centerCol) continue;
+        if (this.canScatterTo(r, c)) cands.push({ row: r, col: c });
+      }
+    }
+    for (let i = 1; i < cands.length; i++) {
+      const j = Math.floor(rng() * (i + 1));
+      const t = cands[i]!;
+      cands[i] = cands[j]!;
+      cands[j] = t;
+    }
+    return cands.slice(0, limit);
+  }
+
+  /**
+   * Who owns pool instance `instId`, or null when it is on the ground / never held.
+   *
+   * Spec L893: C->S 142 is honoured only when `picked_owner[instId] == slot`. The check is the
+   * whole defence against a client scattering a peer's item.
+   */
+  ownerOfPoolItem(instId: number): number | null {
+    const entry = this.pickedOwner.get(instId);
+    return entry === undefined ? null : entry.slot;
+  }
+
+  /**
+   * The pool entry an instance resolves to, with its `f7` retention flag.
+   *
+   * Spec: `sub_586BC9`/`sub_586C9A` only ever release items whose `f7 == 0`. Equipment such as
+   * RedDevil (112) or Lucci/Treasure is `f7 = 1` and must survive death, so a scatter naming one
+   * has to be refused even when the sender really does own it.
+   */
+  scatterCandidate(instId: number, slot: number, catalog: ItemCatalog): { typeId: number } | null {
+    const entry = this.pickedOwner.get(instId);
+    if (entry === undefined || entry.slot !== slot) return null;
+    const attr = catalog.get(entry.typeId);
+    if (attr === undefined) return null;
+    if ((attr.fields[7] ?? 0) !== 0) return null;
+    return { typeId: entry.typeId };
+  }
+
+  /**
+   * Release pool ownership without touching any stat (sub_586C9A writes `ownerUid = 0x80000000`).
+   *
+   * Returns false when the slot does not own the instance, so callers cannot silently release
+   * somebody else's item.
+   */
+  releaseInstance(instId: number, slot: number): boolean {
+    if (this.pickedOwner.get(instId)?.slot !== slot) return false;
+    this.pickedOwner.delete(instId);
+    return true;
+  }
+
   /** Death releases pool ownership only; stats are untouched (see `releaseItem`). */
   private scatterOnDeath(player: RoundPlayer): void {
     player.trapped = false;
@@ -731,6 +825,10 @@ export class Round {
       return { item: attr, changes: ['mounted_skip'], instId: drop.instId };
     }
     this.drops.groundItems.delete(key);
+    // The pool entry now belongs to this slot. Released again by `releaseInstance` when the item
+    // is scattered or dropped; never by a stat change, because scattering must not deduct stats
+    // (sub_586C9A only rewrites ownerUid).
+    this.pickedOwner.set(drop.instId, { slot, typeId: drop.typeId });
     const r = applyPickup(player.loadout, attr, { ships, now });
     return { item: attr, changes: r.changes, instId: drop.instId };
   }

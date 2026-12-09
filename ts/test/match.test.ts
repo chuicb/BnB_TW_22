@@ -14,6 +14,8 @@ import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import type { Round } from '../src/game/round.ts';
 import { USE_ACTION_DART } from '../src/game/loadout.ts';
+import { cellKey } from '../src/game/map.ts';
+import type { ItemCatalog } from '../src/game/items.ts';
 import { Client, loginToChannel } from './harness.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -731,13 +733,24 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
   });
 
   test('a carried-item scatter reaches every member including the reporter', async () => {
-    const { chief, guest } = await twoUp('scatter');
+    const { chief, guest, round } = await twoUp('scatter');
+    // The guest has to actually own the instance first: C->S 142 is gated on
+    // `picked_owner[instId] == slot` (spec L893), so a scatter of an unowned pool index is
+    // refused -- which is what the next test checks.
+    const g = round.players.get(1)!;
+    round.drops.groundItems.set(cellKey(g.row, g.col), { instId: 37, typeId: 1 });
+    // Same catalog the round was built from, and `catalog.ships` is the ShipTable.
+    const cat = (server!.games as unknown as { deps: { catalog: ItemCatalog } }).deps.catalog;
+    round.pickupAt(1, cat, cat.ships, 0, { instId: 37, typeId: 1 });
     // Row/col here are cells, and 181 only ever reports a carried item -- never a box drop.
-    guest.send(new PacketWriter(142, 2).u8(1).u8(37).u8(4).u8(9));
+    // (1,2) is open ground on Village00. The old (4,9) was solid, which `canScatterTo` now
+    // refuses -- the scatter would have stranded the item inside a wall.
+    expect(round.canScatterTo(1, 2)).toBe(true);
+    guest.send(new PacketWriter(142, 2).u8(1).u8(37).u8(1).u8(2));
     for (const cli of [chief, guest]) {
       const { pkt } = await cli.until(181);
       const r = new PacketReader(pkt.payload, 3);
-      expect([r.u8(), r.u8(), r.u8(), r.u8()]).toEqual([1, 37, 4, 9]);
+      expect([r.u8(), r.u8(), r.u8(), r.u8()]).toEqual([1, 37, 1, 2]);
       expect(r.remaining).toBe(0);
     }
     chief.end();

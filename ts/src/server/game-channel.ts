@@ -1016,6 +1016,23 @@ export class GameChannels {
       this.deps.log(`[${session.peer}] op142 cell out of range: ${msg.row},${msg.col}`);
       return;
     }
+    // Ownership is the point of the packet (spec L893: `picked_owner[instId] == slot`). Without
+    // this check any peer can name any pool index -- including one another player is carrying --
+    // and every client would spawn a duplicate of an item that is still in somebody's hands.
+    // `scatterCandidate` also enforces `f7 == 0`: RedDevil (112) and Lucci/Treasure are `f7 = 1`
+    // and must survive death, so they are never scatters even when their owner asks.
+    if (g.round.scatterCandidate(msg.poolIdx, msg.slot, this.deps.catalog) === null) {
+      this.deps.log(`[${session.peer}] op142 not a scattershot owner of pool item ${msg.poolIdx}`);
+      return;
+    }
+    // sub_4E10A1: the target must be reachable ground -- in bounds, not solid, and free of a
+    // ground item, a bomb, or a live player. A scatter into a wall strands the item.
+    if (!g.round.canScatterTo(msg.row, msg.col)) {
+      this.deps.log(`[${session.peer}] op142 invalid scatter cell: ${msg.row},${msg.col}`);
+      return;
+    }
+    // Released only after both checks pass, so a rejected scatter cannot free a peer's entry.
+    g.round.releaseInstance(msg.poolIdx, msg.slot);
     for (const m of room.all()) {
       carriedItemScatter(m.session, {
         slot: msg.slot,
