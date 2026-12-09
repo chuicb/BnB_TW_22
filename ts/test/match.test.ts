@@ -16,6 +16,7 @@ import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
 import { TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
+import { DRAW } from '../src/game/round.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
@@ -751,6 +752,31 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     chief.end();
     guest.end();
   });
+
+  test('a mutual wipeout settles as a draw with no result credited', async () => {
+    // Both players dead is a decided round with no winner. `winner()` returns DRAW (-1), which is
+    // NOT null, so finishRound takes the delayed path and records a result where nobody is
+    // credited. The sentinel being correct at the unit level (§89) is not the same as the
+    // settle path handling it -- this is the end-to-end half.
+    const { chief, guest, room } = await twoUp('draw');
+    const games = server!.channelDispatcher.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, { alive: boolean }> } | null;
+    };
+    const round = games.roundOf(room)!;
+    for (const p of round.players.values()) p.alive = false;
+
+    // Ask the round directly, the way an act=6/act=4 handler would.
+    const w = (round as unknown as { winner(): number | null }).winner();
+    expect(w).toBe(DRAW);
+    games.finishRound(room, w);
+
+    // The dump is deliberately not a win: the round goes back to prepare and nobody is credited.
+    expect(await chief.until(153, ROUND_END_DELAY_MS + 2000).then(() => true, () => false)).toBe(true);
+    expect(games.roundOf(room)).toBeNull();
+    chief.end();
+    guest.end();
+  }, 30_000);
 
   test('act 15 echoes the wire v9 rather than clamping it to 1', async () => {
     // The C->S third byte is `remaining`, and the reference echoes it verbatim: `w.u8(v9 & 0xFF)`
