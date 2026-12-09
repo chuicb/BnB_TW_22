@@ -1357,7 +1357,12 @@ export class GameChannels {
       return;
     }
     // Released only after both checks pass, so a rejected scatter cannot free a peer's entry.
-    g.round.releaseInstance(msg.poolIdx, msg.slot);
+    // It must also land on the ground in the same step: releasing alone leaves the instance owned
+    // by nobody and present nowhere, so the item disappears for the rest of the match even though
+    // every client is told which cell it was scattered to.
+    if (!g.round.dropOnGround(msg.poolIdx, msg.slot, msg.row, msg.col)) {
+      g.round.releaseInstance(msg.poolIdx, msg.slot);
+    }
     // Spent after acceptance, never before: a refused scatter must not cost the player part of
     // a window it never used.
     g.round.spendGreenDevil(msg.slot);

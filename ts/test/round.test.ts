@@ -1532,3 +1532,37 @@ describe('instIds outside the client pool are refused', () => {
     expect(r.pickupAt(0, catalog, ships, 0, { instId: 249, typeId: 1 })).not.toBeNull();
   });
 });
+
+describe('a dying player drops the items they were carrying', () => {
+  test('a picked-up item returns to the ground when its holder dies', () => {
+    // `_pop_trapped_player` walks every pool instance the victim owns and, for each
+    // scattershot-eligible one, rolls `pickupChance` and drops the survivors onto nearby cells.
+    // TS only cleared the held active item, so the pool entry stayed owned by a dead slot: the
+    // item could never be picked up again (nothing was on the ground) nor released, and it
+    // silently vanished from the match. `scatterCells` existed for this and had no caller.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const drop = { instId: 42, typeId: 7 };
+    r.drops.groundItems.set(cellKey(p.row, p.col), drop);
+    expect(r.pickupAt(0, catalog, ships, 0, { instId: 42, typeId: 7 })).not.toBeNull();
+    expect(r.ownerOfPoolItem(42)).toBe(0);
+
+    // An untrapped death with an unverifiable killer: the ghost-contact shape.
+    expect(r.popTrapped(0, 99, 1)).toBe(true);
+
+    const back = [...r.drops.groundItems.entries()].filter(([, d]) => d.instId === 42);
+    expect(back.length).toBe(1);
+    expect(r.ownerOfPoolItem(42)).toBeNull();
+  });
+
+  test('a non-droppable item survives its holder dying', () => {
+    // `fields[7] == 1` is RedDevil (112) / Lucci; the reference never scatters those, and
+    // `scatterCandidate` is the same filter C->S 142 uses.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    r.drops.groundItems.set(cellKey(p.row, p.col), { instId: 44, typeId: 112 });
+    expect(r.pickupAt(0, catalog, ships, 0, { instId: 44, typeId: 112 })).not.toBeNull();
+    expect(r.popTrapped(0, 99, 1)).toBe(true);
+    expect([...r.drops.groundItems.values()].some((d) => d.instId === 44)).toBe(false);
+  });
+});

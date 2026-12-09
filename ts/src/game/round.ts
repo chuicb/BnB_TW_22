@@ -271,6 +271,26 @@ export class Round {
   drops!: DropPlan;
   readonly map: MapData;
   readonly itemSeed: number;
+  /**
+   * Pickup shuffle/dice stream, seeded as `item_seed ^ 0x9E3779B9`.
+   *
+   * The reference keeps this separate from the map-drop LCG: drops are planned once from
+   * `item_seed`, while the scatter shuffle and the death-drop roll consume this stream as the
+   * match runs. Sharing one generator would make the drop layout depend on how many scatters
+   * had happened.
+   *
+   * `Math.random` rather than a reproducible LCG: the reference uses Python's `random.Random`,
+   * whose Mersenne output is not something a client can predict anyway, and the authoritative
+   * server is the only place the result is decided. `scatterCells` still takes an explicit rng
+   * so tests can be deterministic.
+   */
+  private readonly pickupRngSeed: number;
+  private pickupRngState: number;
+  /** One uniform draw in [0, 1). Advances the stream, so the seed is load-bearing. */
+  private pickupRng(): number {
+    this.pickupRngState = (Math.imul(this.pickupRngState, 1664525) + 1013904223) >>> 0;
+    return this.pickupRngState / 0x100000000;
+  }
   /** Server-assigned keys start at 1 so that 0 stays usable as "none". */
   /**
    * `key` is a u16 on the wire and the client indexes its bomb table by it, so the counter has
@@ -349,6 +369,8 @@ export class Round {
     this.map = init.map;
     this.catalog = init.catalog;
     this.itemSeed = init.itemSeed >>> 0;
+    this.pickupRngSeed = (this.itemSeed ^ 0x9e3779b9) >>> 0;
+    this.pickupRngState = this.pickupRngSeed;
     for (const p of init.players) {
       const spawn = init.map.spawns[p.slot % Math.max(1, init.map.spawns.length)];
       const [px, py] = spawn === undefined ? [0, 0] : spawnPx(spawn);
@@ -1025,6 +1047,25 @@ export class Round {
   }
 
   /**
+   * Put a held pool instance back on the ground, releasing ownership (the reference's
+   * `spawn_item` + `sub_586BC9` pair). Returns false when the cell is unusable, leaving
+   * ownership untouched so the caller can try elsewhere.
+   *
+   * Both scatter paths need this: a death drop and a C->S 142 GreenDevil scatter. Without it
+   * ownership was released -- so the item could no longer be picked up by anyone -- but nothing
+   * appeared on the ground, and the item left the match while every client was told it had been
+   * scattered to a cell that stayed empty.
+   */
+  dropOnGround(instId: number, slot: number, row: number, col: number): boolean {
+    const entry = this.pickedOwner.get(instId);
+    if (entry === undefined || entry.slot !== slot) return false;
+    if (!this.canScatterTo(row, col)) return false;
+    this.pickedOwner.delete(instId);
+    this.drops.groundItems.set(cellKey(row, col), { instId, typeId: entry.typeId });
+    return true;
+  }
+
+  /**
    * Release pool ownership without touching any stat (sub_586C9A writes `ownerUid = 0x80000000`).
    *
    * Returns false when the slot does not own the instance, so callers cannot silently release
@@ -1037,10 +1078,42 @@ export class Round {
   }
 
   /** Death releases pool ownership only; stats are untouched (see `releaseItem`). */
-  private scatterOnDeath(player: RoundPlayer): void {
+  /**
+   * Drop everything the dying player was carrying, then clear the held active item.
+   *
+   * The reference's `_pop_trapped_player` walks every pool instance the victim owns and, for
+   * each one that is scattershot-eligible (`fields[7] == 0`), rolls the item table's
+   * `pickupChance` -- a 60% default -- and drops the survivors onto shuffled nearby cells.
+   * Without this the pool entry stayed owned by a dead slot forever: it could never be picked
+   * up again (nothing was on the ground) and never released, so the item simply vanished from
+   * the match. `scatterCells` existed for exactly this purpose and had no caller.
+   *
+   * RedDevil (112) and Lucci/Treasure are `fields[7] == 1` and must survive death, so they are
+   * never scattered -- that filter is `scatterCandidate`'s job, and it is the same one C->S 142
+   * uses, so the two paths cannot disagree about what is droppable.
+   */
+  private scatterOnDeath(player: RoundPlayer, rng?: () => number): void {
     player.trapped = false;
     player.loadout.activeType = -1;
     player.loadout.activeCount = 0;
+    const catalog = this.catalog;
+    const owned = [...this.pickedOwner.entries()]
+      .filter(([, entry]) => entry.slot === player.slot)
+      .map(([instId]) => instId)
+      .sort((a, b) => a - b);
+    // Bound on purpose: a bare `this.pickupRng` passed as a value loses its receiver.
+    const draw = rng ?? (() => this.pickupRng());
+    const chance = catalog.pickupChance;
+    const eligible = owned.filter((instId) => {
+      if (this.scatterCandidate(instId, player.slot, catalog) === null) return false;
+      return Math.floor(draw() * 100) < chance;
+    });
+    if (eligible.length === 0) return;
+    const cells = this.scatterCells(player.row, player.col, eligible.length, draw);
+    for (let i = 0; i < eligible.length && i < cells.length; i += 1) {
+      const cell = cells[i]!;
+      this.dropOnGround(eligible[i]!, player.slot, cell.row, cell.col);
+    }
   }
 
   /** Remaining players on the winning side, or null while the match is undecided. */

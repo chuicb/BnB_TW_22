@@ -778,6 +778,11 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
       expect([r.u8(), r.u8(), r.u8(), r.u8()]).toEqual([1, 37, 1, 2]);
       expect(r.remaining).toBe(0);
     }
+    // The packet being right is not the whole rule: the instance has to actually be on that
+    // cell. Releasing ownership without dropping left it owned by nobody, present nowhere, and
+    // gone for the rest of the match -- while every client was told where it went.
+    expect(round.drops.groundItems.get(cellKey(1, 2))).toEqual({ instId: 37, typeId: 1 });
+    expect(round.ownerOfPoolItem(37)).toBeNull();
     chief.end();
     guest.end();
   });
