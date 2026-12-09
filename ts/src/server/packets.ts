@@ -240,15 +240,25 @@ export function chiefSlot(room: Room): number {
  */
 /** S->C 82 room upsert, used when a viewer pages the directory (see roomPage). */
 export function roomUpsert(session: Session, room: Room): void {
+  // Field order and count come from sub_4C1B1B (spec L4094+). The previous version wrote seven
+  // fields with an invented `u8 1` right after roomId and stopped before mapId -- so the client
+  // read `mode` as `mapId`'s high byte, never learned the map at all, and the listing showed a
+  // wrong player count. The 12 fields below are the whole packet: there is no length prefix and
+  // no trailing padding, so anything missing shifts every remaining field.
   session.send(
     new PacketWriter(82, S2C_MODE)
       .u16(room.roomNo)
       .u32(room.roomId)
-      .u8(1)
       .string(room.title)
-      .u8(1)
+      .u8(room.password !== '' ? 1 : 0)   // hasPassword
+      .u8(0)                              // f20/f21, always 0 in this build
+      .u8(room.started ? 1 : 0)
+      .u16(room.mapId & 0xffff)
+      .u8(room.mode & 0xff)
+      .u8(room.f2002 & 0xff)
       .u8(room.members.size & 0xff)
-      .u8(room.started ? 1 : 0),
+      .u32(room.group >>> 0)
+      .u8(0),                             // f39
   );
 }
 

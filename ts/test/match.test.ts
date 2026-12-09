@@ -2084,14 +2084,24 @@ describe('creating a room inserts it into every lobby viewer directory', () => {
     const { cli: host, roomNo } = await createRoom(ports, `uph${Date.now() % 100000}`);
 
     const { pkt } = await viewer.until(82, 3000);
+    // The whole 12-field body, in sub_4C1B1B's order. The previous version of this test asserted
+    // a shorter, differently ordered layout -- it agreed with the encoder because both were
+    // wrong: it expected an invented `u8 1` right after roomId and the player count *before* the
+    // started flag, and stopped before mapId, mode, f2002, group and f39 existed.
     const r = new PacketReader(pkt.payload, 3);
-    expect(r.u16()).toBe(roomNo);
-    r.u32();            // roomId
-    expect(r.u8()).toBe(1);   // +8 present
-    r.string();         // title
-    r.u8();             // ?
-    expect(r.u8()).toBe(1);   // member count
-    expect(r.u8()).toBe(0);   // not started
+    expect(r.u16()).toBe(roomNo);          // roomNo
+    r.u32();                               // roomId
+    expect(r.string()).toBe('match');      // title, as C->S 75 set it
+    expect(r.u8()).toBe(0);                // hasPassword (password-less room)
+    expect(r.u8()).toBe(0);                // f20
+    expect(r.u8()).toBe(0);                // started
+    r.u16();                               // mapId
+    r.u8();                                // mode
+    expect(r.u8()).toBe(14);               // f2002, as C->S 75 set it
+    expect(r.u8()).toBe(1);                // curPlayers: just the host
+    r.u32();                               // mapGroup
+    expect(r.u8()).toBe(0);                // f39
+    expect(r.remaining).toBe(0);           // no padding, nothing truncated
 
     host.end();
     viewer.end();
