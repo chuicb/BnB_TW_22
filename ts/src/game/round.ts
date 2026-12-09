@@ -32,7 +32,6 @@ import {
   slideDirs as tileSlideDirs,
   spawnPx,
   walkDirs as tileWalkDirs,
-  type MapBox,
   type MapData,
 } from './map.ts';
 import type { BomberCatalog } from './items.ts';
@@ -225,7 +224,6 @@ export class Round {
   /** Client request id -> the bomb it created, for idempotent retransmissions. */
   private readonly bombsByRequest = new Map<number, PlacedBomb>();
   /** Box template that has been pushed away from its map position, keyed by its new cell. */
-  private readonly movedBoxes = new Map<string, MapBox>();
   /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
   private readonly lastPushAt = new Map<number, number>();
   /** `(slot:useAction)` -> deadline for a granted use credit. */
@@ -1022,8 +1020,6 @@ export class Round {
     }
     this.liveBoxes.delete(fromKey);
     this.liveBoxes.set(toKey, live);
-    this.movedBoxes.delete(fromKey);
-    this.movedBoxes.set(toKey, template);
     this.lastPushAt.set(slot, now);
     return { objKey: req.objKey, fromRow, fromCol, toRow, toCol };
   }
@@ -1111,10 +1107,22 @@ export class Round {
     return { direction, bomb, from, rest };
   }
 
-  /** The movable box currently on a cell, following pushes; undefined if there is none. */
-  boxAt(row: number, col: number): MapBox | undefined {
-    const key = cellKey(row, col);
-    return this.movedBoxes.get(key) ?? this.map.boxes.get(key);
+  /**
+   * The movable box currently on a cell; undefined if there is none.
+   *
+   * `liveBoxes` is the authority -- it is what the push, the damage and the drill all move and
+   * shrink. This used to read a parallel `movedBoxes` map that the push updated and *nothing*
+   * else did, so a box that took its last hit stayed visible here while `liveBoxes` had dropped
+   * it. It went unnoticed because nothing calls this method: `objectBlockers()` already derives
+   * the same set from `liveBoxes` for every solidity check, and `damageBoxAt` reads it directly.
+   *
+   * There is deliberately no guard test here. The stale-map version and this one cannot be told
+   * apart through any public path -- which is the whole reason the bug survived -- so a test
+   * would be asserting a difference that does not exist. The redundant map is gone; what remains
+   * is one correct accessor over the one authority.
+   */
+  boxAt(row: number, col: number): { row: number; col: number; name: string; hp: number } | undefined {
+    return this.liveBoxes.get(cellKey(row, col));
   }
 
   private inBounds(row: number, col: number): boolean {
