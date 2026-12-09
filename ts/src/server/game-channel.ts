@@ -200,7 +200,7 @@ export interface GameDeps {
    * same grade and exp forever. Optional, like the other callbacks, so hand-built test deps
    * keep compiling.
    */
-  recordRoundResult?: (room: Room, winner: number) => void;
+  recordRoundResult?: (room: Room, round: Round, winner: number) => void;
   /**
    * Persist one cash item's remaining count after a spend.
    *
@@ -695,7 +695,17 @@ export class GameChannels {
    */
   private recordResult(room: Room, winner: number): void {
     if (this.deps.recordRoundResult === undefined) return;
-    this.deps.recordRoundResult(room, winner);
+    // `winner` is a *team* index, and in FFA `winner()` returns `alive[0].team` -- which on an
+    // FFA map is only the outfit colour, not an identity. Handing that number to the profile
+    // writer and testing `m.team === winner` therefore credits every player who happened to
+    // pick the same colour. The reference splits the two modes explicitly:
+    //     won = (effective_team(s) == winner_team) if team_mode else (s in alive)
+    // so the FFA test has to be membership, not equality.
+    const round = this.games.get(room.roomId)?.round ?? null;
+    if (round === null) return;
+    // The round is still alive here (settle happens four seconds later), so the callback can ask
+    // it directly rather than being handed a number it has to reinterpret.
+    this.deps.recordRoundResult(room, round, winner);
   }
 
   private settleRound(room: Room, winner: number | null): void {

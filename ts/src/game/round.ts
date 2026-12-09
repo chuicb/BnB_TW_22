@@ -930,6 +930,11 @@ export class Round {
     return expired;
   }
 
+  /** Slots still alive, in slot order. The reference's `alive_slots()`. */
+  aliveSlots(): number[] {
+    return [...this.players.values()].filter((p) => p.alive).map((p) => p.slot).sort((a, b) => a - b);
+  }
+
   /** Slots currently in a bubble, in slot order. */
   trappedSlots(): number[] {
     return [...this.players.values()].filter((p) => p.alive && p.trapped).map((p) => p.slot).sort((a, b) => a - b);

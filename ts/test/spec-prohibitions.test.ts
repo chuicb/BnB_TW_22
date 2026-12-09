@@ -588,8 +588,18 @@ describe('C->S 142 carried-item scatter ownership', () => {
     const before = store.get(chiefAccount)!;
     expect(before.wins).toBe(0);
 
-    (server!.games as unknown as { finishRound(r: unknown, w: number | null): void })
-      .finishRound(room, 0);
+    // A decided round means one player is still alive. `finishRound(room, 0)` alone no longer
+    // means "slot 0 won": in FFA the reference scores `won = s in alive`, so the loser has to
+    // actually be dead or both players are scored as survivors.
+    const games = server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, { alive: boolean }>; aliveSlots(): number[] } | null;
+    };
+    const round = games.roundOf(room)!;
+    round.players.get(1)!.alive = false;
+    expect(round.aliveSlots()).toEqual([0]);
+
+    games.finishRound(room, 0);
 
     // The settle is delayed for the animations, so the write happens later too.
     const deadline = Date.now() + 7000;
@@ -681,6 +691,21 @@ describe('C->S 142 carried-item scatter ownership', () => {
  * silently took no result -- including a winner who quit to bank a win, or more commonly a
  * loser whose loss simply never landed.
  */
+/**
+ * Kill slot 1 so the round is genuinely decided.
+ *
+ * A decided round means one player is left alive. Tests that used to call `finishRound(room, N)`
+ * on a fully alive match were relying on TS scoring `won` by team number; the reference scores
+ * FFA by survival (`s in alive`), so with everyone alive nobody has lost and both would win.
+ */
+function decideAgainstSlot1(room: unknown): void {
+  const games = server!.games as unknown as {
+    roundOf(r: unknown): { players: Map<number, { alive: boolean }>; aliveSlots(): number[] } | null;
+  };
+  const round = games.roundOf(room)!;
+  round.players.get(1)!.alive = false;
+}
+
 describe('round results are recorded at decision, not at settle', () => {
   test('the win lands before the four-second settle', async () => {
     const ports = await start();
@@ -695,6 +720,7 @@ describe('round results are recorded at decision, not at settle', () => {
     expect(before).not.toBeNull();
     const winsBefore = before!.wins;
 
+    decideAgainstSlot1(room);
     games.finishRound(room, room.all()[0]!.team & 0x1f);
 
     // Read immediately: the delay is 4000 ms, so this is well inside the window. If recording
@@ -702,6 +728,39 @@ describe('round results are recorded at decision, not at settle', () => {
     const during = accounts.get('e2e0');
     expect(during!.wins).toBe(winsBefore + 1);
 
+    chief.end();
+    guest.end();
+  }, 25_000);
+
+  test('an FFA round credits only the survivor, not everyone sharing its colour', async () => {
+    // `_check_round_outcome`: `won = (s in alive)` outside team mode. `winner()` returns
+    // `alive[0].team`, and on an FFA map that byte is only the outfit colour (sub_4D4434) --
+    // so an equality test credits every player who happened to pick the same colour. Two
+    // same-coloured strangers must not both win when only one is left standing.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as { finishRound(r: unknown, w: number | null): void };
+    const accounts = (server as unknown as {
+      accounts: { get(a: string): { wins: number; losses: number } | null };
+    }).accounts;
+    // Both slots wear colour 2; the round is FFA, so they are still enemies.
+    room.members.get(0)!.team = 2;
+    room.members.get(1)!.team = 2;
+    const gamesR = server!.games as unknown as {
+      roundOf(r: unknown): { players: Map<number, { team: number; alive: boolean }>; teamMode: boolean } | null;
+    };
+    const round = gamesR.roundOf(room)!;
+    expect(round.teamMode).toBe(false);
+    round.players.get(1)!.alive = false;
+    const winnerWins = accounts.get('e2e0')!.wins;
+    const loserWins = accounts.get('e2e1')!.wins;
+    const loserLosses = accounts.get('e2e1')!.losses;
+    games.finishRound(room, 2);
+    expect(accounts.get('e2e0')!.wins).toBe(winnerWins + 1);
+    // The same-coloured loser must take a loss, not a win.
+    expect(accounts.get('e2e1')!.wins).toBe(loserWins);
+    expect(accounts.get('e2e1')!.losses).toBe(loserLosses + 1);
     chief.end();
     guest.end();
   }, 25_000);
@@ -717,7 +776,8 @@ describe('round results are recorded at decision, not at settle', () => {
     }).accounts;
 
     const loserWinsBefore = accounts.get('e2e1')!.losses;
-    // Slot 0's team wins.
+    // Slot 0's team wins -- so slot 1 has to actually be dead.
+    decideAgainstSlot1(room);
     games.finishRound(room, room.members.get(0)!.team & 0x1f);
     // The guest leaves immediately, still inside the 4 s window.
     guest.end();

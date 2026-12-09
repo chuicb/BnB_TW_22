@@ -263,15 +263,19 @@ export class BnbServer {
           if (session.account === '') return;
           this.accounts.setCashItem(session.account, typeId, count);
         },
-        recordRoundResult: (room, winner) => {
+        recordRoundResult: (room, round, winner) => {
+          const alive = new Set(round.aliveSlots());
+          const teamMode = round.teamMode;
           for (const m of room.all()) {
             const account = m.session.account;
             if (account === '') continue;
             const row = this.accounts.get(account);
             if (row === null) continue;
-            // `effectiveTeam` needs the round, which settleRound clears after this call -- so the
-            // winner test works from the slot's team byte here, which is what prepare sent.
-            const won = (m.team & 0x1f) === winner;
+            // `_check_round_outcome`: `won = effective_team(s) == winner_team` in team mode,
+            // `s in alive` otherwise. `winner` is a *team* index and in FFA it comes from
+            // `alive[0].team` -- the outfit colour -- so an equality test there credits every
+            // player who picked the same colour.
+            const won = teamMode ? round.effectiveTeam(m.slot) === winner : alive.has(m.slot);
             // The Lucci multiplier is a room setting in the reference (S->C 141 byte0). TS sends
             // the normal value 1 on that packet, and no room option raises it, so 1 is not a
             // guess here -- it is the same constant the pickup path already sends.
