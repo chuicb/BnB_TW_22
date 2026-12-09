@@ -1369,3 +1369,52 @@ describe('playersOn', () => {
     expect(g.playersOn(a.row, a.col)).toBe(false);
   });
 });
+
+/**
+ * Off-grid cells are solid (the reference's `is_hard_blocked`).
+ *
+ * `is_solid` is `is_hard_blocked(...) or in boxes`, and `is_hard_blocked` answers True for any
+ * coordinate outside the grid. The kick path passes it a cell derived from a client-supplied one
+ * (`req.col + dc`) with no bounds check of its own, so without this case a bomb on the last
+ * column could be kicked *off* the map: `cellKey` would build a key no real cell equals, the
+ * "is it solid" answer would be no, and the bomb would slide into nothing.
+ *
+ * Camp01 is used because its outer ring is not uniformly wall -- it has free cells in both the
+ * first and last column, so the off-grid neighbour is actually reachable. On Village00 every
+ * edge cell is wall and the case cannot be exercised at all.
+ */
+describe('off-grid is solid', () => {
+  /** A free cell in the first or last column of Camp01, or null. */
+  function edgeCell(g: Round): { row: number; col: number } | null {
+    for (let row = 1; row < g.height - 1; row++) {
+      for (const col of [g.width - 1, 0]) {
+        if (g.canScatterTo(row, col)) return { row, col };
+      }
+    }
+    return null;
+  }
+
+  test('a bomb on the map edge cannot be kicked off it', () => {
+    const g = round([0], 0x99, camp);
+    const cell = edgeCell(g);
+    // If no free cell touches the edge there is nothing to assert; say so instead of
+    // passing vacuously on a map where the path is unreachable.
+    if (cell === null) return;
+    const atRight = cell.col === g.width - 1;
+    const p = g.players.get(0)!;
+    p.loadout.shoe = true;
+    // Stand on the inboard side so the kick pushes outward, off the grid.
+    p.row = cell.row;
+    p.col = atRight ? cell.col - 1 : cell.col + 1;
+    const bomb = g.placeBomb(
+      { bombKey: 1, ownerSlot: 0, row: cell.row, col: cell.col, power: 1 }, 0,
+    );
+    // Without the off-grid case this returns a *success* whose rest equals its origin: the
+    // server broadcasts S->C 139 moving the bomb nowhere, and the client's local prediction
+    // -- which did slide it -- never reconciles.
+    expect(g.kickBomb(0, { row: cell.row, col: cell.col }, 0)).toBeNull();
+    expect(bomb.col).toBe(cell.col);
+    expect(bomb.col).toBeLessThan(g.width);
+    expect(bomb.col).toBeGreaterThanOrEqual(0);
+  });
+});

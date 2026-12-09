@@ -1316,7 +1316,19 @@ export class Round {
     return row >= 0 && row < this.height && col >= 0 && col < this.width;
   }
 
+  /**
+   * Blocks movement, placement and sliding: a static wall, an unbroken box, or *off the grid*.
+   *
+   * The out-of-bounds case is the reference's, not a defensive extra: `is_solid` is defined as
+   * `is_hard_blocked(...) or in boxes`, and `is_hard_blocked` answers `True` for any coordinate
+   * outside the grid. Two of the four callers here pass a cell derived from a client-supplied
+   * one -- the kick's `req.row + dr` and the scatter probe -- and neither has a bounds check of
+   * its own, so without this a bomb on the last column could be kicked *into* column 15, where
+   * `cellKey` would happily produce a key that no map cell ever equals. The bomb would slide
+   * off the grid instead of stopping at the wall.
+   */
   private isSolid(row: number, col: number): boolean {
+    if (!this.inBounds(row, col)) return true;
     const key = cellKey(row, col);
     return this.map.staticCells.has(key) || this.objectBlockers().has(key);
   }
