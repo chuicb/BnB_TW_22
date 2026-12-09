@@ -264,9 +264,12 @@ export class BnbServer {
       if (dropped > 0) this.log(`swept ${dropped} expired ticket(s)`);
     }, 60_000);
     this.ticketSweep.unref?.();
-    // 20 Hz, matching the reference's 0.05 s loop. Coarser than the client's 30 Hz simulation on
-    // purpose: the server only has to resolve fuses and timeouts, and every authoritative event
-    // is broadcast when it happens rather than on a fixed cadence.
+    // 20 Hz. Deliberately NOT the reference's STATUS_TICK_SEC (0.25 s): that tick only sweeps
+    // expired status flags, credits and stale bombs, so its period never shows on the wire.
+    // This tick also resolves fuses and bubble timeouts, where 250 ms would quantise every
+    // explosion to a quarter second. 20 Hz keeps an authoritative event within 50 ms of its
+    // deadline while staying coarser than the client's 30 Hz simulation -- every event is still
+    // broadcast when it happens, not on this cadence.
     this.worldTick = setInterval(() => {
       const now = Date.now();
       const games = this.games;
