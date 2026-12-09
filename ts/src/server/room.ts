@@ -148,8 +148,6 @@ export class Room {
     this.members.set(slot, member);
     session.roomId = this.roomId;
     session.slot = slot;
-    session.team = team;
-    session.ready = false;
     this.version++;
     return member;
   }
@@ -357,8 +355,6 @@ export class Lobby {
     const slot = session.slot;
     session.roomId = null;
     session.slot = -1;
-    session.team = 0;
-    session.ready = false;
     if (room === undefined) {
       return { room: null, slot, destroyed: false, oldChiefUid: 0, heirUid: null };
     }

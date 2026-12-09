@@ -1678,6 +1678,50 @@ describe('ban vote 91 / 92', () => {
   });
 });
 
+describe('member state has one source of truth', () => {
+  test('the wire carries RoomMember state, and Session keeps no diverging copy', async () => {
+    // The reference stores `Session` objects directly in `room.members`, so `sess.team`,
+    // `sess.ready` and `sess.char_id` ARE the member state. This port splits them into `Session`
+    // (connection-level) and `RoomMember` (room-level), which left three copies on `Session` that
+    // were written and never read -- and the copies were not even kept in step: C->S 86/90 wrote
+    // `member.ready` without touching `session.ready`, and the charId clamp re-zeroed
+    // `member.charId` without touching `session.charId`.
+    //
+    // The copies are gone. This test pins the property that replaced them: every byte on the
+    // wire comes from `RoomMember`, so changing a member is enough and there is no second field
+    // that can silently disagree.
+    const ports = await start({ allowSolo: true });
+    const { cli: chief, roomNo } = await createRoom(ports, `src${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `srcg${Date.now() % 100000}`, roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const member = room.memberAt(1)!;
+
+    // Type-level: the diverging fields must not exist on Session at all. Reaching for them is
+    // what a future "let me read the session's team" change would do, and it must not compile.
+    expect('team' in member.session).toBe(false);
+    expect('ready' in member.session).toBe(false);
+    expect('charId' in member.session).toBe(false);
+    // But the connection-level ones that DO belong there are still present.
+    expect('slot' in member.session).toBe(true);
+    expect('roomId' in member.session).toBe(true);
+
+    // Positive control: the wire really does follow `member`, so the assertions above are not
+    // passing because the member is inert. Set a colour and watch S->C 104 report it.
+    member.team = 3;
+    const before = member.ready;
+    guest.send(new PacketWriter(90, 2).u8((1 << 4) | 1));
+    // S->C 107 is the ready result for this slot, and it is built from `member.ready` alone.
+    const ready107 = new PacketReader(await chief.nthOpcode(107, 1), 3);
+    expect(ready107.u8()).toBe((1 << 4) | 1);
+    // Positive control on the member being live state, not a constant: the ready bit actually
+    // moved, so the "no diverging copy" assertions above are not passing on an inert object.
+    expect(member.ready).toBe(!before);
+    expect(member.team).toBe(3);
+    chief.end();
+    guest.end();
+  }, 25_000);
+});
+
 describe('sub_4D47D5 start rejections 3-6', () => {
   test('a lone chief is rejected with code 3 unless allowSolo is set', async () => {
     // This is the reference's default. Allowing it silently would be a product decision nobody

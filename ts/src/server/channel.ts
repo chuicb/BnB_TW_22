@@ -621,7 +621,6 @@ export class ChannelDispatcher implements Dispatcher {
         const member = room.memberAt(session.slot);
         if (member === undefined) return;
         member.team = color;
-        session.team = color;
         // S->C 105 names the second slot in the pair; with no partner its high nibble is 15.
         const partner = room.all().find((m) => m.slot !== member.slot && m.team === color);
         for (const m of room.all()) {
@@ -662,7 +661,6 @@ export class ChannelDispatcher implements Dispatcher {
         const member = room.memberAt(session.slot);
         if (member === undefined) return;
         member.charId = resolved;
-        session.charId = resolved;
         for (const m of room.all()) slotCharResult(m.session, { slot: member.slot, charId: resolved });
         for (const m of room.all()) {
           prepareMember(m.session, member, room);
@@ -1529,7 +1527,6 @@ export class ChannelDispatcher implements Dispatcher {
       const next = m.team < teams ? m.team : idx % teams;
       if (m.team !== next) {
         m.team = next;
-        m.session.team = next;
         for (const peer of room.all()) memberFlags(peer.session, m, room);
       }
       idx += 1;

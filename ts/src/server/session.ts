@@ -170,13 +170,10 @@ export class Session {
   } = {
     nick: '', grade: 1, exp: 0, lucci: 500, wins: 0, cashItems: new Map(),
   };
-  charId = 0;
   world = 1;
   channel = 0;
   roomId: number | null = null;
   slot = -1;
-  team = 0;
-  ready = false;
   lobbyReady = false;
   udpAddr: { address: string; port: number } | null = null;
 
