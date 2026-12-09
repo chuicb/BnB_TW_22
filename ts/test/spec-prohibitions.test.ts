@@ -644,4 +644,28 @@ describe('C->S 142 carried-item scatter ownership', () => {
     chief.end();
     guest.end();
   }, 30_000);
+
+  test('the advertised round timer is actually enforced', async () => {
+    // S->C 135 advertises roundSeconds twice and the client counts down with it, but nothing
+    // here enforced the limit: a match where nobody died ran forever with the client's timer at
+    // zero. The reference schedules `round_seconds + 5.0`.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as {
+      onRoundDeadline(r: unknown): void;
+      roundOf(r: unknown): unknown;
+      games: Map<number, { deadline: unknown }>;
+    };
+    // The real timer is 185 s out; drive the handler directly rather than waiting.
+    expect(games.games.get(room.roomId)!.deadline).not.toBeNull();
+    games.onRoundDeadline(room);
+    // A timeout is not anybody's win, so it settles with winner = null -- immediately, since
+    // there is no victory animation to honour.
+    expect(await chief.until(153, 3000).then(() => true, () => false)).toBe(true);
+    expect(games.roundOf(room)).toBeNull();
+    chief.end();
+    guest.end();
+  }, 30_000);
+
 });

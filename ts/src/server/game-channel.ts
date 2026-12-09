@@ -96,6 +96,14 @@ export const LOAD_REQUEST_DELAY_MS = 50;
 export const ROUND_SECONDS = 180;
 
 /**
+ * Grace added to the advertised round length before the deadline fires.
+ *
+ * The reference schedules `round_seconds + 5.0`. Ending at exactly 180 s would cut off whatever
+ * trade was still resolving at the moment the client's own countdown reached zero.
+ */
+export const ROUND_DEADLINE_GRACE_SEC = 5;
+
+/**
  * How long the winner is known before S->C 153 is sent, in milliseconds.
  *
  * Spec L995/L6344: the reference's `round_end_delay`, default 4.0 s, so the death and victory
@@ -218,6 +226,15 @@ interface RoomGame {
    */
   readonly roundEnding: { handle: { cancel(): void } | null; winner: number | null };
   /**
+   * The three-minute round cap, plus the reference's five-second grace.
+   *
+   * S->C 135 already advertises `roundSeconds` twice (timer1 and timer2) and the client counts
+   * down with it, but nothing here enforced it: a match where nobody died ran forever, with the
+   * client's own timer at zero. The reference schedules this at `round_seconds + 5.0` -- the
+   * grace is what lets a final trade resolve instead of being cut off mid-animation.
+   */
+  deadline: { cancel(): void } | null;
+  /**
    * How many players were in the room when the round *started*.
    *
    * Captured at start, not read live: the reference sets
@@ -269,6 +286,7 @@ export class GameChannels {
         loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0,
         clockSeed: 0, timeout: null, flush: null, bombAuthority: new Map(),
         roundEnding: { handle: null, winner: null },
+        deadline: null,
         starters: 0,
       };
       this.games.set(room.roomId, g);
@@ -396,6 +414,13 @@ export class GameChannels {
       m.session.loadRequestPending = true;
     }
     g.timeout = this.deps.schedule(() => this.onLoadTimeout(room), LOAD_TIMEOUT_MS);
+    // Armed from the same place the 135 goes out, so the advertised timer and the enforced one
+    // cannot drift apart. `+5` is the reference's grace, not a fudge: it lets the last trade of a
+    // drawn-out match resolve rather than cutting the animation at exactly 180.
+    g.deadline = this.deps.schedule(
+      () => this.onRoundDeadline(room),
+      (ROUND_SECONDS + ROUND_DEADLINE_GRACE_SEC) * 1000,
+    );
     g.flush = this.deps.schedule(() => this.flushLoadRequests(room), LOAD_REQUEST_DELAY_MS);
     this.deps.log(`[room ${room.roomId}] match loading: ${slots.length} players, seed ${g.itemSeed.toString(16)}`);
     return true;
@@ -586,6 +611,31 @@ export class GameChannels {
     return this.games.get(room.roomId)?.roundEnding.handle !== null;
   }
 
+  /**
+   * The round hit its advertised time limit.
+   *
+   * Spec/`_on_round_deadline`: if the round is already decided, leave it alone -- the pending
+   * S->C 153 belongs to the delayed settle and ending now would skip the result animation the
+   * client is in the middle of playing. Otherwise end it with no winner: a timeout is not
+   * anybody's victory, so no profile takes a win.
+   */
+  onRoundDeadline(room: Room): void {
+    const g = this.games.get(room.roomId);
+    if (g === undefined || g.round === null) return;
+    g.deadline = null;
+    if (!room.started || !room.roundStarted) return;
+    // Kept even though finishRound refuses a second trigger on its own: this is where the
+    // reference puts the check, and the difference is the *log*. Reaching finishRound would be
+    // silently absorbed there, leaving no record that the timer fired during a decided round --
+    // which is exactly the diagnostic an operator would want when a match "ended early".
+    if (g.roundEnding.handle !== null) {
+      this.deps.log(`[room ${room.roomId}] round deadline ignored: round already decided`);
+      return;
+    }
+    this.deps.log(`[room ${room.roomId}] round timer expired after ${ROUND_SECONDS}s`);
+    this.finishRound(room, null);
+  }
+
   /** Same question, asked from the dispatcher where only the session is in hand. */
   isSessionRoundEnding(session: Session): boolean {
     if (session.roomId === null) return false;
@@ -607,6 +657,10 @@ export class GameChannels {
     // end_round(players_left) path does too -- it never reaches the profile loop.
     if (winner !== null) {
       this.deps.recordRoundResult?.(room, winner);
+    }
+    if (g.deadline !== null) {
+      g.deadline.cancel();
+      g.deadline = null;
     }
     room.roundStarted = false;
     room.started = false;
