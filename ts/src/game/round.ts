@@ -111,8 +111,16 @@ export const MAX_POOL_IDX = 249;
 /** How long a granted use credit stays valid (ACTIVE_CREDIT_TTL in the reference). */
 export const CREDIT_TTL_MS = 2000;
 
-/** An enemy pop is only credited within this Chebyshev distance, in cells (96 px / 40). */
-export const KILL_REACH_CELLS = 2;
+/**
+ * An enemy pop is only credited within this Chebyshev distance, in pixels.
+ *
+ * The reference compares pixels: `max(abs(kp[0] - px), abs(kp[1] - py)) <= 96`. This used to be
+ * 2 cells (80 px), which is *stricter* than the client: a legitimate pop between 81 and 96 px was
+ * silently uncredited, so the killer saw no kill and the victim's report was discarded. Same
+ * unit error as RESCUE_REACH_PX's 1.6-rounds-to-2, in the opposite direction and with the
+ * opposite consequence.
+ */
+export const KILL_REACH_PX = 96;
 
 /**
  * A teammate touch-rescue reaches this far, in pixels.
@@ -551,8 +559,9 @@ export class Round {
       const k = this.players.get(killer);
       const valid =
         k !== undefined && k.alive && !k.trapped && killer !== slot &&
-        k.team !== player.team &&
-        Math.max(Math.abs(k.row - player.row), Math.abs(k.col - player.col)) <= KILL_REACH_CELLS;
+        this.effectiveTeam(killer) !== this.effectiveTeam(slot) &&
+        Math.max(Math.abs(k.row - player.row), Math.abs(k.col - player.col)) * CELL_SIZE_PX
+          <= KILL_REACH_PX;
       if (!valid) killer = null;
     }
     void now;

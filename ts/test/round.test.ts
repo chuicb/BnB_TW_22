@@ -788,8 +788,11 @@ describe('bubbles: pop, rescue and timeout', () => {
   });
 
   test('a teammate cannot be credited as the killer', () => {
+    // On a team map, so `team` is a real team index. On Village00 the same byte is the outfit
+    // colour and effectiveTeam() deliberately makes every player its own team, so this test
+    // would be asserting that a stranger cannot be credited to itself -- vacuously true.
     const r = new Round({
-      map,
+      map: bula,
       itemSeed: 1,
       players: [0, 1].map((slot) => ({
         slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
@@ -1039,5 +1042,62 @@ describe('round clock and bubble timeout', () => {
     other.col = victim.col + 1;
     expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toMatchObject({ ok: true });
     expect(victim.trapped).toBe(false);
+  });
+
+  test('a pop is credited out to 96 px, which no whole-cell distance can distinguish', () => {
+    // The reference compares *pixels*: max(abs(kp[0]-px), abs(kp[1]-py)) <= 96. That is 2.4 cells,
+    // and cells are 40 px, so the reachable distances are 80 (2 cells) and 120 (3 cells) -- 96
+    // falls strictly between them. The old constant was 2 cells and this one is 96 px, and on a
+    // cell grid the two accept and reject exactly the same set of positions.
+    //
+    // So there is no assertion that can tell them apart, and this test does not pretend to make
+    // one. It pins the boundary values that *are* observable: 2 cells credits, 3 cells does not.
+    // The constant is in pixels anyway because the reference is, so that if a future caller ever
+    // passes a sub-cell position the comparison does not silently round to the wrong cell.
+    const mk = () => new Round({
+      map: bula,
+      itemSeed: 1,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: slot, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+
+    const near = mk();
+    const v1 = near.players.get(0)!;
+    v1.trapped = true;
+    near.players.get(1)!.row = v1.row;
+    near.players.get(1)!.col = v1.col + 2;
+    expect(near.popTrapped(0, 1, 0)).toBe(true);
+    expect(v1.killedBy).toBe(1);
+
+    const far = mk();
+    const v2 = far.players.get(0)!;
+    v2.trapped = true;
+    far.players.get(1)!.row = v2.row;
+    far.players.get(1)!.col = v2.col + 3;
+    expect(far.popTrapped(0, 1, 0)).toBe(true);
+    expect(v2.killedBy).toBeNull();
+  });
+
+  test('on a free-for-all map a same-coloured pop is credited', () => {
+    // effectiveTeam() makes each FFA player its own team, so two players who both picked colour
+    // 0 are enemies. Reading the raw byte would refuse the credit and the kill would be lost.
+    const r = new Round({
+      map,
+      itemSeed: 1,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+    expect(r.teamMode).toBe(false);
+    const victim = r.players.get(0)!;
+    const killer = r.players.get(1)!;
+    victim.trapped = true;
+    killer.row = victim.row;
+    killer.col = victim.col + 1;
+    expect(r.popTrapped(0, 1, 0)).toBe(true);
+    expect(victim.killedBy).toBe(1);
   });
 });
