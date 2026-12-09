@@ -37,13 +37,30 @@ import {
 } from './map.ts';
 import type { BomberCatalog } from './items.ts';
 
-/** How long a placed bomb waits before exploding, in milliseconds. */
-export const BOMB_FUSE_MS = 2500;
+/**
+ * Backstop fuse, in milliseconds -- NOT the bomb's real timer.
+ *
+ * The client owns the fuse: it sends C->S 109 with `delayMs == 0` when the bomb should go off,
+ * and the server's only job is to make sure a bomb whose client went silent does not sit on the
+ * board forever. The reference models exactly this with `--fuse-fallback` (3.5 s) and never
+ * arms a 2.5 s fuse of its own.
+ *
+ * This value used to be 2500 and was relied on as *the* fuse, which made the server detonate
+ * every bomb on a timer even when the client said otherwise. Spec search: the 11 occurrences of
+ * `2500` are all the `Game/Ghost` pool stride (`8 x 2500B`), and there is no fuse-duration table
+ * anywhere. 3500 matches the reference fallback.
+ */
+export const FUSE_FALLBACK_MS = 3500;
+
 /**
  * Extra delay before a *thrown* bomb arms, so it lands before it can explode. Without this a
  * throw across the map detonates mid-air.
+ *
+ * Retained as a separate, longer backstop: a throw is airborne for part of its life, so the same
+ * 3.5 s measured from the throw would arm it before it landed. The extra 500 ms is the flight
+ * allowance; the reference has no separate constant because it does not arm throw fuses at all.
  */
-export const THROWN_FUSE_MS = 3000;
+export const THROWN_FUSE_MS = 4000;
 
 /** How long a bubble waits before it kills on its own. See `expireBubbles` for the caveat. */
 /**
@@ -326,7 +343,7 @@ export class Round {
       solidSquare: p.solidSquare ?? false,
       ringPower: p.ringPower ?? 0,
       remote: p.remote === true,
-      explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : BOMB_FUSE_MS),
+      explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : FUSE_FALLBACK_MS),
       exploded: false,
       thrown: p.thrown === true,
     };
@@ -1033,7 +1050,7 @@ export class Round {
     if (rest.row !== from.row || rest.col !== from.col) {
       // A bomb that actually slides gets a fresh fuse, which is why a kicked bomb cannot be
       // used to blow a hole immediately.
-      bomb.explodeAt = now + BOMB_FUSE_MS;
+      bomb.explodeAt = now + FUSE_FALLBACK_MS;
     }
     bomb.row = rest.row;
     bomb.col = rest.col;

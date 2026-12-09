@@ -12,7 +12,7 @@ import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, parseI16, cellKey } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
 import {
-  BOMB_FUSE_MS,
+  FUSE_FALLBACK_MS,
   BUBBLE_TIMEOUT_MS,
   DART_AUTHORITY_MS,
   KICK_AUTHORITY_MS,
@@ -174,7 +174,7 @@ describe('bomb placement validation', () => {
     const p = r.players.get(0)!;
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.tickExplosions(FUSE_FALLBACK_MS);
     expect(r.liveBombCount(0)).toBe(0);
   });
 
@@ -220,7 +220,7 @@ describe('explosions', () => {
     const p = r.players.get(0)!;
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
-    expect(r.tickExplosions(BOMB_FUSE_MS - 1)).toEqual([]);
+    expect(r.tickExplosions(FUSE_FALLBACK_MS - 1)).toEqual([]);
   });
 
   test('a bomb explodes on its fuse and reports itself', () => {
@@ -228,7 +228,7 @@ describe('explosions', () => {
     const p = r.players.get(0)!;
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
-    const fired = r.tickExplosions(BOMB_FUSE_MS);
+    const fired = r.tickExplosions(FUSE_FALLBACK_MS);
     expect(fired.map((b) => b.bombKey)).toEqual([1]);
     expect(fired[0]!.exploded).toBe(true);
   });
@@ -239,8 +239,8 @@ describe('explosions', () => {
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1, thrown: true }, 0);
     // It must not detonate at the normal fuse: it would go off mid-flight.
-    expect(r.tickExplosions(BOMB_FUSE_MS)).toEqual([]);
-    expect(r.tickExplosions(BOMB_FUSE_MS + 1000).length).toBe(1);
+    expect(r.tickExplosions(FUSE_FALLBACK_MS)).toEqual([]);
+    expect(r.tickExplosions(FUSE_FALLBACK_MS + 1000).length).toBe(1);
   });
 
   test('a chain ignites both bombs in one tick', () => {
@@ -274,7 +274,7 @@ describe('explosions', () => {
     p.row = away![0];
     p.col = away![1];
 
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.tickExplosions(FUSE_FALLBACK_MS);
     // A flame hit traps rather than kills: the victim is in a bubble and still counts as alive
     // until someone pops it or the bubble times out, so the round is not decided yet.
     expect(q.alive).toBe(true);
@@ -296,7 +296,7 @@ describe('explosions', () => {
     const p = r.players.get(0)!;
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.tickExplosions(FUSE_FALLBACK_MS);
     // The cross covers all four neighbours and the placer stands in one of them, so there is no
     // "behind the bomb" safety. Being caught means trapped, not dead: a bubble is recoverable.
     expect(p.trapped).toBe(true);
@@ -310,14 +310,14 @@ describe('explosions', () => {
     // `setStatus` already adds the flag, so no second call is needed.
     //
     // The status must be armed against the same clock the explosion runs on. This test used to
-    // arm at t=0 and detonate at BOMB_FUSE_MS, which passed only because the round never
+    // arm at t=0 and detonate at FUSE_FALLBACK_MS, which passed only because the round never
     // advanced its clock -- the shield had already expired and the hit was absorbed by
     // accident. `applyFlames` now advances it, so the assertion below is meaningful.
     const now = 1_000;
     p.loadout.setStatus('shield', 244, now);
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, now);
-    r.tickExplosions(now + BOMB_FUSE_MS);
+    r.tickExplosions(now + FUSE_FALLBACK_MS);
     expect(p.trapped).toBe(false);
     expect(p.alive).toBe(true);
     expect(p.loadout.flags.has('shield')).toBe(false); // the shield was spent
@@ -341,7 +341,7 @@ describe('explosions', () => {
       0,
     );
     const before = r.drops.boxItems.size;
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.tickExplosions(FUSE_FALLBACK_MS);
     expect(r.drops.boxItems.size).toBeLessThanOrEqual(before);
   });
 });
@@ -614,7 +614,7 @@ describe('C->S 112 kicking a bomb', () => {
     const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
     const kicked = r.kickBomb(0, { row: cell[0], col: cell[1] }, 500);
     expect(kicked).not.toBeNull();
-    expect(b.explodeAt).toBe(500 + BOMB_FUSE_MS);
+    expect(b.explodeAt).toBe(500 + FUSE_FALLBACK_MS);
     // The bomb must have moved away from the cell it was kicked from, or nothing happened.
     expect([b.row, b.col]).toEqual([kicked!.rest.row, kicked!.rest.col]);
   });
@@ -679,7 +679,7 @@ describe('box durability', () => {
     p.row = 0;
     p.col = 9;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: 0, col: 9, power: 1 }, 0);
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.tickExplosions(FUSE_FALLBACK_MS);
     expect(r.boxHpAt(0, 8)).toBe(1);
     // Still blocking: a surviving box keeps shielding the cell behind it. This box has no
     // pre-assigned drop at all, which is exactly the case the old drop-keyed blocker set missed.
@@ -732,7 +732,7 @@ describe('box durability', () => {
     // Both must actually reach the box, or the assertion below proves nothing.
     expect(one.row).toBe(0);
     expect(two.row).toBe(1);
-    r.tickExplosions(BOMB_FUSE_MS);
+    r.tickExplosions(FUSE_FALLBACK_MS);
     // Two independent blasts each touch (0,8); it must still lose exactly 1, not 2.
     expect(r.boxHpAt(0, 8)).toBe(1);
   });
@@ -874,7 +874,7 @@ describe('round clock and bubble timeout', () => {
     p.loadout.setStatus('shield', 67, now);
     const cell = freeNeighbour(p.row, p.col, r)!;
     r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, now);
-    r.tickExplosions(now + BOMB_FUSE_MS);
+    r.tickExplosions(now + FUSE_FALLBACK_MS);
     expect(p.trapped).toBe(false);
     expect(p.loadout.flags.has('shield')).toBe(false);
   });

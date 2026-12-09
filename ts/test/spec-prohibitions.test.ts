@@ -17,7 +17,7 @@ import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, cellKey, parseI16 } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
 import { USE_ACTION_DART } from '../src/game/loadout.ts';
-import { CREDIT_TTL_MS, Round, makeLoadout } from '../src/game/round.ts';
+import { CREDIT_TTL_MS, FUSE_FALLBACK_MS, Round, makeLoadout } from '../src/game/round.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 const clients: Client[] = [];
@@ -460,5 +460,24 @@ describe('C->S 142 carried-item scatter ownership', () => {
     expect(map.width).toBe(15);
     expect(r.maxDartDistance()).toBe(600);
     expect(r.maxDartDistance()).not.toBe(13 * 40);
+  });
+
+  test('the fuse is a backstop, not the bomb timer', () => {
+    // The client owns bomb timing: it sends C->S 109 with delayMs == 0 when the bomb should go
+    // off. The server's fuse only exists so a bomb whose client went silent cannot sit forever.
+    // Modelled as 2500 ms, the server detonated every bomb on its own schedule and a client that
+    // asked for a later blast was simply overruled.
+    //
+    // Spec check: all 11 occurrences of `2500` are the Game/Ghost pool stride (8 x 2500B) and
+    // there is no fuse-duration table at all. The reference uses --fuse-fallback = 3.5 s.
+    const r = roundWith();
+    const p = r.players.get(0)!;
+    const bomb = r.placeBomb({ ownerSlot: 0, row: p.row, col: p.col, clientBombId: 9 } as never, 1000);
+    expect(bomb.explodeAt - 1000).toBe(FUSE_FALLBACK_MS);
+    expect(FUSE_FALLBACK_MS).toBe(3500);
+    // A client-driven detonation still wins: 109 with delay 0 fires immediately.
+    expect(r.tickExplosions(1001).length).toBe(0);
+    r.requestDetonation(0, { bombKey: bomb.bombKey, row: bomb.row, col: bomb.col, delayMs: 0 }, 1001);
+    expect(r.tickExplosions(1002).length).toBe(1);
   });
 });
