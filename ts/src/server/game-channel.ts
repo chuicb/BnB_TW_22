@@ -877,7 +877,12 @@ export class GameChannels {
         // Death report: the dying client lists what it drops and who it thinks popped it.
         const killer = msg.reader.u8();
         const count = msg.reader.u8();
-        if (count > 64) return;
+        // Same bound as the reference (cnt > 64), plus the body-length check it also does.
+        // Without the length check a truncated packet throws from inside PacketReader instead
+        // of being dropped; the throw is caught upstream, so the difference is only the log
+        // line -- but the reference's behaviour is the one to match, and the bound is what
+        // keeps a forged count from driving a 64-entry allocation off a 3-byte body.
+        if (count > 64 || msg.reader.remaining < count * 3) return;
         const entries = Array.from({ length: count }, () => ({
           row: msg.reader.u8(),
           col: msg.reader.u8(),

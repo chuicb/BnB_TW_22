@@ -572,4 +572,5 @@ describe('C->S 142 carried-item scatter ownership', () => {
     chief.send(new PacketWriter(110, 2).u8(1).u8(1).u8(1).u8(2).u8(1).u8(0));
     expect(await guest.until(140, 400).then(() => true, () => false)).toBe(false);
   }, 25_000);
+
 });
