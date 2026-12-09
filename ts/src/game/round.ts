@@ -503,6 +503,13 @@ export class Round {
           `throw target (${throwTo.row},${throwTo.col}) != slide rest (${rest.row},${rest.col})`,
         );
       }
+      // A throw that does not leave the placement cell is not a throw: `slide_destination`
+      // returns the origin when the very first step is blocked, and without this the client
+      // could "throw" into a wall and get a placed bomb back -- the reference rejects exactly
+      // this case (`(row2, col2) == (row, col)`) before it looks at the rest cell.
+      if (throwTo.row === p.row && throwTo.col === p.col) {
+        throw new RoundError('throw target did not leave the placement cell');
+      }
       if (this.playersOn(throwTo.row, throwTo.col, p.ownerSlot)) {
         throw new RoundError('throw target has a player');
       }

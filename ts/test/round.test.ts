@@ -1336,6 +1336,26 @@ describe('thrown bombs (C->S 107 throw extension)', () => {
     }, 1000)).toThrow(/punch glove/);
   });
 
+  test('a throw that does not leave the placement cell is refused', () => {
+    // `slide_destination` returns the origin when the very first step is blocked, so a throw
+    // into a wall satisfies "target == rest" trivially. The reference rejects that case
+    // separately (`(row2, col2) == (row, col)`), because a "throw" that lands where the bomb
+    // already is makes a placed bomb out of a wall strike.
+    const g = round([0, 1], 0x2468);
+    const p = g.players.get(0)!;
+    p.loadout.punch = true;
+    // A direction whose first step is solid.
+    const blocked = [2, 0, 1, 3].find((dir) => {
+      const rest = g.slideDestination({ row: p.row, col: p.col } as PlacedBomb, dir);
+      return rest.row === p.row && rest.col === p.col;
+    });
+    expect(blocked).toBeDefined();
+    expect(() => g.placeBomb({
+      bombKey: 31, ownerSlot: 0, row: p.row, col: p.col, power: 3,
+      thrown: true, throwTo: { row: p.row, col: p.col, dir: blocked! },
+    }, 1000)).toThrow(/did not leave/);
+  });
+
   test('a destination the server slide rules do not reach is refused', () => {
     const { g, p } = thrower();
     // Claim the far side of the map: no slide from the player's cell ends there.
