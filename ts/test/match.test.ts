@@ -1765,3 +1765,43 @@ describe('the C->S 9 reply compares the client hash against the real version', (
     ch.end();
   }, 20_000);
 });
+
+describe('directory updates reach only sessions that are showing the directory', () => {
+  test('a player seated in another room is not sent S->C 85 for this one', async () => {
+    // `_lobby_viewers` requires `room_id is None`. S->C 85 updates one row of the lobby
+    // directory, and a client sitting in room B is not displaying it -- its stage-12 handler
+    // for 85 does something else entirely. The old check skipped only *this* room's members,
+    // so every room change was broadcast to every other room's occupants too.
+    const ports = await start();
+    const { cli: inRoom } = await createRoom(ports, `dirA${Date.now() % 100000}`);
+
+    // A second player creates a room of their own, then a third joins the directory and makes
+    // a room -- that creation is what would broadcast 85 to `inRoom`.
+    const dirUser = await loginToChannel(ports, `dirB${Date.now() % 100000}`);
+    dirUser.send(new PacketWriter(64, 2).u16(0));
+    dirUser.send(new PacketWriter(80, 2).u16(0));
+    await dirUser.until(78, 2000);
+
+    // Drain anything already queued on the seated player before the change happens. The 80 ms
+    // read timeout is the idle gap: any frame still in flight arrives well inside it, and
+    // whatever remains after the loop was sent later by the step under test.
+    await Bun.sleep(300);
+    for (;;) {
+      try { await inRoom.next(3, false, 250); } catch { break; }
+    }
+
+    // The lobby user (room-less) creates a room: this broadcasts S->C 85 to lobby viewers.
+    dirUser.send(new PacketWriter(75, 2).string('dir').string('').u8(0).u8(1).u8(0).u8(14).u32(0));
+    await dirUser.until(79, 2000);
+
+    // The seated player must NOT receive 85. Give the broadcast time to arrive if it would.
+    const got: number[] = [];
+    for (;;) {
+      try { got.push((await inRoom.next(3, false, 400)).opcode); } catch { break; }
+    }
+    expect(got).not.toContain(85);
+
+    inRoom.end();
+    dirUser.end();
+  }, 25_000);
+});

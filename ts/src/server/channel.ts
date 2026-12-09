@@ -1803,7 +1803,12 @@ export class ChannelDispatcher implements Dispatcher {
     for (const s of this.sessions) {
       if (s.closed || !s.lobbyReady) continue;
       if (s.world !== room.world || s.channel !== room.channel) continue;
-      if (s.roomId === room.roomId) continue;
+      // `_lobby_viewers` requires `room_id is None`: S->C 85 updates a row of the *lobby
+      // directory*, and a client seated in any room is not displaying that directory. The old
+      // check skipped only this room's own members, so a player in room B received "room A
+      // changed" for a row it cannot see -- traffic into a stage whose 85 handler does
+      // something else entirely, growing with the number of rooms.
+      if (s.roomId !== null) continue;
       roomUpdate(s, room, mask);
     }
   }
