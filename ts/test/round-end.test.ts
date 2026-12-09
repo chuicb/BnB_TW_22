@@ -179,4 +179,56 @@ describe('the room after the round ends', () => {
     // state, and a client that is never told keeps rendering a match that no longer exists.
     expect(seen).toContain(153);
   }, 20_000);
+
+  test('the post-153 rebuild arrives, in the spec order', async () => {
+    // Spec L3371: after 153 the next batch rebuilds in order --
+    //   93 (room info) -> 102 (occupants) -> 104 (occupants) -> 103 (empty) -> 104 (chief) -> 109
+    // The order is the point: 153 destroys all eight CUser objects and restores only slots 0..2,
+    // so a 102 before 93 has nowhere to land. Asserting only the set of opcodes would pass for
+    // any permutation.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'orderA');
+    const guest = await joinRoom(ports, 'orderB', roomNo);
+    ready(chief, 0);
+    ready(guest, 1);
+    await chief.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    (server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+    }).finishRound(room, 0);
+
+    expect(await chief.until(153, 3000).then(() => true, () => false)).toBe(true);
+    // The rebuild is deferred by PREPARE_SYNC_DELAY_MS (250 ms) so 153 lands first. A fixed
+    // collection window shorter than that delay sees nothing -- which is how this test first
+    // failed, with an empty tail and a misleading "expected 93, received undefined".
+    expect(await chief.until(93, 3000).then(() => true, () => false)).toBe(true);
+
+    const after: number[] = [];
+    const deadline = Date.now() + 500;
+    while (Date.now() < deadline) {
+      let pkt;
+      try {
+        pkt = await chief.next(3, false, 150);
+      } catch {
+        break;
+      }
+      after.push(pkt.opcode);
+    }
+    const i102 = after.indexOf(102);
+    const i104 = after.lastIndexOf(104);
+    const i103 = after.indexOf(103);
+    const i109 = after.lastIndexOf(109);
+    // Occupants before empty slots before the map announcement.
+    expect(i102).toBeGreaterThanOrEqual(0);
+    expect(i104).toBeGreaterThan(i102);
+    if (i103 >= 0) expect(i103).toBeGreaterThan(i102);
+    if (i109 >= 0) expect(i109).toBeGreaterThan(i104);
+
+    chief.end();
+    guest.end();
+  }, 25_000);
 });
