@@ -1439,16 +1439,33 @@ export class ChannelDispatcher implements Dispatcher {
     const room = this.roomOf(session);
     if (room === null) return;
     if (room.chiefUid === session.uid && !room.started) {
-      room.mapId = mapId;
-      room.group = group;
-      const name = this.cfg.mapNameById?.(mapId);
-      if (name !== undefined) room.mapName = name;
-      // The clamp runs *before* the S->C 109 below unlocks the map button, so the member flags
-      // carrying the new colour are already on the wire when the client redraws.
-      this.clampTeamsToMap(room);
-      this.refreshPlayerCap(room);
+      // Two conditions the reference applies before the map is adopted (emu_server.py:2211,
+      // 2215-2217): the id must name a map the server has, and the room must still fit on it. A
+      // rejected selection is silent on the C->S side -- the room keeps its map -- but the S->C 109
+      // below still goes out, because the client has locked its map button on the old map and only
+      // 109 unlocks it. Echoing an unvalidated id would leave the room pointing at a map id that
+      // does not exist, so the unvalidated case must not touch `room` at all.
+      const resolveName = this.cfg.mapNameById;
+      const name = resolveName?.(mapId);
+      const known = resolveName === undefined || name !== undefined;
+      const meta = name === undefined ? undefined : this.cfg.mapByName?.(name);
+      // No metadata (assets absent) means the cap is unknown, not that the map is unusable.
+      const fits = meta === undefined || room.size <= meta.spawns;
+      if (known && fits) {
+        room.mapId = mapId;
+        room.group = group;
+        if (name !== undefined) room.mapName = name;
+        // The clamp runs *before* the S->C 109 below unlocks the map button, so the member flags
+        // carrying the new colour are already on the wire when the client redraws.
+        this.clampTeamsToMap(room);
+        this.refreshPlayerCap(room);
+        this.broadcastRoomUpdate(room, ROOM_MASK.map);
+      } else {
+        this.log(`[${session.peer}] op87 rejected map=${mapId}: ${known ? 'over cap' : 'unknown id'}`);
+      }
+    } else {
+      // Not the chief, or the round already started: the room is unchanged, but 109 still replies.
     }
-    this.broadcastRoomUpdate(room, ROOM_MASK.map);
     for (const m of room.all()) {
       m.session.send(new PacketWriter(109, S2C_MODE).u16(room.mapId).u32(room.group));
     }
@@ -1464,6 +1481,15 @@ export class ChannelDispatcher implements Dispatcher {
    * Keep a colour that still fits; reassign round-robin otherwise. Clamping everything to 0 would
    * put the whole room on one team and make the match unplayable. Affected members get S->C 104,
    * and 87 relies on it arriving before its S->C 109 (emu_server.py:2228-2236).
+   *
+   * The round-robin counter runs over `room.all()` (slot order). The reference iterates
+   * `room.members.values()`, which is *insertion* order, and a slot that is vacated and retaken is
+   * re-appended at the end -- so for a room where slot 0 rejoined after slots 1 and 2, its counter
+   * visits 1, 2, 0 while this visits 0, 1, 2. Concretely, moving from an 8-colour FFA room to a
+   * 2-team map with slots {0,1,2} and slot 2 out of range puts slot 2 on team 1 there and team 0
+   * here. Neither is specified: the spec only requires that colours end up in range, and both do.
+   * Slot order is kept because it is deterministic and matches how the initial colour was assigned
+   * (`slot % teams`), so a clamp never moves a player off the team their slot implies.
    */
   /**
    * Refresh the room's player cap from the map it is now on.

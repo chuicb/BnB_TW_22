@@ -107,4 +107,78 @@ describe('switching to a team map', () => {
     expect(new Set([teamOf(0), teamOf(1)]).size).toBe(2);
     void guest;
   }, 25_000);
+
+  test('the round-robin counter advances over members that keep their colour', async () => {
+    // emu_server.py:2230 is `for idx, m in enumerate(room.members.values())`: enumerate counts every
+    // member, so a member whose colour already fits still consumes a turn. An implementation that
+    // only counted members it actually reassigned would give slots 1 and 2 the colours 0 and 1
+    // instead of 1 and 0. Slot 0 is the positive control -- it fits, so it must keep colour 0.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'rc0');
+    const guest1 = await joinRoom(ports, 'rc1', roomNo);
+    const guest2 = await joinRoom(ports, 'rc2', roomNo);
+    const room = [...(server!.channelDispatcher as unknown as { lobby: { all(): Room[] } }).lobby.all()][0]!;
+
+    room.memberAt(0)!.team = 0; // in range for a 2-team map: must not move
+    room.memberAt(1)!.team = 5; // out of range
+    room.memberAt(2)!.team = 5; // out of range
+
+    chief.send(new PacketWriter(87, 2).u16(7).u32(0));
+    for (;;) {
+      const pkt = await chief.next(3, false, 3000);
+      if (pkt.opcode === 109) break;
+    }
+
+    expect(room.memberAt(0)!.team).toBe(0);
+    expect(room.memberAt(1)!.team).toBe(1); // idx 1 % 2, not 0
+    expect(room.memberAt(2)!.team).toBe(0); // idx 2 % 2
+    void guest1;
+    void guest2;
+  }, 25_000);
+
+  test('an unknown map id or one over the player cap is refused but still answered', async () => {
+    // emu_server.py:2211 gates on `map_id in self.valid_map_ids`, and :2215-2217 refuses a map the
+    // room no longer fits on. In both cases the room keeps its map, yet S->C 109 still goes out --
+    // the client locked its map button waiting for it (":2210 MUST always reply 109!"). Getting this
+    // wrong either desyncs the button or points the room at a map id that does not exist.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'rj0');
+    await joinRoom(ports, 'rj1', roomNo);
+    const room = [...(server!.channelDispatcher as unknown as { lobby: { all(): Room[] } }).lobby.all()][0]!;
+    const before = { id: room.mapId, name: room.mapName };
+
+    const mapOf109 = async () => {
+      for (;;) {
+        const pkt = await chief.next(3, false, 3000);
+        if (pkt.opcode === 109) return new PacketReader(pkt.payload, 3).u16();
+      }
+    };
+
+    // Positive control: 0 is a real id and must be adopted, so a handler that refuses everything
+    // would fail here rather than passing the two rejections below by accident.
+    chief.send(new PacketWriter(87, 2).u16(0).u32(0));
+    expect(await mapOf109()).toBe(0);
+    expect(room.mapId).toBe(0);
+
+    // An id far outside the table. The room must keep map 0 and 109 must echo 0, not the bogus id.
+    chief.send(new PacketWriter(87, 2).u16(9999).u32(0));
+    expect(await mapOf109()).toBe(0);
+    expect(room.mapId).toBe(0);
+    expect(room.mapName).toBeDefined();
+
+    // Over cap: id 23 (Camp06) seats four, and a room with five members no longer fits on it. The
+    // update must not go out and the map must not change -- refilling past the cap is what lets a
+    // fifth player reach a load screen the map cannot seat. 109 still answers.
+    for (const nick of ['rj2', 'rj3', 'rj4']) await joinRoom(ports, nick, roomNo);
+    expect(room.size).toBe(5);
+    chief.send(new PacketWriter(87, 2).u16(23).u32(0));
+    expect(await mapOf109()).toBe(0);
+    expect(room.mapId).toBe(0);
+    // Positive control on the same room state: a map that does seat five (id 7, Bula00) is adopted,
+    // so the refusal above is the cap and not a handler that stopped responding.
+    chief.send(new PacketWriter(87, 2).u16(7).u32(0));
+    expect(await mapOf109()).toBe(7);
+    expect(room.mapId).toBe(7);
+    expect(before.name).toBeDefined();
+  }, 25_000);
 });
