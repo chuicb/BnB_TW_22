@@ -126,6 +126,15 @@ export const MAX_POOL_IDX = 249;
 export const CREDIT_TTL_MS = 2000;
 
 /**
+ * `winner()` sentinel meaning "decided, but nobody won".
+ *
+ * A mutual wipeout (both players in a bubble when it pops) is a draw: the round is over, and no
+ * team may be credited. Distinct from `null`, which means the round is still running. Negative
+ * because every real winner is a slot number or a `team & 0x1F`, so it can never collide.
+ */
+export const DRAW = -1;
+
+/**
  * How long an exploded bomb is kept so a late retransmit re-acks instead of cloning it.
  *
  * The reference's `prune_dead_bombs(grace=5.0)`: `sub_4E8AEF` re-flushes unacked predictions
@@ -1316,15 +1325,18 @@ export class Round {
    */
   winner(): number | null {
     const alive = [...this.players.values()].filter((p) => p.alive);
+    // Three outcomes, and the middle one is easy to lose: `null` means "not decided yet",
+    // `DRAW` means "decided, nobody won". Returning null for a mutual wipeout leaves the round
+    // running forever with no players in it; returning a team number invents a winner. -1 is
+    // safe as a sentinel because `effective_team` is a slot or `team & 0x1F`, never negative.
     if (this.teamMode) {
-      // `<= 1` on purpose: zero surviving teams is a draw, not "still running".
       const teams = new Set(alive.map((p) => p.team));
       if (teams.size > 1) return null;
-      if (teams.size === 0) return -1;
+      if (teams.size === 0) return DRAW;
       return [...teams][0]!;
     }
     if (alive.length > 1) return null;
-    if (alive.length === 0) return -1;
+    if (alive.length === 0) return DRAW;
     return alive[0]!.team;
   }
 

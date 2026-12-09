@@ -16,6 +16,7 @@
  */
 import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.ts';
 import {
+  DRAW,
   MAX_POOL_IDX,
   makeLoadout,
   Round,
@@ -786,7 +787,9 @@ export class GameChannels {
     this.deps.log(
       winner === null
         ? `[room ${room.roomId}] round over, no winner`
-        : `[room ${room.roomId}] round over, winner team ${winner}`,
+        : winner === DRAW
+          ? `[room ${room.roomId}] round over, draw (nobody survived)`
+          : `[room ${room.roomId}] round over, winner team ${winner}`,
     );
   }
 

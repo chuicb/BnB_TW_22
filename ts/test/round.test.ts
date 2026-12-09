@@ -21,6 +21,7 @@ import {
   RoundError,
   type PlacedBomb,
   makeLoadout,
+  DRAW,
 } from '../src/game/round.ts';
 import { PlayerLoadout, USE_ACTION_REMOTE_BOMB, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
 
@@ -493,7 +494,26 @@ describe('round outcome', () => {
   test('both dying at once is a draw, not a win', () => {
     const r = round([0, 1]);
     for (const p of r.players.values()) p.alive = false;
-    expect(r.winner()).toBe(-1);
+    // DRAW, not null: null means "still running" and would leave a round with no players in it
+    // never resolving. The numeric value was already -1 and already tested; naming it is what
+    // stops a future `winner !== null` from reading -1 as a real team.
+    expect(r.winner()).toBe(DRAW);
+    expect(DRAW).toBe(-1);
+    expect(r.winner()).not.toBeNull();
+  });
+
+  test('a team-mode wipeout is a draw rather than a team win', () => {
+    // Same sentinel on the team path, which takes a different branch: zero surviving teams must
+    // not fall through to `[...teams][0]`.
+    // Bula21 is a real 2-team map (raw[2] == 2), so `teamMode` is true from the map rather than
+    // from a mutable flag -- it is a getter derived from `map.mapMode`, not a settable field.
+    const r = round([0, 1], 0x12345678, bula);
+    expect(r.teamMode).toBe(true);
+    for (const p of r.players.values()) p.alive = false;
+    expect(r.winner()).toBe(DRAW);
+    // One team left is still a normal win, so the sentinel has not swallowed that case.
+    r.players.get(0)!.alive = true;
+    expect(r.winner()).toBe(r.players.get(0)!.team);
   });
 
   test('a revive restores stats but a new round needs a fresh loadout', () => {
