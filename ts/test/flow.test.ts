@@ -54,6 +54,42 @@ describe('login -> redirect', () => {
     c.end();
   });
 
+  test('the registration dialog gets an answer on every form', async () => {
+    // C->S 3/4/12 drive the "create account" dialog, which blocks until the matching S->C 5/6
+    // arrives. None of the three were handled, so the dialog never resolved -- the user saw a
+    // dead window and no log line beyond "not handled by the login stage".
+    const ports = await start({});
+    const c = await stageAandB(ports.loginPort);
+
+    // C->S 3 NewUser_CheckId: str accountId -> S->C 5, 0 = free.
+    c.send(new PacketWriter(3, 2).string('newbie1'));
+    expect(new PacketReader((await c.until(5)).pkt.payload, 3).u8()).toBe(0);
+
+    // A check must NOT reserve the name: querying availability would otherwise consume it.
+    expect(server!.database.query('SELECT COUNT(*) AS n FROM accounts WHERE account = ?').get('newbie1'))
+      .toEqual({ n: 0 });
+
+    // C->S 4 NewUser_RegisterSubmit: 5 x str -> S->C 6, 0 = ok.
+    c.send(new PacketWriter(4, 2).string('newbie2').string('secret').string('')
+      .string('').string(''));
+    expect(new PacketReader((await c.until(6)).pkt.payload, 3).u8()).toBe(0);
+
+    // Submitting reserves the row, so the id is usable at the next login.
+    expect(server!.database.query('SELECT COUNT(*) AS n FROM accounts WHERE account = ?').get('newbie2'))
+      .toEqual({ n: 1 });
+
+    // C->S 12 Login_RegisterAccount: u8 1 + 5 x str + 2 x u32 -> S->C 6.
+    c.send(new PacketWriter(12, 2).u8(1).string('newbie3').string('a').string('b')
+      .string('c').string('d').u32(0).u32(0));
+    expect(new PacketReader((await c.until(6)).pkt.payload, 3).u8()).toBe(0);
+
+    // An id that filters down to nothing is a failure, not an account named "".
+    c.send(new PacketWriter(4, 2).string('\x01\x02').string('').string('')
+      .string('').string(''));
+    expect(new PacketReader((await c.until(6)).pkt.payload, 3).u8()).toBe(2);
+    c.end();
+  });
+
   test('the redirect creates exactly one redeemable ticket', async () => {
     const ports = await start({});
     const c = await stageAandB(ports.loginPort);

@@ -108,6 +108,10 @@ export class BnbServer {
       redirectPort: cfg.channelPort,
       channels: channels.map((c) => ({ name: c.name, world: c.world, capacity: c.capacity, population: 0 })),
       log: this.log,
+      // Registration reserves the row so the id keeps one uid from the moment it is created.
+      ensureAccount: (account) => {
+        this.accounts.ensure(account, account, Math.floor(Date.now() / 1000));
+      },
       // Issuing a ticket is the login server's only durable side effect.
       issueTicket: (account, uid, nick, world, channel) => {
         this.tickets.set(ChannelDispatcher.ticketKey(account, uid), {

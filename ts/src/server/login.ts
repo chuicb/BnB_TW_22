@@ -48,6 +48,14 @@ export interface LoginConfig {
   ) => void;
   readonly now?: () => number;
   readonly ticketTtlSec?: number;
+  /**
+   * Reserve the account row for a freshly registered id.
+   *
+   * The reference calls `profile_for(clean)` at this point so the id keeps one uid across the
+   * later login. Without the equivalent, a registered account is only usable if some other
+   * path happens to create it first -- the dialog reports success and then login fails.
+   */
+  readonly ensureAccount?: (account: string) => void;
 }
 
 export interface ChannelEntry {
@@ -121,6 +129,49 @@ export class LoginDispatcher implements Dispatcher {
           session.account = fallback || `webuser_${session.uid || 'anon'}`;
         }
         this.sendLoginSuccess(session);
+        return;
+      }
+
+      case 3:
+      case 4:
+      case 12: {
+        // Registration: the dialog blocks until the matching result arrives, so an unhandled
+        // opcode leaves the user staring at a dead "create account" window forever.
+        //
+        //   C->S 3  NewUser_CheckId        str accountId [, u8]     -> S->C 5 (0 free, 1 taken)
+        //   C->S 4  NewUser_RegisterSubmit 5 x str + u8             -> S->C 6 (0 ok, 1 taken, 2 fail)
+        //   C->S 12 Login_RegisterAccount  u8 1 + 5 x str + 2 x u32 -> S->C 6
+        //
+        // The first string in each form is the account id; the remaining four are display
+        // fields this server does not store. Only printable ASCII survives, and an id that
+        // filters down to nothing is a failure rather than an account named "".
+        let account = '';
+        try {
+          if (opcode === 3) {
+            if (r.remaining > 0) account = r.string().trim().slice(0, 32);
+          } else {
+            if (opcode === 12 && r.remaining > 0) r.u8(); // leading 1
+            for (let i = 0; i < 5; i++) {
+              if (r.remaining === 0) break;
+              const v = r.string().trim().slice(0, 32);
+              if (account === '') account = v;
+            }
+          }
+        } catch {
+          session.send(new PacketWriter(opcode === 3 ? 5 : 6, S2C_MODE).u8(2));
+          return;
+        }
+        const clean = [...account].filter((c) => c >= ' ' && c < '\x7f').join('').slice(0, 32);
+        if (clean === '') {
+          this.log(`[${session.peer}] C->S ${opcode} registration rejected: empty/invalid account`);
+          session.send(new PacketWriter(opcode === 3 ? 5 : 6, S2C_MODE).u8(2));
+          return;
+        }
+        // C->S 3 is only a *check*: it must not create the account, or every abandoned
+        // "is this name free?" query would reserve it.
+        if (opcode !== 3) this.cfg.ensureAccount?.(clean);
+        this.log(`[${session.peer}] C->S ${opcode} registration acct=${JSON.stringify(clean)} code=0`);
+        session.send(new PacketWriter(opcode === 3 ? 5 : 6, S2C_MODE).u8(0));
         return;
       }
 
