@@ -901,4 +901,36 @@ describe('round clock and bubble timeout', () => {
     expect(r.expireBubbles(1 + BUBBLE_TIMEOUT_MS)).toEqual([0]);
     expect(r.winner()).toBe(r.players.get(1)!.team);
   });
+
+  test('a touch-rescue reaches 64 px, not two whole cells', () => {
+    // The reference compares pixels: max(abs(dx), abs(dy)) <= 64. This constant used to be
+    // 2 cells with the comment "64 px / 40, rounded up" -- and 64/40 rounds to 1.6, so two
+    // cells is 80 px. The difference is exactly one diagonal step a rescuer cannot take.
+    // Built by hand rather than with the helper, because the helper assigns team = slot & 7
+    // and this test needs two players on the *same* team -- team is one of the five conditions
+    // and this test is about the sixth (distance).
+    const r = new Round({
+      map,
+      itemSeed: 0x12345678,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: 0, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+    const victim = r.players.get(0)!;
+    const rescuer = r.players.get(1)!;
+    victim.trapped = true;
+
+    // Two columns apart is 80 px: out of reach, and the old value said it was fine.
+    rescuer.row = victim.row;
+    rescuer.col = victim.col + 2;
+    expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toMatchObject({ ok: false });
+    expect(victim.trapped).toBe(true);
+
+    // One column plus one row skew is still 40 px on the Chebyshev metric: in reach.
+    rescuer.col = victim.col + 1;
+    rescuer.row = victim.row + 1;
+    expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toMatchObject({ ok: true });
+    expect(victim.trapped).toBe(false);
+  });
 });

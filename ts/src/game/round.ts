@@ -115,8 +115,20 @@ export const CREDIT_TTL_MS = 2000;
 /** An enemy pop is only credited within this Chebyshev distance, in cells (96 px / 40). */
 export const KILL_REACH_CELLS = 2;
 
-/** A teammate touch-rescue reaches this far, in cells (64 px / 40, rounded up). */
-export const RESCUE_REACH_CELLS = 2;
+/**
+ * A teammate touch-rescue reaches this far, in pixels.
+ *
+ * The reference compares pixel positions directly (`max(abs(dx), abs(dy)) <= 64`) against the
+ * rescuer's reported position. This used to be 2 *cells* with the comment "64 px / 40, rounded
+ * up" -- but 64/40 is 1.6, and rounding it up to 2 widened the reach to 80 px. A quarter more
+ * reach than the client believes it has is a rescue the client never offered.
+ *
+ * Kept in pixels so no conversion can round again; callers scale by CELL_SIZE_PX.
+ */
+export const RESCUE_REACH_PX = 64;
+
+/** Cell size used to convert the pixel reach above. */
+const CELL_SIZE_PX = 40;
 
 /** A drill is one hit per this interval, matching the client's own animation gate. */
 export const DRILL_INTERVAL_MS = 200;
@@ -591,7 +603,8 @@ export class Round {
       const valid =
         r !== undefined && r.alive && !r.trapped && rescuer !== slot &&
         r.team === player.team &&
-        Math.max(Math.abs(r.row - player.row), Math.abs(r.col - player.col)) <= RESCUE_REACH_CELLS;
+        Math.max(Math.abs(r.row - player.row), Math.abs(r.col - player.col)) * CELL_SIZE_PX
+          <= RESCUE_REACH_PX;
       if (!valid) return { ok: false, reason: 'rescuer is not a valid teammate in reach' };
     }
     player.trapped = false;
