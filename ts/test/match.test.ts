@@ -642,6 +642,40 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     guest.end();
   });
 
+  test('leaving mid-round releases that slot\'s items and bombs', async () => {
+    // The reference's `leave_room` releases `picked_owner`, live bombs, `active_credits`,
+    // `pre_deducted` and every rate-limit key, because all of them are keyed by *slot* number.
+    // Without it a player who rejoins into the same slot inherits the previous holder's items,
+    // and a bomb nobody owns stays in the pool and still explodes.
+    const { chief, guest, round } = await twoUp('leaveRelease');
+    const g = round.players.get(0)!;
+    const cat = (server!.games as unknown as { deps: { catalog: ItemCatalog } }).deps.catalog;
+    round.drops.groundItems.set(cellKey(g.row, g.col), { instId: 80, typeId: 1 });
+    round.pickupAt(0, cat, cat.ships, 0, { instId: 80, typeId: 1 });
+    expect(round.ownerOfPoolItem(80)).toBe(0);
+    let cell: [number, number] | undefined;
+    for (let row = 0; row < round.map.height && cell === undefined; row += 1) {
+      for (let col = 0; col < round.map.width && cell === undefined; col += 1) {
+        if (Math.abs(row - g.row) + Math.abs(col - g.col) !== 1) continue;
+        if (round.canScatterTo(row, col)) cell = [row, col];
+      }
+    }
+    expect(cell).toBeDefined();
+    round.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell![0], col: cell![1], power: 1 }, 0);
+
+    // The *chief* leaves, not the guest: with only two players, removing one drops the survivor
+    // count to 1 and the round is abandoned -- which tears `g.round` down and would make the
+    // assertions below measure the teardown instead of the release.
+    chief.send(new PacketWriter(78, 2));
+    await Bun.sleep(300);
+
+    expect(round.ownerOfPoolItem(80)).toBeNull();
+    expect(round.bombsAt(cell![0], cell![1]).length).toBe(0);
+    expect(round.players.has(0)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
   test('act 12 rescues by effective_team, not by outfit colour', async () => {
     // On an FFA map (`Map/*` raw[2] == 1, which is Village00) the team byte is only the outfit
     // colour (sub_4D4434). Two same-coloured strangers are still enemies in the match, and

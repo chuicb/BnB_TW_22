@@ -590,7 +590,13 @@ export class GameChannels {
         if (m.session === session) continue;
         ghostDissolve(m.session, slot);
       }
-      round.players.delete(slot);
+      // Not a bare `players.delete`: every per-slot structure is keyed by slot number, so the
+      // next player to take this slot would inherit the departing one's pool ownership, live
+      // bombs and cooldowns. `leave_room` releases all of them for that reason.
+      round.releaseSlot(slot);
+      for (const [key, auth] of [...g.bombAuthority]) {
+        if (auth.lastKicker === slot) g.bombAuthority.delete(key);
+      }
       // Two different things look like "the round is over" and the reference keeps them apart
       // (emu_server.py:4806 vs 2509). Not enough players left to continue is an *abandonment*,
       // not a win: the survivor never beat anyone. `allowSolo` suppresses the abandonment check

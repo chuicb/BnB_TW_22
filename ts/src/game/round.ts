@@ -952,6 +952,44 @@ export class Round {
     return expired;
   }
 
+  /**
+   * Release every per-slot structure a departing player held.
+   *
+   * `leave_room` (emu_server.py L4752-4785) does this for exactly one reason, and it is the
+   * reason a slot number is a dangerous key: every one of these maps is keyed by `slot`, so the
+   * next player to occupy that slot *inherits* whatever the previous holder left behind. The
+   * concrete harm is pool ownership -- `pickedOwner` grants C->S 142 permission by slot number,
+   * so a newcomer to slot 3 could scatter an item the old slot 3 was carrying, and the real
+   * owner can never reclaim it. Bombs are the other visible one: a live bomb still counts
+   * against the pool and still explodes.
+   *
+   * Returns the pool instances that were released, so a caller can report them if it wants to.
+   */
+  releaseSlot(slot: number): number[] {
+    this.players.delete(slot);
+    const released: number[] = [];
+    for (const [instId, owner] of [...this.pickedOwner]) {
+      if (owner.slot === slot) {
+        this.pickedOwner.delete(instId);
+        released.push(instId);
+      }
+    }
+    for (const [key, bomb] of [...this.bombs]) {
+      if (bomb.ownerSlot === slot) this.bombs.delete(key);
+    }
+    for (const [requestKey, bomb] of [...this.bombsByRequest]) {
+      if (bomb.ownerSlot === slot) this.bombsByRequest.delete(requestKey);
+    }
+    this.lastDrillAt.delete(slot);
+    this.lastPushAt.delete(slot);
+    this.greenDevilUntil.delete(slot);
+    // Keyed `"slot:typeId"` rather than by slot, so it needs a prefix sweep.
+    for (const key of [...this.preDeducted.keys()]) {
+      if (key.startsWith(`${slot}:`)) this.preDeducted.delete(key);
+    }
+    return released;
+  }
+
   /** Slots still alive, in slot order. The reference's `alive_slots()`. */
   aliveSlots(): number[] {
     return [...this.players.values()].filter((p) => p.alive).map((p) => p.slot).sort((a, b) => a - b);
@@ -1159,7 +1197,6 @@ export class Round {
     return true;
   }
 
-  /** Death releases pool ownership only; stats are untouched (see `releaseItem`). */
   /**
    * Drop everything the dying player was carrying, then clear the held active item.
    *

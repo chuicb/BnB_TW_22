@@ -1718,3 +1718,44 @@ describe('act=4 death drop reconciles the client report with the pool', () => {
     expect(r.ownerOfPoolItem(54)).toBe(0);   // RedDevil stays with the dead player's pool entry
   });
 });
+
+describe('a departing player releases every per-slot structure', () => {
+  test('a new occupant of the same slot inherits no pool ownership', () => {
+    // `leave_room` releases `picked_owner`, live bombs, `active_credits`, `pre_deducted` and the
+    // rate-limit keys, because all of them are keyed by *slot*. A bare `players.delete` leaves
+    // them behind, so whoever takes that slot next inherits the previous holder's items --
+    // including C->S 142 authority, which is granted by slot number alone.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const drop = { instId: 61, typeId: 7 };
+    r.drops.groundItems.set(cellKey(p.row, p.col), drop);
+    expect(r.pickupAt(0, catalog, ships, 0, { instId: 61, typeId: 7 })).not.toBeNull();
+    expect(r.ownerOfPoolItem(61)).toBe(0);
+
+    const released = r.releaseSlot(0);
+    expect(released).toEqual([61]);
+    expect(r.ownerOfPoolItem(61)).toBeNull();
+    expect(r.players.has(0)).toBe(false);
+  });
+
+  test('a departing slot takes its live bombs with it', () => {
+    // A bomb left behind still counts against the pool and still explodes; the reference drops
+    // it from `room.bombs` on leave.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    expect(r.bombsAt(cell[0], cell[1]).length).toBe(1);
+    r.releaseSlot(0);
+    expect(r.bombsAt(cell[0], cell[1]).length).toBe(0);
+    expect(b.exploded).toBe(false);   // dropped, not detonated
+  });
+
+  test('the GreenDevil window and cooldowns do not survive a leave', () => {
+    const r = round([0, 1]);
+    r.grantGreenDevil(0, 1000);
+    expect(r.hasGreenDevil(0, 1200)).toBe(true);
+    r.releaseSlot(0);
+    expect(r.hasGreenDevil(0, 1200)).toBe(false);
+  });
+});
