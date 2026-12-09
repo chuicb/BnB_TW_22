@@ -137,6 +137,9 @@ export class BnbServer {
             spawns: m.spawns.length,
           };
         };
+    const lobbyResources = assets === null || assets === undefined
+      ? undefined
+      : assets.lobbyResources;
     const mapNameById = assets === null || assets === undefined
       ? undefined
       : (mapId: number): string | undefined => assets.names()[mapId];
@@ -170,6 +173,7 @@ export class BnbServer {
       },
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
+      ...(lobbyResources === undefined ? {} : { lobbyResources }),
       ...(mapNameById === undefined ? {} : { mapNameById }),
       ...(mapIdByName === undefined ? {} : { mapIdByName }),
       ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),

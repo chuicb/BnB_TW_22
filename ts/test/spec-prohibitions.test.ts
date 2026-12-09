@@ -935,3 +935,56 @@ describe('cash items reach the round and survive a spend', () => {
     guest.end();
   }, 30_000);
 });
+
+describe('lobby resources are advertised and served', () => {
+  test('S->C 16 carries the real version of each resource, not zero', async () => {
+    const ports = await start();
+    const cli = await loginToChannel(ports, 'res0');
+    clients.push(cli);
+    // S->C 16 was already consumed during login; the harness keeps every frame, so read it
+    // back rather than waiting for a second copy that is never sent.
+    const pkt = cli.received.find((p) => p.opcode === 16);
+    if (pkt === undefined) throw new Error('S->C 16 never arrived');
+    const r = new PacketReader(pkt.payload, 3);
+    r.u8(); r.u8();          // world, v2
+    r.u32(); r.u32();        // v6, v7
+    const fx = r.u32();
+    const st = r.u32();
+    const pm = r.u32();
+
+    // stringtable.ini ships in this repository, so its version must be a real Adler-32.
+    // The other two files are absent, and the reference's fallback is an empty table at 0 --
+    // that 0 is a correct value for an empty payload, not a hardcoded placeholder.
+    expect(st).toBe(2120240403);
+    expect(fx).toBe(0);
+    expect(pm).toBe(0);
+
+    cli.end();
+  }, 30_000);
+
+  test('each resource pull is answered, and the stringtable payload decodes', async () => {
+    const ports = await start();
+    const cli = await loginToChannel(ports, 'res1');
+    clients.push(cli);
+
+    // C->S 278 -> S->C 200 (bare SmartStream, no hasUpdate byte).
+    cli.send(new PacketWriter(278, 2));
+    const { pkt } = await cli.until(200, 3000);
+    // `smartstream()` on the reader handles the outer u32 length prefix and its scalar XOR;
+    // hand-slicing to the 0x18 magic instead is wrong for every mode but 0.
+    const pay = new PacketReader(pkt.payload, 3).smartstream();
+    expect(pay.length).toBe(9801);
+
+    // The two absent files still get a well-formed empty table, so the client stops waiting
+    // rather than blocking on a resource it asked for and will never receive.
+    cli.send(new PacketWriter(276, 2));
+    const fx = await cli.until(193, 3000);
+    expect(new PacketReader(fx.pkt.payload, 3).smartstream().length).toBe(2);
+
+    cli.send(new PacketWriter(281, 2));
+    const pm = await cli.until(210, 3000);
+    expect(new PacketReader(pm.pkt.payload, 3).smartstream().length).toBe(2);
+
+    cli.end();
+  }, 30_000);
+});

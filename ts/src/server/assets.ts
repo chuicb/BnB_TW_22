@@ -13,10 +13,31 @@ import { Archive } from '../game/archive.ts';
 import { BomberCatalog, ItemCatalog } from '../game/items.ts';
 import { buildTemplates, parseI16, type MapData } from '../game/map.ts';
 import { parseMapGroups, type MapGroup } from '../game/mapgroup.ts';
-import { readFileSync as nodeReadFileSync } from 'node:fs';
+import {
+  adler32Bnb, smartstreamDecodeInner, ssi1Decode,
+} from '../wire/smartstream.ts';
+import { existsSync, readFileSync as nodeReadFileSync } from 'node:fs';
 
 export interface GameAssetsInit {
   archive: Archive;
+}
+
+/**
+ * The three lobby resources the client pulls with C->S 276/278/281.
+ *
+ * Each entry is the decompressed SmartStream payload and the version dword the client is told
+ * about in S->C 16. The version is the Adler-32 of the *decoded payload*, which is why it must
+ * be computed rather than held as a constant: a client whose cached copy has a different version
+ * is supposed to re-pull, and a hardcoded 0 tells every client it is already current.
+ */
+/** A minimal well-formed empty SmartStream table: u16 count = 0. */
+export const EMPTY_U16_TABLE = new Uint8Array([0, 0]);
+
+export interface LobbyResource {
+  /** The decompressed SmartStream payload, sent verbatim inside S->C 193/200/210. */
+  readonly payload: Uint8Array;
+  /** Adler-32 of the decoded payload; the `+20` version dword carried by S->C 16. */
+  readonly version: number;
 }
 
 export class GameAssets {
@@ -49,8 +70,27 @@ export class GameAssets {
   static open(root: string): GameAssets {
     const idx = readFileSync(`${root}/Fx.idx`);
     const idd = readFileSync(`${root}/Fx.idd`);
-    return new GameAssets(Archive.fromBytes('Fx', idx, idd));
+    const assets = new GameAssets(Archive.fromBytes('Fx', idx, idd));
+    assets.lobbyResources = loadLobbyResources(root);
+    return assets;
   }
+
+  /**
+   * The C->S 276/278/281 payloads, or the empty tables when the files are absent.
+   *
+   * Assigned after construction rather than inside it so `fromArchive` (used by tests that
+   * already have an archive in memory) keeps working without a directory to read. Absent files
+   * are not an error: this repository ships `stringtable.ini` but not `fxstock.ini` or
+   * `packagemap.ini`, and the reference falls back to a minimal well-formed empty table for
+   * exactly that case. Sending nothing at all would leave the client waiting on a pull it
+   * asked for.
+   */
+  lobbyResources: { fxstock: LobbyResource; stringtable: LobbyResource; packagemap: LobbyResource } =
+    {
+      fxstock: { payload: EMPTY_U16_TABLE, version: 0 },
+      stringtable: { payload: EMPTY_U16_TABLE, version: 0 },
+      packagemap: { payload: EMPTY_U16_TABLE, version: 0 },
+    };
 
   static fromArchive(archive: Archive): GameAssets {
     return new GameAssets(archive);
@@ -110,4 +150,41 @@ function readFileSync(path: string): Uint8Array {
   const bytes = nodeReadFileSync(path);
   if (bytes.length === 0) throw new Error(`asset file missing or empty: ${path}`);
   return new Uint8Array(bytes);
+}
+
+/**
+ * Decode one resource file, or fall back to the empty table.
+ *
+ * Three container shapes, matching the reference's `load_local_payload`: `ssi1` (checksummed
+ * SmartStream), a bare `0x18` SmartStream, or raw bytes. The version dword is always the
+ * Adler-32 of the decoded payload, which is what the client compares against its own cached
+ * copy -- so it is computed, never stored.
+ */
+function loadOneResource(root: string, name: string): LobbyResource {
+  const path = `${root}/${name}`;
+  if (!existsSync(path)) return { payload: EMPTY_U16_TABLE, version: 0 };
+  const blob = new Uint8Array(readFileSync(path));
+  let payload: Uint8Array;
+  if (blob.length >= 4 && blob[0] === 0x73 && blob[1] === 0x73 && blob[2] === 0x69 && blob[3] === 0x31) {
+    payload = ssi1Decode(blob);
+  } else if (blob[0] === 0x18) {
+    payload = smartstreamDecodeInner(blob).payload;
+  } else {
+    payload = blob;
+  }
+  // The version dword is the Adler-32 of the *decoded* payload (sub_6984C0 caches it at +20).
+  // It is NOT the checksum stored at offset 4 of an ssi1 file: that one covers the encoded
+  // stream and differs. Measured on stringtable.ini: decoded-payload Adler-32 = 2120240403,
+  // ssi1 header dword = 1147386057, and S->C 16 must carry the former.
+  return { payload, version: adler32Bnb(0, payload) >>> 0 };
+}
+
+function loadLobbyResources(root: string): {
+  fxstock: LobbyResource; stringtable: LobbyResource; packagemap: LobbyResource;
+} {
+  return {
+    fxstock: loadOneResource(root, 'fxstock.ini'),
+    stringtable: loadOneResource(root, 'stringtable.ini'),
+    packagemap: loadOneResource(root, 'packagemap.ini'),
+  };
 }

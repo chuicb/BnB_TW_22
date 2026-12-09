@@ -136,6 +136,17 @@ export interface ChannelConfig {
     name: string,
   ) => { isTeam: boolean; teamCount: number; spawns: number } | undefined;
   /**
+   * The lobby resource pulls: C->S 276/278/281 map to these payloads, and S->C 16 advertises
+   * their versions. Omitted when the asset archive is not loaded, in which case S->C 16 still
+   * has to carry three dwords and the pulls are answered with an empty table rather than
+   * silence -- the client blocks on a resource it asked for.
+   */
+  readonly lobbyResources?: {
+    fxstock: { payload: Uint8Array; version: number };
+    stringtable: { payload: Uint8Array; version: number };
+    packagemap: { payload: Uint8Array; version: number };
+  };
+  /**
    * Client-facing map name for a map id, when the archive is loaded.
    *
    * C->S 87 names the map by *id*, but `mapByName` keys on the name, so the team-count lookup
@@ -431,6 +442,18 @@ export class ChannelDispatcher implements Dispatcher {
       case 296:
       case 301: {
         this.markLobbyReady(session);
+        return;
+      }
+      case 276:
+      case 278:
+      case 281: {
+        // Lobby resource pulls (empty payload): C->S 276 -> S->C 193, 278 -> 200, 281 -> 210,
+        // each a bare SmartStream with no hasUpdate byte. The client requests these when it
+        // enters stage 11 and will sit waiting for the reply -- answering with an empty table
+        // is correct when a file is absent, answering with nothing is not.
+        const res = this.lobbyResourceFor(opcode);
+        const out = opcode === 276 ? 193 : opcode === 278 ? 200 : 210;
+        session.send(new PacketWriter(out, S2C_MODE).smartstream(res));
         return;
       }
       case 71: {
@@ -1926,14 +1949,24 @@ export class ChannelDispatcher implements Dispatcher {
     session.phase = session.phase === 'channel_auth' ? 'lobby' : session.phase;
   }
 
+  /** The payload for one of C->S 276/278/281, or a well-formed empty table. */
+  private lobbyResourceFor(opcode: number): Uint8Array {
+    const r = this.cfg.lobbyResources;
+    const empty = new Uint8Array([0, 0]);
+    if (r === undefined) return empty;
+    if (opcode === 276) return r.fxstock.payload;
+    if (opcode === 278) return r.stringtable.payload;
+    return r.packagemap.payload;
+  }
+
   private sendLobbyEnterInfo(session: Session): void {
     const channel = this.cfg.channels[session.channel];
     lobbyEnterInfo(session, {
       world: session.world,
       channelTitle: channel?.name ?? '',
-      fxVersion: 0,
-      stringTableVersion: 0,
-      packageMapVersion: 0,
+      fxVersion: this.cfg.lobbyResources?.fxstock.version ?? 0,
+      stringTableVersion: this.cfg.lobbyResources?.stringtable.version ?? 0,
+      packageMapVersion: this.cfg.lobbyResources?.packagemap.version ?? 0,
       users: this.channelUsers(session),
     });
   }

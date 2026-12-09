@@ -145,6 +145,26 @@ export function smartstreamEncodePacket(payload: Uint8Array, mode: number): Uint
   return out;
 }
 
+/**
+ * Unwrap an ssi1 container: `ssi1`, u32LE Adler-32 of the stream, then the SmartStream itself.
+ *
+ * The checksum covers the *encoded* stream, not the decoded payload, so it is verified before
+ * decompression. A mismatch means the file is corrupt or was swapped mid-write; returning the
+ * payload anyway would ship a resource whose version dword (the same Adler-32) said something
+ * different from its contents.
+ */
+export function ssi1Decode(blob: Uint8Array, verify = true): Uint8Array {
+  if (blob.length < 8) throw new Error('ssi1: too short');
+  const magic = new TextDecoder().decode(blob.subarray(0, 4));
+  if (magic !== 'ssi1') throw new Error(`ssi1: bad magic ${JSON.stringify(magic)}`);
+  const expected = blob[4]! | (blob[5]! << 8) | (blob[6]! << 16) | (blob[7]! << 24);
+  const ss = blob.subarray(8);
+  if (verify && adler32Bnb(0, ss) !== (expected >>> 0)) {
+    throw new Error('ssi1: Adler-32 mismatch');
+  }
+  return smartstreamDecodeInner(ss).payload;
+}
+
 /** ssi1 container used by the resource files (`ssi1` + Adler-32 + SmartStream). */
 export function ssi1Encode(payload: Uint8Array): Uint8Array {
   const ss = smartstreamEncodeInner(payload);
