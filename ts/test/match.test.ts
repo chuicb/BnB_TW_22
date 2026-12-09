@@ -1805,3 +1805,51 @@ describe('directory updates reach only sessions that are showing the directory',
     dirUser.end();
   }, 25_000);
 });
+
+describe('creating a room inserts it into every lobby viewer directory', () => {
+  test('a lobby viewer is sent S->C 82 naming the new room', async () => {
+    // The reference ends create_room with `broadcast_lobby_room_upsert`, which sends S->C 82 --
+    // the packet that *adds* a row. TS sent S->C 85 instead, which *updates* a row. A viewer
+    // that never received the 82 has no row to update, so the room stayed invisible until the
+    // directory was re-paged.
+    const ports = await start();
+    const viewer = await loginToChannel(ports, `upv${Date.now() % 100000}`);
+    viewer.send(new PacketWriter(64, 2).u16(0));
+    viewer.send(new PacketWriter(80, 2).u16(0));
+    await viewer.until(78, 2000);
+
+    const { cli: host, roomNo } = await createRoom(ports, `uph${Date.now() % 100000}`);
+
+    const { pkt } = await viewer.until(82, 3000);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u16()).toBe(roomNo);
+    r.u32();            // roomId
+    expect(r.u8()).toBe(1);   // +8 present
+    r.string();         // title
+    r.u8();             // ?
+    expect(r.u8()).toBe(1);   // member count
+    expect(r.u8()).toBe(0);   // not started
+
+    host.end();
+    viewer.end();
+  }, 25_000);
+
+  test('a player seated in another room is not sent the upsert', async () => {
+    const ports = await start();
+    const { cli: seated } = await createRoom(ports, `ups${Date.now() % 100000}`);
+    await Bun.sleep(250);
+    for (;;) {
+      try { await seated.next(3, false, 200); } catch { break; }
+    }
+
+    const { cli: host } = await createRoom(ports, `uph2${Date.now() % 100000}`);
+    const got: number[] = [];
+    for (;;) {
+      try { got.push((await seated.next(3, false, 400)).opcode); } catch { break; }
+    }
+    expect(got).not.toContain(82);
+
+    host.end();
+    seated.end();
+  }, 25_000);
+});

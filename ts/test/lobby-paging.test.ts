@@ -60,6 +60,16 @@ describe('lobby room paging', () => {
 
   /** Ask for a page starting at `startNo` and count the S->C 82 upserts that come back. */
   async function pageCount(cli: Client, startNo: number): Promise<number> {
+    // Drain first. Creating a room broadcasts S->C 82 to every lobby viewer, so upserts for the
+    // rooms made during setup are already queued; counting from here would add them to the
+    // page's own rows and report twice the real page size.
+    for (;;) {
+      try {
+        await cli.next(3, false, 150);
+      } catch {
+        break;
+      }
+    }
     cli.send(new PacketWriter(64, 2).u16(startNo));
     let n = 0;
     const deadline = Date.now() + 600;

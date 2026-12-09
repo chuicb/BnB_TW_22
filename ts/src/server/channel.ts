@@ -35,6 +35,7 @@ import {
   roomJoinResult,
   roomPage,
   roomRemove,
+  roomUpsert,
   roomUpdate,
   readyResult,
   ROOM_MASK,
@@ -781,7 +782,9 @@ export class ChannelDispatcher implements Dispatcher {
         room.f2002 = f2002 & 0xff;
         room.group = group;
         for (const m of room.all()) roomInfo(m.session, room);
-        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+        // The reference calls `broadcast_lobby_room_upsert` here too (emu_server.py:1873): the
+        // title/password/mode/count row in the directory is replaced outright, not patched.
+        this.broadcastRoomUpsert(room);
         return;
       }
       case 97: {
@@ -1345,7 +1348,12 @@ export class ChannelDispatcher implements Dispatcher {
     session.phase = 'prepare';
     this.log(`[${session.peer}] created room id=${room.roomId} roomNo=${room.roomNo}`);
     roomCreateResult(session, room);
-    this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    // S->C 82 (the upsert) is what *adds* the row to every other lobby user's directory. The
+    // reference does this and only this at create time (`broadcast_lobby_room_upsert`); a
+    // following 85 would update a row nobody has. Sending 85 here instead meant every other
+    // client was told an unknown room changed, so the room never appeared in their list until
+    // they re-paged the directory.
+    this.broadcastRoomUpsert(room);
     // 93/102/104 come after a deferral, not inline: the client has just been told to enter
     // stage 12 and will not have switched until its next recv batch.
     this.requestPrepareSync(session);
@@ -1810,6 +1818,21 @@ export class ChannelDispatcher implements Dispatcher {
       // something else entirely, growing with the number of rooms.
       if (s.roomId !== null) continue;
       roomUpdate(s, room, mask);
+    }
+  }
+
+  /**
+   * S->C 82 to every lobby viewer: insert or replace one row of the directory.
+   *
+   * Same audience as `broadcastRoomUpdate` / `broadcastRoomRemove` (`_lobby_viewers`: seated
+   * players are not showing the directory, so they are not recipients).
+   */
+  private broadcastRoomUpsert(room: Room): void {
+    for (const s of this.sessions) {
+      if (s.closed || !s.lobbyReady) continue;
+      if (s.world !== room.world || s.channel !== room.channel) continue;
+      if (s.roomId !== null) continue;
+      roomUpsert(s, room);
     }
   }
 
