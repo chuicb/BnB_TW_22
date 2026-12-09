@@ -1142,7 +1142,7 @@ export class GameChannels {
           } else if (spent.useAction === USE_ACTION_SHIELD) {
             // act=0 only arms the shield; act=10 is what applies it.
             player.loadout.setStatus('shield_pending', 600, now);
-            player.loadout.eventItems.set('shield_ms', 2000);
+            player.loadout.eventItems.set('shield_ms', spent.shieldMs);
           }
         }
         broadcast({ act: 0, activeUsed, typeId, cashUsed });

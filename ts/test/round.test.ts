@@ -22,7 +22,7 @@ import {
   type PlacedBomb,
   makeLoadout,
 } from '../src/game/round.ts';
-import { PlayerLoadout } from '../src/game/loadout.ts';
+import { PlayerLoadout, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -1416,5 +1416,41 @@ describe('off-grid is solid', () => {
     expect(bomb.col).toBe(cell.col);
     expect(bomb.col).toBeLessThan(g.width);
     expect(bomb.col).toBeGreaterThanOrEqual(0);
+  });
+});
+
+/**
+ * The shield's duration comes from the item table, not a constant.
+ *
+ * `fields[3]` of a shield item is its duration in ms (sub_586205's f2=29 row). The archive has
+ * two: 91 says 2000 and 125 says 0. Hardcoding 2000 would give item 125 a two-second shield it
+ * never asked for -- and would make the two rows indistinguishable, so no test could tell
+ * whether the field was read at all.
+ */
+describe('shield duration comes from the item row', () => {
+  const withShield = (typeId: number) => {
+    const g = round([0], 0x5150);
+    const p = g.players.get(0)!;
+    // The loadout holds ONE active item at a time (`activeType`/`activeCount`), not a map.
+    p.loadout.activeType = typeId;
+    p.loadout.activeCount = 1;
+    return { g, p, typeId };
+  };
+
+  test('item 91 reports its own 2000 ms', () => {
+    const { g, typeId } = withShield(91);
+    const spent = g.spendActive(0, { activeUsed: 1, typeId, cashUsed: 0 }, 0);
+    expect(spent.ok).toBe(true);
+    expect(spent.useAction).toBe(USE_ACTION_SHIELD);
+    expect(spent.shieldMs).toBe(2000);
+  });
+
+  test('item 125 reports 0, not the 2000 default', () => {
+    // This is the discriminating case: a hardcoded default would report 2000 here.
+    const { g, typeId } = withShield(125);
+    const spent = g.spendActive(0, { activeUsed: 1, typeId, cashUsed: 0 }, 0);
+    expect(spent.ok).toBe(true);
+    expect(spent.useAction).toBe(USE_ACTION_SHIELD);
+    expect(spent.shieldMs).toBe(0);
   });
 });

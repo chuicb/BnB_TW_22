@@ -777,27 +777,35 @@ export class Round {
     slot: number,
     req: { activeUsed: number; typeId: number; cashUsed: number },
     now: number,
-  ): { ok: boolean; reason?: string; useAction: number } {
+  ): { ok: boolean; reason?: string; useAction: number; shieldMs: number } {
     const player = this.players.get(slot);
-    if (player === undefined || !player.alive) return { ok: false, reason: 'no such live slot', useAction: -1 };
+    if (player === undefined || !player.alive) {
+      return { ok: false, reason: 'no such live slot', useAction: -1, shieldMs: 2000 };
+    }
     const preKey = `${slot}:${req.typeId}`;
     const alreadyPre = (this.preDeducted.get(preKey) ?? 0) > now;
     const item = this.catalog.get(req.typeId);
     const useAction = item?.fields[2] ?? -1;
+    // `fields[3]` is the shield's duration in ms (sub_586205's f2=29 item). The reference reads
+    // it here and stores it for act=10 to consume; a hardcoded 2000 would silently mis-time
+    // every shield whose table row disagrees with the default.
+    const shieldMs = item?.fields[3] ?? 2000;
 
     if (req.cashUsed > 0 && !alreadyPre) {
       const have = player.loadout.cashItems.get(req.typeId) ?? 0;
-      if (have < req.cashUsed) return { ok: false, reason: `cash ${have} < ${req.cashUsed}`, useAction };
+      if (have < req.cashUsed) {
+        return { ok: false, reason: `cash ${have} < ${req.cashUsed}`, useAction, shieldMs };
+      }
     }
     if (req.activeUsed > 0 && !alreadyPre) {
       const ok = consumeActive(player.loadout, new Set([req.typeId]), req.activeUsed);
-      if (!ok) return { ok: false, reason: 'active charges insufficient', useAction };
+      if (!ok) return { ok: false, reason: 'active charges insufficient', useAction, shieldMs };
     }
     if (alreadyPre) this.preDeducted.delete(preKey);
     if (req.cashUsed > 0 && !alreadyPre) {
       player.loadout.cashItems.set(req.typeId, (player.loadout.cashItems.get(req.typeId) ?? 0) - req.cashUsed);
     }
-    return { ok: true, useAction };
+    return { ok: true, useAction, shieldMs };
   }
 
   /**
