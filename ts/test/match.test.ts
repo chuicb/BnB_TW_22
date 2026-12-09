@@ -14,7 +14,7 @@ import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
-import { USE_ACTION_DART, USE_ACTION_REMOTE_BOMB } from '../src/game/loadout.ts';
+import { TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
@@ -964,11 +964,21 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     chief.send(remoteAt(spot[0], spot[1], 9001));
     expect(await guest.until(138, 600).then(() => true, () => false)).toBe(false);
 
-    // Positive control: the identical packet lands once the credit exists, so the absence above
-    // is the credit check and not a malformed request.
-    round.grantCredit(0, USE_ACTION_REMOTE_BOMB, Date.now());
+    // Positive control, through the *real* grant path rather than a hand-installed credit: C->S
+    // 113 act=0 with the RemoteBomb type id, which is what grants it in production. A test that
+    // called grantCredit directly would prove the consume works but never that grant and consume
+    // agree on the key -- which is the pair of sites a typo separates.
+    const cp = round.players.get(0)!;
+    cp.loadout.cashItems.set(TYPE_ID_REMOTE_BOMB, 1);
+    // The base carries px/py and act 0 *moves* the sender there (setPosition), so a placeholder
+    // (40, 40) teleports the chief off `spot` and the following placement fails adjacency -- which
+    // is how this test first went red for the wrong reason.
+    chief.send(new PacketWriter(113, 2).u8(0x00)
+      .u16(p.col * 40).u16(p.row * 40 + 39)
+      .u8(0).u8(TYPE_ID_REMOTE_BOMB).u8(1));   // act 0, activeUsed 0, type 119, cashUsed 1
+    await Bun.sleep(250);
     chief.send(remoteAt(spot[0], spot[1], 9002));
-    expect(await guest.until(138, 1500).then(() => true, () => false)).toBe(true);
+    expect(await guest.until(138, 2000).then(() => true, () => false)).toBe(true);
 
     chief.end();
     guest.end();
