@@ -142,6 +142,14 @@ export interface ChannelConfig {
    */
   readonly mapNameById?: (mapId: number) => string | undefined;
   /**
+   * Archive id for a client-facing map name, when the archive is loaded.
+   *
+   * C->S 93 names the map by (groupIdx, subIdx) and resolves to a name, but S->C 113 carries the
+   * id as well -- the client keys its on-disk map cache on it. Leaving the old id in place makes
+   * the packet say "id 0 is called Camp08".
+   */
+  readonly mapIdByName?: (name: string) => number | undefined;
+  /**
    * Parsed `Attr/MapGroup`.
    *
    * C->S 93 names the map as a (group, sub) pair of indices into this table, so without it the
@@ -1406,8 +1414,11 @@ export class ChannelDispatcher implements Dispatcher {
         `was ${room.mapName} (curGroup=${curGroup})`,
     );
     room.mapName = name;
-    // The map id is resolved lazily by the match layer from the name; a wrong id here would
-    // only matter if the name lookup failed.
+    // Keep the id in step. `loadMap` resolves by name first, so a stale id never breaks the
+    // simulation -- but S->C 113 writes both fields, and a client that trusts the id would load
+    // the wrong map from its cache.
+    const resolvedId = this.cfg.mapIdByName?.(name);
+    if (resolvedId !== undefined) room.mapId = resolvedId;
     // Same clamp as C->S 87. This is the path the real start button takes, so leaving it out
     // would cover only the branch nobody uses.
     this.clampTeamsToMap(room);

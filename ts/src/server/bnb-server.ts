@@ -135,6 +135,15 @@ export class BnbServer {
     const mapNameById = assets === null || assets === undefined
       ? undefined
       : (mapId: number): string | undefined => assets.names()[mapId];
+    const mapIdByName = assets === null || assets === undefined
+      ? undefined
+      // The archive's `Map/` entries are in id order, so the index is the id. Strip the `.i16`
+      // suffix the same way `mapByName` does, or a name with it would not match.
+      : (name: string): number | undefined => {
+          const wanted = name.toLowerCase().replace(/\.i16$/, '');
+          const idx = assets.names().findIndex((n) => n.toLowerCase().replace(/\.i16$/, '') === wanted);
+          return idx < 0 ? undefined : idx;
+        };
     this.channelDispatcher = new ChannelDispatcher({
       redirectIp: cfg.redirectIp,
       redirectPort: cfg.channelPort,
@@ -157,6 +166,7 @@ export class BnbServer {
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
       ...(mapNameById === undefined ? {} : { mapNameById }),
+      ...(mapIdByName === undefined ? {} : { mapIdByName }),
       ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),
     });
 
