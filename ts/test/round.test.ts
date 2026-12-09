@@ -22,7 +22,7 @@ import {
   type PlacedBomb,
   makeLoadout,
 } from '../src/game/round.ts';
-import { PlayerLoadout, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
+import { PlayerLoadout, USE_ACTION_REMOTE_BOMB, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -168,6 +168,58 @@ describe('bomb placement validation', () => {
       }
     }
     expect(threw).toBe(true);
+  });
+
+  test('a departing slot takes its armed credits with it', () => {
+    // `credits` is keyed `"slot:useAction"`, not by slot, which is why §81's release sweep missed
+    // it while releasing the five neighbours around it. The TTL is only two seconds, so the harm
+    // is narrow but real: a newcomer to the slot can spend the predecessor's armed Dart or
+    // RemoteBomb. The reference releases it explicitly (leave_room L4774-4776).
+    const r = round([0, 1]);
+    r.grantCredit(0, USE_ACTION_REMOTE_BOMB, 0);
+    r.grantCredit(0, USE_ACTION_SHIELD, 0);
+    r.grantCredit(1, USE_ACTION_REMOTE_BOMB, 0);
+    expect(r.hasCredit(0, USE_ACTION_REMOTE_BOMB, 0)).toBe(true);
+
+    r.releaseSlot(0);
+
+    expect(r.hasCredit(0, USE_ACTION_REMOTE_BOMB, 0)).toBe(false);
+    expect(r.hasCredit(0, USE_ACTION_SHIELD, 0)).toBe(false);
+    // Slot 1 is untouched: the sweep is a prefix match, not "drop everything".
+    expect(r.hasCredit(1, USE_ACTION_REMOTE_BOMB, 0)).toBe(true);
+  });
+
+  test('a remote bomb without an armed credit is refused', () => {
+    // The credit is the *only* thing that distinguishes "this client bought a RemoteBomb" from
+    // "this client set 0x40". Granting happens in C->S 113 act=0 and the consume was missing, so
+    // the flag alone authorised an unlimited remote bomb on a one-shot item -- while still
+    // deducting the charge, so the client paid once and used it forever.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const cell = freeNeighbour(p.row, p.col, r)!;
+    expect(() => r.placeBomb(
+      { bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1, remote: true }, 0,
+    )).toThrow(RoundError);
+    expect(r.bombs.size).toBe(0);
+
+    // With the credit the same request lands, and the credit is spent: a second one is refused.
+    r.grantCredit(0, USE_ACTION_REMOTE_BOMB, 0);
+    const b = r.placeBomb(
+      { bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1, remote: true }, 0,
+    );
+    expect(b.remote).toBe(true);
+    expect(r.hasCredit(0, USE_ACTION_REMOTE_BOMB, 0)).toBe(false);
+    // A *different* free neighbour: reusing `cell` would trip "cell already has a bomb" first,
+    // and the reject would then prove nothing about the credit.
+    const other = ([[0, 1], [0, -1], [1, 0], [-1, 0]] as const)
+      .map(([dr, dc]) => [p.row + dr, p.col + dc] as [number, number])
+      .filter(([rr, cc]) => rr >= 0 && rr < map.height && cc >= 0 && cc < map.width)
+      .filter(([rr, cc]) => !map.staticCells.has(cellKey(rr, cc)))
+      .filter(([rr, cc]) => r.bombsAt(rr, cc).length === 0)
+      .filter(([rr, cc]) => rr !== cell[0] || cc !== cell[1])[0]!;
+    expect(() => r.placeBomb(
+      { bombKey: 2, ownerSlot: 0, row: other[0], col: other[1], power: 1, remote: true }, 0,
+    )).toThrow(RoundError);
   });
 
   test('a placed bomb frees its slot once it explodes', () => {

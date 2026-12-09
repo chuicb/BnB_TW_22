@@ -25,7 +25,10 @@ import {
   type BlastMap,
   type BlastTileDirections,
 } from './blast.ts';
-import { PlayerLoadout, applyPickup, consumeActive, type PickupItem, type ShipTable } from './loadout.ts';
+import {
+  PlayerLoadout, applyPickup, consumeActive, USE_ACTION_REMOTE_BOMB,
+  type PickupItem, type ShipTable,
+} from './loadout.ts';
 import { planMapDrops, type DropPlan, type ItemCatalog } from './items.ts';
 import {
   blastDirs as tileBlastDirs,
@@ -522,6 +525,14 @@ export class Round {
       }
     }
     const dest = throwTo ?? { row: p.row, col: p.col };
+    // A RemoteBomb (type 119) is sent as C->S 113 act=0 immediately followed, on the 200 ms flush,
+    // by C->S 107|0x40. This *is* the credit's only consumer: without it the flag alone authorised
+    // a remote bomb, so any client could send 107|0x40 forever without ever holding the item --
+    // the charge was deducted but never checked, and the whole one-shot item was unlimited.
+    // The reference consumes the credit before anything else (op107 L2675).
+    if (p.remote === true && !this.consumeCredit(p.ownerSlot, USE_ACTION_REMOTE_BOMB, now)) {
+      throw new RoundError('remote bomb needs an armed credit');
+    }
     const live = this.liveBombCount(p.ownerSlot, p.remote === true);
     const cap = p.remote === true ? 114 : player.loadout.bombs;
     if (live >= cap) throw new RoundError(`bomb pool full (${live}/${cap})`);
@@ -983,6 +994,12 @@ export class Round {
     this.lastDrillAt.delete(slot);
     this.lastPushAt.delete(slot);
     this.greenDevilUntil.delete(slot);
+    // Also keyed `"slot:useAction"`. The reference releases it (leave_room L4774-4776) so a
+    // newcomer cannot spend the predecessor's armed Dart or RemoteBomb; the TTL alone would let
+    // them within two seconds of a disconnect.
+    for (const key of [...this.credits.keys()]) {
+      if (key.startsWith(`${slot}:`)) this.credits.delete(key);
+    }
     // Keyed `"slot:typeId"` rather than by slot, so it needs a prefix sweep.
     for (const key of [...this.preDeducted.keys()]) {
       if (key.startsWith(`${slot}:`)) this.preDeducted.delete(key);

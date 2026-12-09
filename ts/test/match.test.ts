@@ -14,7 +14,7 @@ import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
-import { USE_ACTION_DART } from '../src/game/loadout.ts';
+import { USE_ACTION_DART, USE_ACTION_REMOTE_BOMB } from '../src/game/loadout.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
@@ -910,6 +910,35 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     expect(r.u16()).toBe(200);
     // The thrower must not receive its own dart: it spawned one locally already.
     expect(chief.has(145)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('op107 with 0x40 but no armed credit places no bomb', async () => {
+    // The wire-level half of the round-level test: C->S 107|0x40 is the RemoteBomb flush that
+    // follows act 0 by 200 ms, and *nothing else* authorises it. S->C 138 is the only observable
+    // proof a bomb exists, and it would go to both members.
+    const { chief, guest, round } = await twoUp('remote');
+    // Anchor on the chief's real cell. Sending (0,0) instead would be refused for being solid or
+    // unadjacent -- the absence of 138 would then prove nothing about the credit, which is
+    // exactly how this test passed while the check was removed.
+    const p = round.players.get(0)!;
+    const spot = ([[0, 1], [0, -1], [1, 0], [-1, 0]] as const)
+      .map(([dr, dc]) => [p.row + dr, p.col + dc] as [number, number])
+      .filter(([rr, cc]) => round.canScatterTo(rr, cc) && round.bombsAt(rr, cc).length === 0)[0]!;
+
+    const remoteAt = (row: number, col: number, id: number) => new PacketWriter(107, 2)
+      .u8(0).u32(id).u8(row).u8(col).u8(0).u8(0x41);   // remote, power 1
+
+    chief.send(remoteAt(spot[0], spot[1], 9001));
+    expect(await guest.until(138, 600).then(() => true, () => false)).toBe(false);
+
+    // Positive control: the identical packet lands once the credit exists, so the absence above
+    // is the credit check and not a malformed request.
+    round.grantCredit(0, USE_ACTION_REMOTE_BOMB, Date.now());
+    chief.send(remoteAt(spot[0], spot[1], 9002));
+    expect(await guest.until(138, 1500).then(() => true, () => false)).toBe(true);
+
     chief.end();
     guest.end();
   });
