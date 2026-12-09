@@ -777,6 +777,13 @@ export class GameChannels {
       throw err;
     }
     if (result === null) return false;
+    // GreenDevil (eff==12) does not apply a status: it authorises the client to scatter carried
+    // items and lets it queue C->S 142. The window is opened here, by the item, so a client
+    // cannot ask for one. Until this was wired up the flag was produced and dropped, and 142 was
+    // gated on `fields[7]` instead -- a different field, and no window at all.
+    if (result.greendevilScatter) {
+      g.round.grantGreenDevil(session.slot, this.deps.now());
+    }
     // The two trailing bytes are read by the client whenever `fields[1] == 0` and the category
     // is Lucci (97) or Treasure (99). Alphabet (98) does not read them, so sending them there
     // would shift every following field.
@@ -1177,6 +1184,15 @@ export class GameChannels {
       this.deps.log(`[${session.peer}] op142 cell out of range: ${msg.row},${msg.col}`);
       return;
     }
+    // The GreenDevil window comes first, matching the reference's order in op142: a slot with no
+    // live window has no business scattering anything, whatever it happens to own. The window is
+    // granted by picking the item up (eff==12) and spent 1.5 s per scatter rather than reset, so
+    // it cannot be extended by using it.
+    const now = this.deps.now();
+    if (!g.round.hasGreenDevil(msg.slot, now)) {
+      this.deps.log(`[${session.peer}] op142 no active GreenDevil scatter window for slot ${msg.slot}`);
+      return;
+    }
     // Ownership is the point of the packet (spec L893: `picked_owner[instId] == slot`). Without
     // this check any peer can name any pool index -- including one another player is carrying --
     // and every client would spawn a duplicate of an item that is still in somebody's hands.
@@ -1194,6 +1210,9 @@ export class GameChannels {
     }
     // Released only after both checks pass, so a rejected scatter cannot free a peer's entry.
     g.round.releaseInstance(msg.poolIdx, msg.slot);
+    // Spent after acceptance, never before: a refused scatter must not cost the player part of
+    // a window it never used.
+    g.round.spendGreenDevil(msg.slot);
     for (const m of room.all()) {
       carriedItemScatter(m.session, {
         slot: msg.slot,

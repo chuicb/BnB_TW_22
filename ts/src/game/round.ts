@@ -112,6 +112,18 @@ export const MAX_POOL_IDX = 249;
 export const CREDIT_TTL_MS = 2000;
 
 /**
+ * How long a GreenDevil pickup keeps C->S 142 legal, in milliseconds.
+ *
+ * The reference grants `now + 10.0`. Each accepted scatter then *subtracts* 1.5 s from the
+ * remaining window instead of resetting it, so a single pickup funds at most six scatters and
+ * the window cannot be extended by using it.
+ */
+export const GREEN_DEVIL_WINDOW_MS = 10_000;
+
+/** How much of the GreenDevil window one accepted scatter consumes. */
+export const GREEN_DEVIL_SCATTER_COST_MS = 1500;
+
+/**
  * An enemy pop is only credited within this Chebyshev distance, in pixels.
  *
  * The reference compares pixels: `max(abs(kp[0] - px), abs(kp[1] - py)) <= 96`. This used to be
@@ -234,6 +246,16 @@ export class Round {
   /** Box template that has been pushed away from its map position, keyed by its new cell. */
   /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
   private readonly lastPushAt = new Map<number, number>();
+  /**
+   * `slot` -> deadline until which C->S 142 is legal for that player.
+   *
+   * GreenDevil (`eff == 12`, sub_4ED954) is not a status: picking it up lets the client scatter
+   * *carried* items for ten seconds and queues C->S 142 itself. The reference models the window
+   * as `room.greendevil_allow[slot] = now + 10.0` and, crucially, spends 1.5 s of it per scatter
+   * rather than resetting it (`allowed_until - 1.5`), so one pickup buys a bounded number of
+   * scatters. Without the window any player could scatter any owned item at any time.
+   */
+  private readonly greenDevilUntil = new Map<number, number>();
   /** `(slot:useAction)` -> deadline for a granted use credit. */
   private readonly credits = new Map<string, number>();
   /** `(slot:typeId)` -> deadline for a request already deducted, so a retry is not double-charged. */
@@ -797,6 +819,35 @@ export class Round {
    * RedDevil (112) or Lucci/Treasure is `f7 = 1` and must survive death, so a scatter naming one
    * has to be refused even when the sender really does own it.
    */
+  /**
+   * Open a GreenDevil scatter window for a slot, as `apply_pickup`'s `greendevil_scatter` does.
+   *
+   * Called on pickup, not on request: the window is what *authorises* C->S 142, so it has to be
+   * granted by the item rather than asked for by the client.
+   */
+  grantGreenDevil(slot: number, now: number): void {
+    this.greenDevilUntil.set(slot, now + GREEN_DEVIL_WINDOW_MS);
+  }
+
+  /** Whether a slot currently holds a live GreenDevil scatter window. */
+  hasGreenDevil(slot: number, now: number): boolean {
+    return (this.greenDevilUntil.get(slot) ?? 0) > now;
+  }
+
+  /**
+   * Spend one scatter's worth of the window.
+   *
+   * Subtracted from the existing deadline rather than recomputed from `now`, so a scatter never
+   * extends the window. The reference notes the same thing about its own rate limit: the earlier
+   * `min(allowed_until, now + 1.5)` never throttled a fresh window and could extend an
+   * almost-expired one, which is why it is `allowed_until - 1.5`.
+   */
+  spendGreenDevil(slot: number): void {
+    const until = this.greenDevilUntil.get(slot);
+    if (until === undefined) return;
+    this.greenDevilUntil.set(slot, Math.max(0, until - GREEN_DEVIL_SCATTER_COST_MS));
+  }
+
   scatterCandidate(instId: number, slot: number, catalog: ItemCatalog): { typeId: number } | null {
     const entry = this.pickedOwner.get(instId);
     if (entry === undefined || entry.slot !== slot) return null;
@@ -895,7 +946,7 @@ export class Round {
     ships: ShipTable,
     now: number,
     expected: { instId: number; typeId: number } | null,
-  ): { item: PickupItem; changes: readonly string[]; instId: number } | null {
+  ): { item: PickupItem; changes: readonly string[]; instId: number; greendevilScatter: boolean } | null {
     const player = this.players.get(slot);
     if (player === undefined || !player.alive) return null;
     const key = cellKey(player.row, player.col);
@@ -911,7 +962,7 @@ export class Round {
     // A mounted player owns the drop but applies nothing (sub_587F30), and the reference puts
     // the item *back* so a rider does not silently delete every item it rolls over.
     if (player.loadout.mountType >= 0) {
-      return { item: attr, changes: ['mounted_skip'], instId: drop.instId };
+      return { item: attr, changes: ['mounted_skip'], instId: drop.instId, greendevilScatter: false };
     }
     this.drops.groundItems.delete(key);
     // The pool entry now belongs to this slot. Released again by `releaseInstance` when the item
@@ -919,7 +970,7 @@ export class Round {
     // (sub_586C9A only rewrites ownerUid).
     this.pickedOwner.set(drop.instId, { slot, typeId: drop.typeId });
     const r = applyPickup(player.loadout, attr, { ships, now });
-    return { item: attr, changes: r.changes, instId: drop.instId };
+    return { item: attr, changes: r.changes, instId: drop.instId, greendevilScatter: r.greendevilScatter };
   }
 
   /**

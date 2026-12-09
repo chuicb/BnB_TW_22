@@ -751,6 +751,10 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     // Same catalog the round was built from, and `catalog.ships` is the ShipTable.
     const cat = (server!.games as unknown as { deps: { catalog: ItemCatalog } }).deps.catalog;
     round.pickupAt(1, cat, cat.ships, 0, { instId: 37, typeId: 1 });
+    // C->S 142 is also gated on a live GreenDevil window (eff==12, ten seconds, spent 1.5 s per
+    // scatter). Type 1 is not GreenDevil, so the window has to be opened explicitly here -- which
+    // is the rule: only an item pickup authorises a scatter, never the request itself.
+    round.grantGreenDevil(1, Date.now());
     // Row/col here are cells, and 181 only ever reports a carried item -- never a box drop.
     // (1,2) is open ground on Village00. The old (4,9) was solid, which `canScatterTo` now
     // refuses -- the scatter would have stranded the item inside a wall.
@@ -762,6 +766,43 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
       expect([r.u8(), r.u8(), r.u8(), r.u8()]).toEqual([1, 37, 1, 2]);
       expect(r.remaining).toBe(0);
     }
+    chief.end();
+    guest.end();
+  });
+
+  test('a scatter without a GreenDevil window is refused', async () => {
+    // The window is what authorises C->S 142: it is opened by picking up eff==12, never by
+    // asking. Before this guard existed any owner could scatter at any moment.
+    const { chief, guest, round } = await twoUp('nowindow');
+    const g = round.players.get(1)!;
+    round.drops.groundItems.set(cellKey(g.row, g.col), { instId: 41, typeId: 1 });
+    const cat = (server!.games as unknown as { deps: { catalog: ItemCatalog } }).deps.catalog;
+    round.pickupAt(1, cat, cat.ships, 0, { instId: 41, typeId: 1 });
+    // Owns it, cell is legal -- and still refused, because no window was granted.
+    expect(round.hasGreenDevil(1, Date.now())).toBe(false);
+    guest.send(new PacketWriter(142, 2).u8(1).u8(41).u8(1).u8(2));
+    expect(await chief.until(181, 400).then(() => true, () => false)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('one GreenDevil pickup funds a bounded number of scatters', async () => {
+    // The window is 10 s and each accepted scatter subtracts 1.5 s rather than resetting, so a
+    // single pickup cannot be milked forever. Six are affordable, the seventh is not.
+    const { chief, guest, round } = await twoUp('window');
+    const t0 = Date.now();
+    round.grantGreenDevil(1, t0);
+    expect(round.hasGreenDevil(1, t0)).toBe(true);
+    // Expiry is at the deadline, inclusive: `> now` means exactly-10 s is already gone.
+    expect(round.hasGreenDevil(1, t0 + 10_000)).toBe(false);
+    for (let i = 0; i < 6; i++) {
+      expect(round.hasGreenDevil(1, t0)).toBe(true);
+      round.spendGreenDevil(1);
+    }
+    // 10 - 6*1.5 = 1 s left, so still live; one more exhausts it.
+    expect(round.hasGreenDevil(1, t0)).toBe(true);
+    round.spendGreenDevil(1);
+    expect(round.hasGreenDevil(1, t0)).toBe(false);
     chief.end();
     guest.end();
   });
