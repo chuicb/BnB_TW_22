@@ -706,6 +706,61 @@ function decideAgainstSlot1(room: unknown): void {
   round.players.get(1)!.alive = false;
 }
 
+describe('S->C 112 start-rejection codes follow the reference table', () => {
+  test('a solo room is SmallPlayerNo (3), not CantDecideMap (1)', async () => {
+    // The reference tests code 3 before it even loads the map: `len(room.members) < 2` comes
+    // first in request_game_start, and only then `_load_room_map`. TS had the order reversed, so
+    // a lone chief in a room whose map will not open got "this map cannot be opened" instead of
+    // the actionable "you need another player".
+    const ports = await start();
+    const { cli: chief } = await openRoom(ports, 'rej3');
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    // Make the map unloadable *and* leave the room solo: whichever check runs first decides.
+    // `loadMap` falls back to `mapById`, so both the name and the id have to be bad.
+    room.mapName = 'NoSuchMap';
+    room.mapId = 0x7fff;
+    chief.send(new PacketWriter(93, 2));
+    const { pkt } = await chief.until(112);
+    expect(new PacketReader(pkt.payload, 3).u8()).toBe(3);
+    chief.end();
+  }, 25_000);
+
+  test('an unbalanced team split is not TeamDoesntMatch (6)', async () => {
+    // Code 6 is defined as 隊伍分配不符地圖隊數 -- a team byte outside the map's declared team
+    // count (spec L804-809, L3329). The reference has exactly one code-6 site and it is that one;
+    // an unbalanced split is a match it happily starts. TS had invented "every populated team
+    // must have the same size" and answered 6, a dialog the client cannot explain.
+    //
+    // A 2v1 needs three members: with two, one team is empty and code 5 fires first.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'rej6');
+    const guest = await joinRoom(ports, 'rej6b', roomNo);
+    const third = await joinRoom(ports, 'rej6c', roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    room.mapName = 'Bula21';                  // two teams, eight spawns
+    const members = room.all();
+    expect(members.length).toBe(3);
+    // 2v1: both teams populated (so not code 5) but uneven.
+    members[0]!.team = 0;
+    members[1]!.team = 0;
+    members[2]!.team = 1;
+    for (const m of members) m.ready = true;
+    chief.send(new PacketWriter(93, 2));
+    // A *successful* start sends no 112 at all -- it goes straight to 109/113/182. So the
+    // assertion is the absence of a rejection, plus the acceptance side effect.
+    const rejected = await chief.until(112, 600).then(
+      (r) => new PacketReader(r.pkt.payload, 3).u8(),
+      () => null,
+    );
+    expect(rejected).not.toBe(6);
+    expect(rejected).toBeNull();               // accepted
+    expect(room.started).toBe(true);
+    chief.end();
+    guest.end();
+    third.end();
+  }, 25_000);
+});
+
 describe('round results are recorded at decision, not at settle', () => {
   test('the win lands before the four-second settle', async () => {
     const ports = await start();

@@ -326,20 +326,25 @@ export class GameChannels {
         .map((m) => m.session.nick);
       return reject(2, `AllMustReady (not ready: ${waiting.join(', ')})`);
     }
-    const map = this.deps.loadMap(room);
-    if (map === null) {
-      // Starting without a map would send S->C 113 with no grid and the client would freeze.
-      return reject(1, `CantDecideMap (${room.mapName})`);
-    }
     // --- sub_4D47D5's remaining membership checks -------------------------------------------
     //
     // These mirror the reference exactly, including its `allow_solo` escape hatch. The hatch is
     // NOT a default: the reference's CLI defaults it to false, so a lone chief pressing start is
     // rejected with code 3. Tests that want a one-player round have to say so, which is the
     // point -- silently allowing it would leave the two-player and team paths unexercised.
+    //
+    // Order matters and is the reference's: 3 (SmallPlayerNo) is tested *before* 1
+    // (CantDecideMap), because the map load is an expensive lookup that a one-player room has no
+    // business triggering -- and because the player wants the actionable message ("you need
+    // another player"), not "this map will not open".
     const memberCount = room.all().length;
     if (memberCount < 2 && !this.deps.allowSolo) {
       return reject(3, `SmallPlayerNo (${memberCount} member)`);
+    }
+    const map = this.deps.loadMap(room);
+    if (map === null) {
+      // Starting without a map would send S->C 113 with no grid and the client would freeze.
+      return reject(1, `CantDecideMap (${room.mapName})`);
     }
     // `mapMode` doubles as the team count: 1 is free-for-all, 2 or 4 are team games.
     const teamCount = Math.max(1, map.mapMode);
@@ -369,12 +374,11 @@ export class GameChannels {
       if (perTeam.filter((c) => c > 0).length < 2 && !this.deps.allowSolo) {
         return reject(5, `SmallTeamNo (${perTeam.join(',')})`);
       }
-      // Every populated team needs the same number of players.
-      const sizes = perTeam.filter((c) => c > 0);
-      const first = sizes[0] ?? 0;
-      if (sizes.some((c) => c !== first)) {
-        return reject(6, `TeamDoesntMatch (${perTeam.join(',')})`);
-      }
+      // Code 6 is NOT used for "unequal team sizes". The spec (L804-809, L3329) defines it as
+      // 隊伍分配不符地圖隊數 -- a team byte outside the map's team count -- which is the check
+      // above. The reference has exactly one code-6 site and it is that one. Rejecting a 3v2
+      // here would refuse a match the reference happily starts, and the client has no dialog
+      // text that describes it.
     }
 
     const g = this.game(room);
