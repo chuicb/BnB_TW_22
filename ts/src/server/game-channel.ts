@@ -272,6 +272,11 @@ export class GameChannels {
     g.clockSeed = (Math.random() * 0x100000000) >>> 0;
     room.started = true;
     room.roundStarted = false;
+    // The directory has to learn the room is in a match, or it keeps advertising it as waiting and
+    // players try to join something already begun. Mask 0x01 only: the reference sends the in-game
+    // flag alone here (emu_server.py:4349), because everything else -- title, map, password -- is
+    // unchanged and would only widen the packet. The 0x80 form is sent when membership changes.
+    this.deps.broadcastRoomUpdate?.(room, 0x01);
 
     const slots: SlotSpawn[] = room.all().map((m) => ({
       slot: m.slot,
