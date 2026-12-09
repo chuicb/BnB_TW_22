@@ -757,8 +757,11 @@ export class ChannelDispatcher implements Dispatcher {
         if (room.started || room.chiefUid !== session.uid) return;
         room.title = title;
         for (const m of room.all()) roomInfo(m.session, room);
-        // The lobby directory shows titles too, so it needs the same change.
-        this.broadcastRoomUpdate(room, ROOM_MASK.full);
+        // S->C 85 mask 0x10 is the title-only update (`broadcast_lobby_room_update(room,
+        // mask=0x10)` at emu_server.py:2404). Sending the full mask instead makes the packet
+        // carry the 0x80 block as well -- title, password flag, player count and f21 -- which
+        // tells every viewer the occupancy changed when nothing but the title did.
+        this.broadcastRoomUpdate(room, ROOM_MASK.title);
         return;
       }
       case 79: {

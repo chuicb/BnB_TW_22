@@ -1853,3 +1853,36 @@ describe('creating a room inserts it into every lobby viewer directory', () => {
     seated.end();
   }, 25_000);
 });
+
+describe('a title change sends only the title mask', () => {
+  test('S->C 85 mask is 0x10, not the full 0x80 block', async () => {
+    // The reference sends mask 0x10 for C->S 94 (emu_server.py:2404). The full mask carries the
+    // 0x80 block as well -- title, password flag, player count and f21 -- so every lobby viewer
+    // is told the occupancy changed when nothing but the title did, and the packet is longer
+    // than the event warrants.
+    const ports = await start();
+    const { cli: chief, roomNo } = await createRoom(ports, `ti${Date.now() % 100000}`);
+
+    // A lobby viewer receives the directory update.
+    const viewer = await loginToChannel(ports, `tiv${Date.now() % 100000}`);
+    viewer.send(new PacketWriter(64, 2).u16(0));
+    viewer.send(new PacketWriter(80, 2).u16(0));
+    await viewer.until(78, 2000);
+    // Drain the creation upsert and anything else.
+    await Bun.sleep(250);
+    for (;;) {
+      try { await viewer.next(3, false, 200); } catch { break; }
+    }
+
+    chief.send(new PacketWriter(94, 2).string('renamed'));
+    const { pkt } = await viewer.until(85, 3000);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u16()).toBe(roomNo);
+    r.u32();                    // roomId
+    expect(r.u8()).toBe(0x10);  // mask: title only
+    expect(r.string()).toBe('renamed');
+
+    chief.end();
+    viewer.end();
+  }, 25_000);
+});
