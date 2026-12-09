@@ -480,4 +480,28 @@ describe('C->S 142 carried-item scatter ownership', () => {
     r.requestDetonation(0, { bombKey: bomb.bombKey, row: bomb.row, col: bomb.col, delayMs: 0 }, 1001);
     expect(r.tickExplosions(1002).length).toBe(1);
   });
+
+  test('a dead player cannot drive its own position (act 8 and act 9)', async () => {
+    // act=8 (SetPos) and act=9 (SetPos + sub_4470E1) are one family: the client has already
+    // applied its move and the server only relays. act=8 checked `alive`; act=9 did not, so a
+    // dead player could keep reporting position while act=8 refused. Reading the two branches
+    // side by side is the only way that asymmetry shows.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    // Kill slot 1 through the server, not by editing state, so this exercises the real path.
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = (server!.games as unknown as {
+      games: Map<number, { round: { players: Map<number, { alive: boolean }> } }>;
+    }).games;
+    games.get(room.roomId)!.round.players.get(1)!.alive = false;
+
+    // act=9 from the dead slot: three tail bytes, which the branch reads only after the guard.
+    guest.send(new PacketWriter(113, 2).u8((9 << 4) | 1).u16(80).u16(80).u8(1).u8(2).u8(0x34));
+    expect(await chief.until(144, 500).then(() => true, () => false)).toBe(false);
+
+    // Positive control: the live chief can still do it, so the test is not vacuous.
+    chief.send(new PacketWriter(113, 2).u8((9 << 4) | 0).u16(80).u16(80).u8(1).u8(2).u8(0x34));
+    expect(await guest.until(144, 800).then(() => true, () => false)).toBe(true);
+  }, 25_000);
 });

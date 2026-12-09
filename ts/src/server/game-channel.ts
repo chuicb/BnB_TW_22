@@ -838,6 +838,11 @@ export class GameChannels {
         return;
       }
       case 9: {
+        // SetPos + sub_4470E1, the same position-sync family as act=8. This branch used to
+        // relay unconditionally, so a dead player could still drive its own position -- the
+        // exact asymmetry act=8 already guards against. Death must freeze movement too.
+        const p = round.players.get(slot);
+        if (p === undefined || !p.alive) return;
         const b0 = msg.reader.u8();
         const b1 = msg.reader.u8();
         const b2 = msg.reader.u8();
