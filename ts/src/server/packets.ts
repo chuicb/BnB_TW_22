@@ -238,17 +238,6 @@ export function chiefSlot(room: Room): number {
  * occupied slot, and -- only after a 153 wipe -- one 103 per empty slot so the client's
  * slots 3..7 stop showing stale characters.
  */
-export function prepareState(session: Session, room: Room, clearEmpty = false): void {
-  roomInfo(session, room);
-  for (const m of room.all()) prepareMember(session, m, room);
-  for (const m of room.all()) memberFlags(session, m, room);
-  if (clearEmpty) {
-    for (let s = 0; s < room.maxSlots; s++) {
-      if (!room.members.has(s)) slotClear(session, s);
-    }
-  }
-}
-
 /** S->C 82 room upsert, used when a viewer pages the directory (see roomPage). */
 export function roomUpsert(session: Session, room: Room): void {
   session.send(

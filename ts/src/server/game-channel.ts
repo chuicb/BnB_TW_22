@@ -326,8 +326,13 @@ export class GameChannels {
       return;
     }
     const slot = session.slot;
-    if (!g.loadRequested.has(slot)) {
-      g.loadRequested.add(slot);
+    // `first_ack`, not "has the request been sent": the reference keys the S->C 136 broadcast on
+    // `ack and not sess.load_ack` (per-slot first ack). Using `loadRequested` looked equivalent
+    // but that set is filled by `flushLoadRequests` when S->C 182 goes out, so by the time any
+    // ack can arrive the slot is always present and the broadcast never fires -- every client
+    // then shows every peer as still loading.
+    const firstAck = !g.loadAcked.has(slot);
+    if (firstAck) {
       for (const m of room.all()) playerLoadDone(m.session, slot);
     }
     g.loadAcked.add(slot);
