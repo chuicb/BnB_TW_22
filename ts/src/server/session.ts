@@ -114,6 +114,13 @@ export class Session {
   readonly openedAt: number;
 
   rxBuf = new Uint8Array(0);
+  /**
+   * Set once S->C 76 (the channel2 table) has been delivered in full or the client has been
+   * told to reuse its local copy. A later C->S 9 then answers with hasUpdate=0: S->C 10 has
+   * already written the file to disk, and resending the whole smartstream would be wasted
+   * bandwidth on every re-request.
+   */
+  channelPushed = false;
   phase: Phase = 'stage_a_connect';
   closed = false;
 

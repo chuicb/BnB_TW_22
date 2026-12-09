@@ -12,6 +12,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
+import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
 import { USE_ACTION_DART } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
@@ -1695,4 +1696,72 @@ describe('thrown bomb over the wire', () => {
     expect(round.bombs.size).toBe(0);
     cli.end();
   });
+});
+
+describe('the C->S 9 reply compares the client hash against the real version', () => {
+  test('a client whose hash matches the served payload is told there is no update', async () => {
+    // The distinguishing case is a *matching* non-zero hash: `clientHash !== 0` says "stale",
+    // `clientHash !== channelVersion` says "current". With no payload configured the server's
+    // version is 0, so the two rules agree for every non-zero hash and a test built on the
+    // default server cannot tell them apart -- which is why this one configures a payload and
+    // sends back its real Adler-32.
+    const payload = new Uint8Array([0, 2, 0, 7, 0, 9]); // any bytes; only the hash matters
+    server = new BnbServer({
+      host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
+      defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,
+      log: () => {},
+      resources: { payloads: new Map([[1, payload]]), versions: new Map() },
+    });
+    const ports = await server.start();
+    const ch = await loginToChannel(ports, `cs9m${Date.now() % 100000}`);
+    const version = adler32Bnb(0, payload) >>> 0;
+
+    ch.send(new PacketWriter(9, 2).u32(version));
+    const { pkt } = await ch.until(76);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u32()).toBe(version);
+    expect(r.u8()).toBe(0);        // current: nothing to download
+    expect(r.remaining).toBe(0);   // and no smartstream body follows
+    ch.end();
+  }, 20_000);
+
+  test('a mismatched hash still reports stale', async () => {
+    const payload = new Uint8Array([0, 2, 0, 7, 0, 9]);
+    server = new BnbServer({
+      host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
+      defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,
+      log: () => {},
+      resources: { payloads: new Map([[1, payload]]), versions: new Map() },
+    });
+    const ports = await server.start();
+    const ch = await loginToChannel(ports, `cs9x${Date.now() % 100000}`);
+    ch.send(new PacketWriter(9, 2).u32(0xdeadbeef));
+    const { pkt } = await ch.until(76);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u32()).toBe(0xdeadbeef);
+    expect(r.u8()).toBe(1);
+    expect(r.remaining).toBeGreaterThan(0); // the table came with it
+    ch.end();
+  }, 20_000);
+
+  test('a second C->S 9 answers hasUpdate=0 without resending the table', async () => {
+    const payload = new Uint8Array([0, 2, 0, 7, 0, 9]);
+    server = new BnbServer({
+      host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
+      defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,
+      log: () => {},
+      resources: { payloads: new Map([[1, payload]]), versions: new Map() },
+    });
+    const ports = await server.start();
+    const ch = await loginToChannel(ports, `cs9r${Date.now() % 100000}`);
+    ch.send(new PacketWriter(9, 2).u32(0xdeadbeef));
+    await ch.until(76);
+    ch.send(new PacketWriter(9, 2).u32(0xdeadbeef));
+    const { pkt } = await ch.until(76);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u32()).toBe(0xdeadbeef);
+    expect(r.u8()).toBe(0);
+    expect(r.remaining).toBe(0);
+    ch.end();
+  }, 20_000);
 });

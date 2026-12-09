@@ -14,6 +14,7 @@
  * silent guest login is how a player ends up in someone else's account.
  */
 import { PacketCodecError } from '../wire/errors.ts';
+import { adler32Bnb } from '../wire/smartstream.ts';
 import { PacketReader, PacketWriter } from '../wire/packet.ts';
 import { AccountStore } from '../db/accounts.ts';
 import type { Database } from 'bun:sqlite';
@@ -385,13 +386,23 @@ export class ChannelDispatcher implements Dispatcher {
         // a hash query with no prepare UI at all.
         const clientHash = r.remaining >= 4 ? r.u32() : 0;
         const payload = this.cfg.resources.payloads.get(1);
-        // Only claim an update when there is actually something to send; announcing hasUpdate=1
-        // with no payload would leave the client waiting for bytes that never come.
-        const need = payload !== undefined && clientHash !== 0;
+        // Compare against the Adler-32 of the payload the server would send, not against zero.
+        // `clientHash !== 0` said "stale" to every client that had any hash at all, so a client
+        // whose cache was current still downloaded the whole table on every login.
+        const channelVersion = payload === undefined ? 0 : adler32Bnb(0, payload) >>> 0;
+        if (session.channelPushed) {
+          // The table already went out (or S->C 10 wrote it to disk); answer "reuse your local
+          // copy" rather than re-sending the smartstream on every re-request.
+          session.send(new PacketWriter(76, S2C_MODE).u32(clientHash).u8(0));
+          this.sendChannelStatuses(session);
+          return;
+        }
+        const need = clientHash !== channelVersion;
         const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(need ? 1 : 0);
         if (need && payload !== undefined) w.smartstream(payload);
         session.send(w);
         this.sendChannelStatuses(session);
+        session.channelPushed = true;
         return;
       }
       case 14: {

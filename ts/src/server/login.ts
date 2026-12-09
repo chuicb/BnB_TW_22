@@ -22,6 +22,7 @@ import type { StageBResources } from './handshake.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import { ipToWireU32 } from '../protocol/ip.ts';
+import { adler32Bnb } from '../wire/smartstream.ts';
 import { CHANNEL_MODE_NORMAL } from './room.ts';
 import type { Dispatcher } from './tcp.ts';
 
@@ -134,14 +135,30 @@ export class LoginDispatcher implements Dispatcher {
         // Channel2 hash echo. S->C 76 must return the client's own hash verbatim; +48140 is
         // only recomputed by sub_5D3BFC, not by S->C 10.
         const clientHash = r.u32();
-        const need = clientHash !== 0;
-        const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(need ? 1 : 0);
-        if (need) {
-          const payload = this.cfg.resources.payloads.get(1);
-          if (payload !== undefined) w.smartstream(payload);
+        // Whether the client needs a reload is decided by comparing its hash against the Adl
+        // version of the payload the server would send -- not against zero. `clientHash !== 0`
+        // says "any client that has a hash at all is stale", which forces a full smartstream
+        // download on every login and, worse, never lets an up-to-date client skip it.
+        const payload = this.cfg.resources.payloads.get(1);
+        const channelVersion = payload === undefined ? 0 : adler32Bnb(0, payload) >>> 0;
+        if (session.channelPushed) {
+          // A second C->S 9 (the client re-requesting after S->C 10) must not resend the table:
+          // S->C 10 already wrote channel2_*.ssd to disk, so hasUpdate=0 tells the client to
+          // reload its local cache. The reference tracks this on the session.
+          const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(0);
+          session.send(w);
+          this.sendChannelStatuses(session);
+          return;
         }
+        const need = clientHash !== channelVersion;
+        const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(need ? 1 : 0);
+        if (need && payload !== undefined) w.smartstream(payload);
         session.send(w);
         this.sendChannelStatuses(session);
+        // Set AFTER the list push, which is where the reference sets it (`send_channel_list_push`
+        // at the tail of its C->S 9 handler). Setting it earlier makes this very reply report
+        // hasUpdate=0 and the table is never delivered.
+        session.channelPushed = true;
         return;
       }
 
