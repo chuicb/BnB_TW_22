@@ -224,7 +224,7 @@ interface RoomGame {
    * in-flight bubble and flame reactions, but it must not consume items or arm new effects --
    * sub_44E498 only runs while the local match is live, so such packets are replayed or spoofed.
    */
-  readonly roundEnding: { handle: { cancel(): void } | null; winner: number | null };
+  readonly roundEnding: { handle: { cancel(): void } | null };
   /**
    * The three-minute round cap, plus the reference's five-second grace.
    *
@@ -285,7 +285,7 @@ export class GameChannels {
       g = {
         loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0,
         clockSeed: 0, timeout: null, flush: null, bombAuthority: new Map(),
-        roundEnding: { handle: null, winner: null },
+        roundEnding: { handle: null },
         deadline: null,
         starters: 0,
       };
@@ -593,7 +593,16 @@ export class GameChannels {
       this.settleRound(room, null);
       return;
     }
-    g.roundEnding.winner = winner;
+    // Results are recorded *now*, not in the settle callback.
+    //
+    // The reference writes every member's profile at the moment the round is decided
+    // (`_check_round_outcome`, right where `round_ending` is set) and only then arms the
+    // four-second `round_end_delay` that leads to end_round. Recording at settle instead loses
+    // anyone who leaves during the window: both implementations drop a departing member from
+    // the room, so a settle-time sweep no longer sees them, and a player who quit after the
+    // match was already decided never takes the loss -- or, worse, the winner's win when they
+    // are the one who quits to dodge a loss. Deciding and recording are one event.
+    this.recordResult(room, winner);
     g.roundEnding.handle = this.deps.schedule(() => {
       g.roundEnding.handle = null;
       this.settleRound(room, winner);
@@ -642,6 +651,18 @@ export class GameChannels {
     return this.games.get(session.roomId)?.roundEnding.handle !== null;
   }
 
+  /**
+   * Write every current member's win/loss for a decided round.
+   *
+   * Separate from `settleRound` because the two happen at different times: the reference records
+   * at decision and settles four seconds later. Keeping them in one place is what made a
+   * mid-window departure skip its result.
+   */
+  private recordResult(room: Room, winner: number): void {
+    if (this.deps.recordRoundResult === undefined) return;
+    this.deps.recordRoundResult(room, winner);
+  }
+
   private settleRound(room: Room, winner: number | null): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || g.round === null) return;
@@ -652,12 +673,10 @@ export class GameChannels {
       this.deps.log(`[room ${room.roomId}] round not settled: it began with ${g.starters} player(s)`);
       return;
     }
-    // Recorded before the round is torn down below, because the alive list lives on it.
     // `winner === null` is an abandoned round: nobody is credited, which is what the reference's
-    // end_round(players_left) path does too -- it never reaches the profile loop.
-    if (winner !== null) {
-      this.deps.recordRoundResult?.(room, winner);
-    }
+    // end_round(players_left) path does too -- it never reaches the profile loop. A *decided*
+    // round was already recorded by `finishRound` at decision time, before the delay; recording
+    // again here would double-count every match.
     if (g.deadline !== null) {
       g.deadline.cancel();
       g.deadline = null;

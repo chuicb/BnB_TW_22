@@ -669,3 +669,63 @@ describe('C->S 142 carried-item scatter ownership', () => {
   }, 30_000);
 
 });
+
+/**
+ * When the round result is recorded, not just that it is.
+ *
+ * The reference writes every member's profile at the instant the round is *decided*
+ * (`_check_round_outcome`, beside `round_ending = True`) and only then arms the four-second
+ * delay that leads to end_round. TS used to record inside the settle callback, four seconds
+ * later. Both implementations remove a departing member from the room, so a settle-time sweep
+ * no longer sees anyone who left in between: a player who quit after the match was decided
+ * silently took no result -- including a winner who quit to bank a win, or more commonly a
+ * loser whose loss simply never landed.
+ */
+describe('round results are recorded at decision, not at settle', () => {
+  test('the win lands before the four-second settle', async () => {
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as { finishRound(r: unknown, w: number | null): void };
+    const accounts = (server as unknown as {
+      accounts: { get(a: string): { wins: number; losses: number } | null };
+    }).accounts;
+
+    const before = accounts.get('e2e0');
+    expect(before).not.toBeNull();
+    const winsBefore = before!.wins;
+
+    games.finishRound(room, room.all()[0]!.team & 0x1f);
+
+    // Read immediately: the delay is 4000 ms, so this is well inside the window. If recording
+    // were still inside the settle callback the number would be unchanged here.
+    const during = accounts.get('e2e0');
+    expect(during!.wins).toBe(winsBefore + 1);
+
+    chief.end();
+    guest.end();
+  }, 25_000);
+
+  test('a player who leaves during the window still takes the loss', async () => {
+    // The case the timing protects: the loser quits while the winner's animation plays.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as { finishRound(r: unknown, w: number | null): void };
+    const accounts = (server as unknown as {
+      accounts: { get(a: string): { wins: number; losses: number } | null };
+    }).accounts;
+
+    const loserWinsBefore = accounts.get('e2e1')!.losses;
+    // Slot 0's team wins.
+    games.finishRound(room, room.members.get(0)!.team & 0x1f);
+    // The guest leaves immediately, still inside the 4 s window.
+    guest.end();
+    await Bun.sleep(60);
+
+    const after = accounts.get('e2e1');
+    expect(after!.losses).toBe(loserWinsBefore + 1);
+
+    chief.end();
+  }, 25_000);
+});
