@@ -576,12 +576,12 @@ export function roundEnd(session: Session, room: Room): void {
   session.send(w);
 }
 
-/** S->C 153 return to prepare (sub_4F2D1A -> stage 12): `u8, u32, u8, u16, u8`. */
-export function returnToPrepare(session: Session, init: { slot: number; leaveUid: number }): void {
-  session.send(
-    new PacketWriter(153, S2C_MODE).u8(0xff).u32(init.leaveUid >>> 0).u8(0).u16(0).u8(0x80 | (init.slot & 0x7f)),
-  );
-}
+// `returnToPrepare` used to live here: a S->C 153 variant with the *departure* layout
+// (`u8 0xff, u32 leaveUid, u8, u16, u8`). It had no caller, and the layout was wrong for its
+// name -- spec L3371's round-settle form is `u8 resultKind, u8 f93, up to 3 * {u8 empty,
+// [raw[3] slotBits]}`, which `roundEnd` above already sends correctly. A dead function with the
+// wrong layout is worse than no function: the next person to want "return to prepare" would have
+// found the name they were looking for and shipped a packet the client reads as a departure.
 
 /**
  * S->C 138 bomb placement (sub_4EC331).
