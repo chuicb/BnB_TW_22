@@ -136,6 +136,14 @@ export interface ChannelConfig {
     name: string,
   ) => { isTeam: boolean; teamCount: number; spawns: number } | undefined;
   /**
+   * Per-channel status words for S->C 12, indexed by channel.
+   *
+   * Only the low byte is compared (sub_59DBD9). 128 is special: the client then writes an extra
+   * u8 into C->S 76 before the password. There is no `channel2_*.ssd` in this build, so absent
+   * entries fall back to CHANNEL_MODE_NORMAL exactly as the reference does.
+   */
+  readonly channelStatuses?: readonly number[];
+  /**
    * The lobby resource pulls: C->S 276/278/281 map to these payloads, and S->C 16 advertises
    * their versions. Omitted when the asset archive is not loaded, in which case S->C 16 still
    * has to carry three dwords and the pulls are answered with an empty table rather than
@@ -1340,6 +1348,11 @@ export class ChannelDispatcher implements Dispatcher {
     const roomId = r.remaining >= 4 ? r.u32() : 0;
     let password = '';
     if (opcode === 76) {
+      // sub_4C4D93: when the channel's status byte is 128, the client writes u8(1) *before* the
+      // password (sub_59DBD9() == 128 gates it). Reading it as part of the password would take
+      // the flag byte as the length prefix and shift every following field, so the password
+      // compare and the account list would both read garbage.
+      if (this.channelModeOf(session.channel) === 128 && r.remaining >= 1) r.u8();
       if (r.remaining >= 2) password = r.string();
       if (r.remaining >= 1) {
         const nAcc = r.u8();
@@ -1803,9 +1816,22 @@ export class ChannelDispatcher implements Dispatcher {
    * standard eight-slot prepare UI and the S->C 113 slot loop. Without it the client builds no
    * prepare stage, so a room looks entered but its slots never appear.
    */
+  /**
+   * The `u16` mode word S->C 12 published for this session's channel.
+   *
+   * Only the low byte is ever compared (sub_59DBD9 reads `u8`), and this build has no
+   * `channel2_*.ssd` to read real statuses from, so every channel is CHANNEL_MODE_NORMAL --
+   * the same synthetic default the reference uses. The accessor exists so the join path and
+   * the status push cannot drift apart: if a real status source ever appears, both move.
+   */
+  private channelModeOf(channelIndex: number): number {
+    const mode = this.cfg.channelStatuses?.[channelIndex];
+    return (mode ?? CHANNEL_MODE_NORMAL) & 0xff;
+  }
+
   private sendChannelStatuses(session: Session): void {
     const w = new PacketWriter(12, S2C_MODE).u16(this.cfg.channels.length);
-    for (let i = 0; i < this.cfg.channels.length; i += 1) w.u16(CHANNEL_MODE_NORMAL & 0xff);
+    for (let i = 0; i < this.cfg.channels.length; i += 1) w.u16(this.channelModeOf(i));
     session.send(w);
   }
 

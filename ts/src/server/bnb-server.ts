@@ -28,6 +28,14 @@ export interface BnbServerConfig {
   readonly redirectIp: string;
   readonly databasePaths?: string;
   readonly channels?: readonly { name: string; world: number; capacity: number }[];
+  /**
+   * Per-channel status words for S->C 12, indexed by channel.
+   *
+   * Only the low byte is compared (sub_59DBD9), and 128 is special: the client then writes an
+   * extra u8 into C->S 76 before the password. There is no `channel2_*.ssd` in this build, so
+   * absent entries fall back to CHANNEL_MODE_NORMAL, exactly as the reference does.
+   */
+  readonly channelStatuses?: readonly number[];
   readonly defaultMapId?: number;
   readonly defaultMapName?: string;
   /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
@@ -174,6 +182,7 @@ export class BnbServer {
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
       ...(lobbyResources === undefined ? {} : { lobbyResources }),
+      ...(cfg.channelStatuses === undefined ? {} : { channelStatuses: cfg.channelStatuses }),
       ...(mapNameById === undefined ? {} : { mapNameById }),
       ...(mapIdByName === undefined ? {} : { mapIdByName }),
       ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),

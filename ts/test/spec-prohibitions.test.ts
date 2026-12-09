@@ -988,3 +988,34 @@ describe('lobby resources are advertised and served', () => {
     cli.end();
   }, 30_000);
 });
+
+describe('C->S 76 carries an extra byte on a mode-128 channel', () => {
+  test('the flag before the password is consumed, not mistaken for its length', async () => {
+    // sub_4C4D93: `if sub_59DBD9() == 128: r.u8()` runs BEFORE the password string. On such a
+    // channel the client sends roomNo, roomId, u8(1), str password, u8 nAcc. Reading the flag
+    // as part of the password takes it for the length prefix, so a 1-byte "password" is read,
+    // the real password is never compared, and every field after it shifts by one.
+    server = new BnbServer({
+      host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
+      defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,
+      log: () => {},
+      channels: [{ name: 'mode128', world: 1, capacity: 12 }],
+      channelStatuses: [128],
+    });
+    const ports = await server.start();
+
+    const { cli: chief, roomNo } = await openRoom(ports, 'm128c');
+    const guest = await loginToChannel(ports, 'm128g');
+    clients.push(guest);
+    guest.send(new PacketWriter(64, 2).u16(0));
+    guest.send(new PacketWriter(80, 2).u16(0));
+    await guest.until(78, 2000);
+    // The extra u8(1) sits between roomId and the password.
+    guest.send(new PacketWriter(76, 2).u16(roomNo).u32(0).u8(1).string('').u8(0));
+    const { pkt } = await guest.until(80, 2000);
+    expect(new PacketReader(pkt.payload, 3).u8()).toBe(0); // joined
+
+    chief.end();
+    guest.end();
+  }, 30_000);
+});
