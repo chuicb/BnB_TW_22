@@ -537,4 +537,39 @@ describe('C->S 142 carried-item scatter ownership', () => {
     chief.send(new PacketWriter(113, 2).u8((8 << 4) | 0).u16(80).u16(80));
     expect(await guest.until(144, 800).then(() => true, () => false)).toBe(true);
   }, 25_000);
+
+  test('board-mutating opcodes are locked once the round is decided', async () => {
+    // Spec L1122 names six opcodes alongside the dropped acts: 107 (place), 109 (detonate or
+    // re-arm), 110 (push), 112 (kick), 120 (dart), 123 (drill). Every one changes the board,
+    // and the board is already settled -- unlike the 113 acts there is no in-flight animation
+    // to preserve, so the whole opcode is refused.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, { row: number; col: number; loadout: { shoe: boolean } }> };
+    };
+    const round = games.roundOf(room);
+    const p = round.players.get(0)!;
+    // Give the chief a shoe so a kick would otherwise be legal; without it the 112 below would
+    // be refused for the wrong reason and the differential would not fire.
+    p.loadout.shoe = true;
+
+    games.finishRound(room, 0);
+    expect((server!.games as unknown as { isRoundEnding(r: unknown): boolean }).isRoundEnding(room)).toBe(true);
+
+    // 107 place a bomb: refused, so no S->C 138 reaches the peer.
+    chief.send(new PacketWriter(107, 2).u8(0).u32(1).u8(p.row).u8(p.col).u8(0).u8(1));
+    expect(await guest.until(138, 400).then(() => true, () => false)).toBe(false);
+
+    // 112 kick: refused, so no S->C 139.
+    chief.send(new PacketWriter(112, 2).u8(0).u8(p.row).u8(p.col));
+    expect(await guest.until(139, 400).then(() => true, () => false)).toBe(false);
+
+    // 110 push: refused, so no S->C 140.
+    chief.send(new PacketWriter(110, 2).u8(1).u8(1).u8(1).u8(2).u8(1).u8(0));
+    expect(await guest.until(140, 400).then(() => true, () => false)).toBe(false);
+  }, 25_000);
 });

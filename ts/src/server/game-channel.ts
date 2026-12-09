@@ -114,6 +114,17 @@ export const ROUND_END_DELAY_MS = 4000;
  */
 const DROPPED_WHEN_ENDING: ReadonlySet<number> = new Set([0, 10, 12, 14, 15]);
 
+/**
+ * C->S opcodes spec L1122 drops once the round is decided.
+ *
+ * 109 re-arms or detonates a fuse, 110 pushes a box, 112 kicks a bomb, 107 places one, 120
+ * throws a dart and 123 drills a box: every one of them changes the board, and the board is
+ * already settled. Unlike the 113 acts these need no per-act split -- none of them has an
+ * in-flight animation the client is still flushing -- so the dispatcher refuses the whole
+ * opcode.
+ */
+export const ROUND_END_LOCKED_OPS: ReadonlySet<number> = new Set([107, 109, 110, 112, 120, 123]);
+
 export interface GameDeps {
   /** Resolve a room's map by id/name, or null when the map cannot be loaded. */
   loadMap(room: Room): MapData | null;
@@ -528,6 +539,12 @@ export class GameChannels {
    */
   isRoundEnding(room: Room): boolean {
     return this.games.get(room.roomId)?.roundEnding.handle !== null;
+  }
+
+  /** Same question, asked from the dispatcher where only the session is in hand. */
+  isSessionRoundEnding(session: Session): boolean {
+    if (session.roomId === null) return false;
+    return this.games.get(session.roomId)?.roundEnding.handle !== null;
   }
 
   private settleRound(room: Room, winner: number | null): void {

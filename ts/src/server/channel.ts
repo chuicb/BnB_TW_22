@@ -44,7 +44,7 @@ import {
 } from './packets.ts';
 import type { LobbyUser } from './packets.ts';
 import { CHANNEL_MODE_NORMAL, Lobby } from './room.ts';
-import type { GameChannels } from './game-channel.ts';
+import { ROUND_END_LOCKED_OPS, type GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
 import type { BomberCatalog } from '../game/items.ts';
 import type { MapGroup } from '../game/mapgroup.ts';
@@ -336,6 +336,16 @@ export class ChannelDispatcher implements Dispatcher {
   // ------------------------------------------------------------------
 
   private dispatchLobby(session: Session, opcode: number, r: PacketReader): void {
+    // Spec L1122 round-end lock: once the round is decided, replayed board mutations are
+    // dropped. The acts (113) are filtered inside `playerAction` because they share a packet
+    // with reactions that must still flow; the board-mutating opcodes have no such split, so
+    // they are refused here, before any of them parses its body.
+    if (this.games !== null && this.games.isSessionRoundEnding(session)) {
+      if (ROUND_END_LOCKED_OPS.has(opcode)) {
+        this.log(`[${session.peer}] C->S ${opcode} ignored: round already decided`);
+        return;
+      }
+    }
     switch (opcode) {
       case 9: {
         // Channel_HashQuery: `u32 localChannelAdler32` for the client's cached
