@@ -596,13 +596,19 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     const p = round.players.get(0)!;
     // Walk to a cell the player is not already on so the position update is observable.
     const [row, col] = [p.row === 5 ? 6 : 5, p.col];
-    chief.send(new PacketWriter(113, 2).u8(0x80 | 0).u16(col * 40).u16(row * 40));
+    // The real client reports the cell's bottom-left pixel: x = 40*col, y = 40*row + 39
+    // (sub_4F267E case 8; the oracle's own _move_to uses exactly this). Sending 40*row instead
+    // would be the cell's top edge, which sub_44B432 maps to the row *above* -- the fixture would
+    // be asserting a convention no client uses.
+    const px = col * 40;
+    const py = row * 40 + 39;
+    chief.send(new PacketWriter(113, 2).u8(0x80 | 0).u16(px).u16(py));
 
     const { pkt } = await guest.until(144);
     const r = new PacketReader(pkt.payload, 3);
     expect(r.u8()).toBe(0x80);
-    expect(r.u16()).toBe(col * 40);
-    expect(r.u16()).toBe(row * 40);
+    expect(r.u16()).toBe(px);
+    expect(r.u16()).toBe(py);
     expect(r.remaining).toBe(0);
     expect(round.players.get(0)!.row).toBe(row);
     expect(round.players.get(0)!.col).toBe(col);
@@ -645,8 +651,13 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     victim.trapped = true;
     victim.trappedAt = 0;
 
+    // Real client convention (sub_4F267E case 8): the cell's bottom-left pixel, x = 40*col,
+    // y = 40*row + 39. 144 echoes the px/py it received rather than re-deriving a cell, so the
+    // fixture has to send a value a client would actually send or it is asserting its own typo.
+    const vpx = victim.col * 40;
+    const vpy = victim.row * 40 + 39;
     guest.send(
-      new PacketWriter(113, 2).u8(0x41).u16(victim.col * 40).u16(victim.row * 40)
+      new PacketWriter(113, 2).u8(0x41).u16(vpx).u16(vpy)
         .u8(0).u8(1).u8(victim.row).u8(victim.col).u8(3),
     );
 
@@ -654,8 +665,8 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     const { pkt: action } = await chief.until(144);
     const r = new PacketReader(action.payload, 3);
     expect(r.u8()).toBe(0x41); // act 4, slot 1
-    expect(r.u16()).toBe(victim.col * 40);
-    expect(r.u16()).toBe(victim.row * 40);
+    expect(r.u16()).toBe(vpx);
+    expect(r.u16()).toBe(vpy);
     expect(r.u8()).toBe(0); // killer slot 0
     expect(r.u8()).toBe(1); // one entry
     expect([r.u8(), r.u8(), r.u8()]).toEqual([victim.row, victim.col, 3]);
@@ -683,7 +694,7 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     const victim = round.players.get(1)!;
     victim.trapped = false;
     guest.send(
-      new PacketWriter(113, 2).u8(0x41).u16(victim.col * 40).u16(victim.row * 40)
+      new PacketWriter(113, 2).u8(0x41).u16(victim.col * 40).u16(victim.row * 40 + 39)
         .u8(0).u8(0),
     );
     await chief.until(158);
@@ -1582,5 +1593,106 @@ describe('invite 21 / 25 and whisper 20 / 24', () => {
     await expect(sender.until(24, 250)).rejects.toThrow();
     sender.end();
     target.end();
+  });
+});
+
+/**
+ * C->S 107 with the throw extension over the wire.
+ *
+ * The extension exists only when 0x20 is set in flags, and it ends in a u16 that S->C 138 must
+ * echo. Before §55.6 TS never read any of it: a throw was validated as a plain placement, so
+ * the bomb landed at the player's feet and the four extension bytes were left in the reader
+ * unread -- which is also why no test noticed.
+ */
+describe('thrown bomb over the wire', () => {
+  async function soloRound(name: string) {
+    const ports = await start({ allowSolo: true });
+    const { cli } = await createRoom(ports, name);
+    ready(cli, 0);
+    await cli.until(182);
+    ackLoad(cli);
+    await cli.until(135);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const round = gamesOf(room.roomId).round!;
+    return { cli, round, room };
+  }
+
+  test('the 138 echo carries the reported triple and the trailing u16', async () => {
+    const { cli, round } = await soloRound('thrower');
+    const p = round.players.get(0)!;
+    p.loadout.punch = true;
+    // Slot 0 spawns at (11, 13). Find a direction the bomb actually slides from there.
+    let dir = -1;
+    let dest = { row: 0, col: 0 };
+    for (const d of [2, 0, 1, 3]) {
+      const rest = round.slideDestination({ row: 11, col: 13 } as never, d);
+      if (rest.row !== 11 || rest.col !== 13) {
+        dir = d;
+        dest = rest;
+        break;
+      }
+    }
+    expect(dir).toBeGreaterThanOrEqual(0);
+
+    cli.send(new PacketWriter(107, 2).u8(0).u32(7).u8(11).u8(13).u8(0).u8(0x20 | 1)
+      .u8(dest.row).u8(dest.col).u8(dir).u16(0xabcd));
+    const { pkt } = await cli.until(138);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0);          // slot
+    expect(r.u32()).toBe(7);         // bombId
+    r.u32(); r.u32();                // t0, t1
+    expect(r.u8()).toBe(dest.row);
+    expect(r.u8()).toBe(dest.col);
+    r.u8();                          // bombType
+    expect(r.u8() & 0x20).not.toBe(0);
+    // The three extension bytes, echoed from the request rather than recomputed.
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([dest.row, dest.col, dir]);
+    r.u16();                         // bombKey, server-assigned
+    expect(r.u16()).toBe(0xabcd);    // extra10, echoed verbatim
+    cli.end();
+  });
+
+  test('a throw claiming a cell the slide does not reach places nothing', async () => {
+    const { cli, round } = await soloRound('badthrow');
+    const p = round.players.get(0)!;
+    p.loadout.punch = true;
+    cli.send(new PacketWriter(107, 2).u8(0).u32(8).u8(11).u8(13).u8(0).u8(0x20 | 1)
+      .u8(1).u8(1).u8(2).u16(0));
+    await Bun.sleep(80);
+    expect(round.bombs.size).toBe(0);
+    expect(cli.has(138)).toBe(false);
+    cli.end();
+  });
+
+  test('a throw without the punch glove is refused even at the right cell', async () => {
+    const { cli, round } = await soloRound('nopunch');
+    // No punch glove on this one.
+    let dir = -1;
+    let dest = { row: 0, col: 0 };
+    for (const d of [2, 0, 1, 3]) {
+      const rest = round.slideDestination({ row: 11, col: 13 } as never, d);
+      if (rest.row !== 11 || rest.col !== 13) {
+        dir = d;
+        dest = rest;
+        break;
+      }
+    }
+    expect(dir).toBeGreaterThanOrEqual(0);
+    cli.send(new PacketWriter(107, 2).u8(0).u32(9).u8(11).u8(13).u8(0).u8(0x20 | 1)
+      .u8(dest.row).u8(dest.col).u8(dir).u16(0));
+    await Bun.sleep(80);
+    expect(round.bombs.size).toBe(0);
+    cli.end();
+  });
+
+  test('a truncated throw extension is dropped, not read past its end', async () => {
+    const { cli, round } = await soloRound('truncthrow');
+    const p = round.players.get(0)!;
+    p.loadout.punch = true;
+    // 0x20 set but only two of the five extension bytes present.
+    cli.send(new PacketWriter(107, 2).u8(0).u32(10).u8(11).u8(13).u8(0).u8(0x20 | 1).u8(4));
+    await Bun.sleep(80);
+    expect(round.bombs.size).toBe(0);
+    cli.end();
   });
 });

@@ -988,7 +988,24 @@ export class ChannelDispatcher implements Dispatcher {
           return;
         }
         const bombType = rawBombType;
-        this.games.placeBomb(room, session, { bombKey, row, col, power: flags & 0x0f, flags, bombType });
+        // A thrown placement carries a 3-byte extension (row2, col2, dir) and then a u16 that is
+        // echoed back in S->C 138. The extension is present exactly when 0x20 is set, so a
+        // packet that claims a throw without the bytes is truncated, not a throw with defaults.
+        let throwTo: { row: number; col: number; dir: number } | undefined;
+        let extra10 = 0;
+        if ((flags & 0x20) !== 0) {
+          if (r.remaining < 5) {
+            this.log(`[${session.peer}] op107 throw extension truncated (${r.remaining}B)`);
+            return;
+          }
+          throwTo = { row: r.u8(), col: r.u8(), dir: r.u8() };
+          extra10 = r.u16();
+        }
+        this.games.placeBomb(room, session, {
+          bombKey, row, col, power: flags & 0x0f, flags, bombType,
+          ...(throwTo !== undefined ? { throwTo } : {}),
+          extra10,
+        });
         return;
       }
       case 109: {
@@ -1596,7 +1613,8 @@ export class ChannelDispatcher implements Dispatcher {
     // check, but it feeds the identical map, so copying the omission would only mean a malformed
     // datagram decides when the map is indexed out of range.
     if (px >= (round.map.width + 1) * 40 || py >= (round.map.height + 1) * 40) return;
-    round.setPosition(slot, Math.floor(py / 40), Math.floor(px / 40));
+    const cell = round.cellOfPx(px, py);
+    round.setPosition(slot, cell.row, cell.col);
   }
 
   /** Drop a departed player's relay endpoint. Wired to the relay by the composition root. */

@@ -201,6 +201,16 @@ export interface BombPlacement {
   readonly ringPower?: number;
   readonly remote?: boolean;
   readonly thrown?: boolean;
+  /**
+   * A thrown bomb's reported resting place and slide direction (C->S 107's 3-byte extension).
+   *
+   * The client does not send the destination as free text: it names the cell it believes the
+   * bomb slid to and the direction it went, and the server checks that claim against its own
+   * `slideDestination` before accepting it. Ignoring the extension -- which is what TS used to
+   * do -- means a thrown bomb simply lands where it was placed, so a throw that crosses half the
+   * map is either refused for being too far from the player or accepted at the wrong cell.
+   */
+  readonly throwTo?: { row: number; col: number; dir: number };
 }
 
 export interface RoundPlayer {
@@ -389,12 +399,43 @@ export class Round {
     const existing = this.bombsByRequest.get(requestKey);
     if (existing !== undefined) return existing;
 
-    const key = cellKey(p.row, p.col);
-    if (this.map.staticCells.has(key)) throw new RoundError('cell is a static wall');
-    if (this.bombsAt(p.row, p.col).length > 0) throw new RoundError('cell already has a bomb');
-    if (Math.max(Math.abs(player.row - p.row), Math.abs(player.col - p.col)) > 1) {
-      throw new RoundError('placement is not adjacent to the player');
+    // A throw is the one placement that is *not* adjacent: the bomb leaves the player's hand and
+    // the client reports where it came to rest. The reference splits the two paths at `is_throw`
+    // and never applies the adjacency rule to the thrown destination.
+    const throwTo = p.throwTo;
+    if (throwTo !== undefined) {
+      if (!player.loadout.punch && !player.loadout.hasStatus('superman', now)) {
+        throw new RoundError('throw needs punch glove or superman');
+      }
+      if (throwTo.dir < 0 || throwTo.dir > 3) throw new RoundError('throw direction out of range');
+      if (throwTo.row < 0 || throwTo.row >= this.height ||
+          throwTo.col < 0 || throwTo.col >= this.width) {
+        throw new RoundError('throw target out of bounds');
+      }
+      // The reported destination must be exactly where the server's own slide rules say a bomb
+      // released from the placement cell would stop. Accepting the client's word would let it
+      // teleport a bomb through a wall; refusing anything but the exact cell keeps the two
+      // sides' physics identical without the client having to reimplement them perfectly.
+      const rest = this.slideDestination(
+        { row: p.row, col: p.col } as PlacedBomb, throwTo.dir,
+      );
+      if (rest.row !== throwTo.row || rest.col !== throwTo.col) {
+        throw new RoundError(
+          `throw target (${throwTo.row},${throwTo.col}) != slide rest (${rest.row},${rest.col})`,
+        );
+      }
+      if (this.playersOn(throwTo.row, throwTo.col, p.ownerSlot)) {
+        throw new RoundError('throw target has a player');
+      }
+    } else {
+      const key = cellKey(p.row, p.col);
+      if (this.map.staticCells.has(key)) throw new RoundError('cell is a static wall');
+      if (this.bombsAt(p.row, p.col).length > 0) throw new RoundError('cell already has a bomb');
+      if (Math.max(Math.abs(player.row - p.row), Math.abs(player.col - p.col)) > 1) {
+        throw new RoundError('placement is not adjacent to the player');
+      }
     }
+    const dest = throwTo ?? { row: p.row, col: p.col };
     const live = this.liveBombCount(p.ownerSlot, p.remote === true);
     const cap = p.remote === true ? 114 : player.loadout.bombs;
     if (live >= cap) throw new RoundError(`bomb pool full (${live}/${cap})`);
@@ -402,8 +443,8 @@ export class Round {
     const bomb: PlacedBomb = {
       bombKey: this.nextBombKey++,
       ownerSlot: p.ownerSlot,
-      row: p.row,
-      col: p.col,
+      row: dest.row,
+      col: dest.col,
       power: Math.max(1, Math.min(15, p.power)),
       shape: p.shape ?? 0,
       lineDir: p.lineDir ?? 0,
@@ -790,6 +831,40 @@ export class Round {
   }
 
   /** Move a player's reported position, clamped to the grid. */
+  /**
+   * sub_44B432: pixel space to grid space, `row = (py-15)//40`, `col = (px+20)//40`.
+   *
+   * Neither offset is a rounding detail -- the avatar sprite is not centred on its cell. Dropping
+   * them (a plain `py/40`) shifts the cell by up to one in each axis for a large band of
+   * coordinates, and every proximity rule reads the cell, so the error surfaces as a placement
+   * or rescue that is refused where the client's own view says it should be allowed.
+   *
+   * The clamp is sub_44B432's own, kept here so a coordinate off the top or left edge cannot
+   * index the grid from the wrong end.
+   */
+  cellOfPx(px: number, py: number): { row: number; col: number } {
+    return {
+      row: Math.max(0, Math.min(this.height - 1, Math.floor((py - 15) / 40))),
+      col: Math.max(0, Math.min(this.width - 1, Math.floor((px + 20) / 40))),
+    };
+  }
+
+  /**
+   * sub_44B432's companion predicate: is a live player standing on this cell?
+   *
+   * `excludeSlot` is not a convenience -- the reference's only three callers all pass the acting
+   * player, because a player is always standing on *some* cell and the throw/push target is
+   * checked against everyone else. A dead player occupies nothing.
+   */
+  playersOn(row: number, col: number, excludeSlot?: number): boolean {
+    for (const p of this.players.values()) {
+      if (p.slot === excludeSlot) continue;
+      if (!p.alive) continue;
+      if (p.row === row && p.col === col) return true;
+    }
+    return false;
+  }
+
   setPosition(slot: number, row: number, col: number): void {
     const player = this.players.get(slot);
     if (player === undefined) return;

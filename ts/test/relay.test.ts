@@ -375,17 +375,13 @@ describe('UDP position tracking', () => {
   test('op 2 carries a big-endian position at offset 7', () => {
     const h = posHarness();
     // localSlot, slotAttr, f8, then u16BE x = 0x01A0 (416), u16BE y = 0x00B0 (176)
-    h.relay.receive(frame(3, 2, [0, 0, 0, 0x01, 0xa0, 0x00, 0xb0]), {
-      ip: '10.0.0.7', port: 5000,
-    }, null, 7);
+    h.relay.receive(frame(3, 2, [0, 0, 0, 0x01, 0xa0, 0x00, 0xb0]), { ip: '10.0.0.7', port: 5000 });
     expect(h.seen).toEqual([{ slot: 3, px: 0x01a0, py: 0x00b0 }]);
   });
 
   test('op 1 carries a big-endian position at offset 8', () => {
     const h = posHarness();
-    h.relay.receive(frame(3, 1, [0, 3, 0, 0, 0x00, 0xc8, 0x01, 0x2c]), {
-      ip: '10.0.0.7', port: 5000,
-    }, null, 7);
+    h.relay.receive(frame(3, 1, [0, 3, 0, 0, 0x00, 0xc8, 0x01, 0x2c]), { ip: '10.0.0.7', port: 5000 });
     expect(h.seen).toEqual([{ slot: 3, px: 0x00c8, py: 0x012c }]);
   });
 
@@ -394,20 +390,20 @@ describe('UDP position tracking', () => {
     // x = 100, y = 200 -> raw = (100 << 4) | (200 << 14)
     const raw = ((100 << 4) | (200 << 14)) >>> 0;
     h.relay.receive(frame(3, 0, [0, raw & 0xff, (raw >>> 8) & 0xff,
-      (raw >>> 16) & 0xff, (raw >>> 24) & 0xff]), { ip: '10.0.0.7', port: 5000 }, null, 7);
+      (raw >>> 16) & 0xff, (raw >>> 24) & 0xff]), { ip: '10.0.0.7', port: 5000 });
     expect(h.seen).toEqual([{ slot: 3, px: 100, py: 200 }]);
   });
 
   test('an action that carries no position reports nothing', () => {
     const h = posHarness();
     // op 5 is a real action but not one of the three position layouts.
-    h.relay.receive(frame(3, 5, [1, 2, 3, 4, 5, 6, 7, 8]), { ip: '10.0.0.7', port: 5000 }, null, 7);
+    h.relay.receive(frame(3, 5, [1, 2, 3, 4, 5, 6, 7, 8]), { ip: '10.0.0.7', port: 5000 });
     expect(h.seen).toEqual([]);
   });
 
   test('a truncated position frame is skipped, not read past its end', () => {
     const h = posHarness();
-    h.relay.receive(frame(3, 2, [0, 0, 0, 0x01]), { ip: '10.0.0.7', port: 5000 }, null, 7);
+    h.relay.receive(frame(3, 2, [0, 0, 0, 0x01]), { ip: '10.0.0.7', port: 5000 });
     expect(h.seen).toEqual([]);
   });
 });

@@ -19,6 +19,7 @@ import {
   RE_FUSE_MAX_MS,
   Round,
   RoundError,
+  type PlacedBomb,
   makeLoadout,
 } from '../src/game/round.ts';
 import { PlayerLoadout } from '../src/game/loadout.ts';
@@ -1180,5 +1181,191 @@ describe('round clock and bubble timeout', () => {
     expect(p.alive).toBe(true);
     expect(r.expireBubbles(BUBBLE_TIMEOUT_MS)).toEqual([0]);
     expect(p.alive).toBe(false);
+  });
+});
+
+/**
+ * sub_44B432: pixel space to grid space.
+ *
+ * `row = (py-15)//40`, `col = (px+20)//40`. Both offsets are load-bearing: the avatar sprite is
+ * not centred on its cell, and the value a real client reports is the cell's bottom-left pixel
+ * (x = 40*col, y = 40*row + 39). A plain `py/40` agrees with the correct formula only on that
+ * one pixel per cell -- it disagrees on about 65% of the plane -- so every proximity rule built
+ * on the cell silently reads the row above.
+ */
+describe('cellOfPx', () => {
+  const r = () => round([0]);
+
+  test('the pixel a real client reports maps back to its own cell', () => {
+    // sub_4F267E case 8: x = 40*col, y = 40*row + 39.
+    const cases: ReadonlyArray<readonly [number, number]> = [[0, 0], [5, 7], [12, 14]];
+    for (const [row, col] of cases) {
+      expect(r().cellOfPx(col * 40, row * 40 + 39)).toEqual({ row, col });
+    }
+  });
+
+  test('a plain py/40 would land one row higher', () => {
+    // The cell's top edge, which is what a naive floor division assumes a player sits on.
+    const cell = r().cellOfPx(7 * 40, 5 * 40);
+    expect(cell).toEqual({ row: 4, col: 7 });
+    expect(Math.floor((5 * 40) / 40)).toBe(5); // the old formula, for contrast
+  });
+
+  test('the +20 column offset shifts a left-edge pixel into the previous column', () => {
+    // 19 px is the last pixel that still belongs to the cell to the left.
+    expect(r().cellOfPx(19, 100).col).toBe(0);
+    expect(r().cellOfPx(20, 100).col).toBe(1);
+  });
+
+  test('a coordinate off the top or left edge clamps instead of indexing backwards', () => {
+    expect(r().cellOfPx(0, 0)).toEqual({ row: 0, col: 0 });
+    expect(r().cellOfPx(0, 5)).toEqual({ row: 0, col: 0 });
+  });
+
+  test('a coordinate off the bottom or right edge clamps to the last cell', () => {
+    const m = r();
+    expect(m.cellOfPx(10_000, 10_000)).toEqual({ row: m.height - 1, col: m.width - 1 });
+  });
+
+  test('setPosition clamps the same way for a caller that supplies a cell directly', () => {
+    const g = round([0]);
+    g.setPosition(0, -5, -5);
+    expect(g.players.get(0)!.row).toBe(0);
+    expect(g.players.get(0)!.col).toBe(0);
+  });
+});
+
+/**
+ * C->S 107's throw extension: `u8 row2, u8 col2, u8 dir, u16 extra10`.
+ *
+ * A thrown bomb is the only placement that lands away from the player. The reference splits the
+ * two paths at `is_throw` and, for a throw, checks the reported destination against its own
+ * `slide_destination` instead of the adjacency rule. TS used to ignore the extension entirely:
+ * a throw was validated as if it were dropped at the player's feet, so the bomb landed at the
+ * placement cell. Nothing failed loudly -- the client just saw its bomb stop short.
+ */
+describe('thrown bombs (C->S 107 throw extension)', () => {
+  /** A round whose single player has a punch glove, standing on a known free cell. */
+  function thrower() {
+    const g = round([0], 0x2468);
+    const p = g.players.get(0)!;
+    p.loadout.punch = true;
+    p.alive = true;
+    return { g, p };
+  }
+
+  /**
+   * A direction in which a throw from the player's cell actually travels.
+   *
+   * Village00 puts its spawns in corners, so the first direction tried is often a wall. The
+   * house rule in this file applies: ask the map, do not assume "to the right".
+   */
+  function slidingDir(g: Round, p: { row: number; col: number }): number {
+    for (const dir of [2, 0, 1, 3]) {
+      const rest = g.slideDestination({ row: p.row, col: p.col } as PlacedBomb, dir);
+      if (rest.row !== p.row || rest.col !== p.col) return dir;
+    }
+    throw new Error('no direction slides from the spawn cell');
+  }
+
+  test('a throw places the bomb at the slide destination, not at the player', () => {
+    const { g, p } = thrower();
+    const dir = slidingDir(g, p);
+    const dest = g.slideDestination({ row: p.row, col: p.col } as PlacedBomb, dir);
+    // The slide must actually move for this test to say anything.
+    expect(dest.row !== p.row || dest.col !== p.col).toBe(true);
+    const bomb = g.placeBomb({
+      bombKey: 1, ownerSlot: 0, row: p.row, col: p.col, power: 3,
+      thrown: true, throwTo: { row: dest.row, col: dest.col, dir },
+    }, 1000);
+    expect(bomb.row).toBe(dest.row);
+    expect(bomb.col).toBe(dest.col);
+    expect(bomb.thrown).toBe(true);
+  });
+
+  test('a throw without a punch glove or superman is refused', () => {
+    const { g, p } = thrower();
+    const dir = slidingDir(g, p);
+    const dest = g.slideDestination({ row: p.row, col: p.col } as PlacedBomb, dir);
+    p.loadout.punch = false;
+    expect(() => g.placeBomb({
+      bombKey: 2, ownerSlot: 0, row: p.row, col: p.col, power: 3,
+      thrown: true, throwTo: { row: dest.row, col: dest.col, dir },
+    }, 1000)).toThrow(/punch glove/);
+  });
+
+  test('a destination the server slide rules do not reach is refused', () => {
+    const { g, p } = thrower();
+    // Claim the far side of the map: no slide from the player's cell ends there.
+    const bogus = { row: g.height - 1, col: g.width - 1 };
+    expect(() => g.placeBomb({
+      bombKey: 3, ownerSlot: 0, row: p.row, col: p.col, power: 3,
+      thrown: true, throwTo: { row: bogus.row, col: bogus.col, dir: 2 },
+    }, 1000)).toThrow(/slide rest/);
+  });
+
+  test('a direction outside 0..3 is refused', () => {
+    const { g, p } = thrower();
+    expect(() => g.placeBomb({
+      bombKey: 4, ownerSlot: 0, row: p.row, col: p.col, power: 3,
+      thrown: true, throwTo: { row: p.row, col: p.col, dir: 9 },
+    }, 1000)).toThrow(/direction out of range/);
+  });
+
+  test('a throw onto another live player is refused', () => {
+    const g = round([0, 1], 0x2468);
+    const p = g.players.get(0)!;
+    p.loadout.punch = true;
+    const other = g.players.get(1)!;
+    other.alive = true;
+    const dir = slidingDir(g, p);
+    const dest = g.slideDestination({ row: p.row, col: p.col } as PlacedBomb, dir);
+    // Park the other player on the landing cell.
+    other.row = dest.row;
+    other.col = dest.col;
+    expect(() => g.placeBomb({
+      bombKey: 5, ownerSlot: 0, row: p.row, col: p.col, power: 3,
+      thrown: true, throwTo: { row: dest.row, col: dest.col, dir },
+    }, 1000)).toThrow(/has a player/);
+  });
+
+  test('a plain placement still enforces adjacency', () => {
+    // The guard that must survive the split: no throwTo means the old rule.
+    const { g, p } = thrower();
+    // Slot 0 spawns in the bottom-right corner of a 13x15 map, so "+2" leaves the map and trips
+    // the bounds check instead of the adjacency one. Step inward instead.
+    const far = p.row - 2 >= 0 ? { row: p.row - 2, col: p.col } : { row: p.row, col: p.col - 2 };
+    expect(() => g.placeBomb({
+      bombKey: 6, ownerSlot: 0, row: far.row, col: far.col, power: 3,
+    }, 1000)).toThrow(/not adjacent/);
+  });
+});
+
+/**
+ * `playersOn` -- sub_44B432's companion predicate.
+ *
+ * The reference calls it from exactly three places (throw target, push target, scatter cell) and
+ * always excluding the acting player, because the actor is standing somewhere and the question
+ * is only ever "is anyone *else* there".
+ */
+describe('playersOn', () => {
+  test('finds a live player and excludes the named slot', () => {
+    const g = round([0, 1]);
+    const a = g.players.get(0)!;
+    const b = g.players.get(1)!;
+    b.row = a.row;
+    b.col = a.col;
+    expect(g.playersOn(a.row, a.col)).toBe(true);
+    // Excluding the only occupant on that cell plus the other slot is impossible, so exclude
+    // just the probe: with b moved away it must be false.
+    b.row = a.row === 0 ? 1 : 0;
+    expect(g.playersOn(a.row, a.col, 0)).toBe(false);
+  });
+
+  test('a dead player occupies nothing', () => {
+    const g = round([0]);
+    const a = g.players.get(0)!;
+    a.alive = false;
+    expect(g.playersOn(a.row, a.col)).toBe(false);
   });
 });

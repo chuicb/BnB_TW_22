@@ -746,6 +746,13 @@ export class GameChannels {
       flags: number;
       bombType?: number;
       ext?: { row2: number; col2: number; moveVal: number };
+      /** C->S 107's u16 after the throw extension; echoed verbatim in S->C 138. */
+      extra10?: number;
+      /**
+       * The 3-byte throw extension, split out from `ext` so `placeBomb` gets the fields it
+       * actually validates. `ext` keeps the raw triple only for the S->C 138 echo.
+       */
+      throwTo?: { row: number; col: number; dir: number };
     },
   ): PlacedBomb | null {
     const g = this.games.get(room.roomId);
@@ -760,6 +767,7 @@ export class GameChannels {
           power: req.power,
           remote: (req.flags & 0x40) !== 0,
           thrown: (req.flags & 0x20) !== 0,
+          ...(req.throwTo !== undefined ? { throwTo: req.throwTo } : {}),
         },
         this.deps.now(),
       );
@@ -778,6 +786,14 @@ export class GameChannels {
           flags: (req.flags & 0xf0) | (placed.power & 0x0f),
           ext: req.ext,
           bombKey: placed.bombKey,
+          // 138 echoes the reported triple, not the resolved cell: the client matches it against
+          // its own prediction to bind bombKey = -1. Recomputing it here from `placed` would
+          // hand back a different triple whenever the slide disagreed, and the client would
+          // leave the prediction unbound.
+          ...(req.throwTo !== undefined
+            ? { ext: { row2: req.throwTo.row, col2: req.throwTo.col, moveVal: req.throwTo.dir } }
+            : {}),
+          ...(req.extra10 !== undefined ? { extra10: req.extra10 } : {}),
         });
       }
       return placed;
