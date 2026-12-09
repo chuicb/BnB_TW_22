@@ -218,6 +218,16 @@ interface RoomGame {
    * sub_44E498 only runs while the local match is live, so such packets are replayed or spoofed.
    */
   readonly roundEnding: { handle: { cancel(): void } | null; winner: number | null };
+  /**
+   * How many players were in the room when the round *started*.
+   *
+   * Captured at start, not read live: the reference sets
+   * `room.had_multiple_players = len(room.members) >= 2` once the round begins and gates
+   * `_check_round_outcome` on it, so a round that began with one player can never be decided no
+   * matter who joins or leaves later. Reading the live count instead would let a solo round
+   * declare its occupant the winner.
+   */
+  starters: number;
 }
 
 /**
@@ -260,6 +270,7 @@ export class GameChannels {
         loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0,
         clockSeed: 0, timeout: null, flush: null, bombAuthority: new Map(),
         roundEnding: { handle: null, winner: null },
+        starters: 0,
       };
       this.games.set(room.roomId, g);
     }
@@ -450,6 +461,7 @@ export class GameChannels {
       return;
     }
     g.round = round;
+    g.starters = room.all().length;
     room.roundStarted = true;
 
     const relay = this.deps.relay();
@@ -584,6 +596,13 @@ export class GameChannels {
   private settleRound(room: Room, winner: number | null): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || g.round === null) return;
+    // The reference's `if not room.had_multiple_players: return`. A round that began with one
+    // player has nobody to lose to, so there is no result to record and no winner animation to
+    // honour -- `--allow-solo` exists for single-player *testing*, not for handing out wins.
+    if (g.starters < 2 && !this.deps.allowSolo) {
+      this.deps.log(`[room ${room.roomId}] round not settled: it began with ${g.starters} player(s)`);
+      return;
+    }
     // Recorded before the round is torn down below, because the alive list lives on it.
     // `winner === null` is an abandoned round: nobody is credited, which is what the reference's
     // end_round(players_left) path does too -- it never reaches the profile loop.

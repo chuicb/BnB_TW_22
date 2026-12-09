@@ -11,6 +11,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
+import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
 import { Client, loginToChannel } from './harness.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { Archive } from '../src/game/archive.ts';
@@ -610,4 +611,37 @@ describe('C->S 142 carried-item scatter ownership', () => {
     expect(guestRow.losses).toBe(1);
     expect(guestRow.exp).toBe(20);
   }, 25_000);
+
+  test('a round that began with one player is never settled', async () => {
+    // The reference sets had_multiple_players = len(members) >= 2 when the round starts and
+    // gates _check_round_outcome on it. A round that began solo has nobody to lose to, so
+    // declaring its occupant the winner would hand out a free result -- and allowSolo is a
+    // testing flag, not a licence to do that.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as {
+      games: Map<number, { starters: number }>;
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, unknown> } | null;
+    };
+    const g = games.games.get(room.roomId)!;
+    expect(g.starters).toBe(2);          // two members when the round began
+
+    // Rewind the snapshot to a solo start, which is what a --allow-solo launch produces.
+    // The settle is *deferred* by round_end_delay before it is refused, so a short absence check
+    // proves nothing -- wait past the whole delay and assert the round is still live.
+    g.starters = 1;
+    games.finishRound(room, 0);
+    expect(await chief.until(153, ROUND_END_DELAY_MS + 1500).then(() => true, () => false)).toBe(false);
+    expect(games.roundOf(room)).not.toBeNull();   // never torn down
+
+    // Positive control: with the real starter count the same call does settle.
+    g.starters = 2;
+    games.finishRound(room, 0);
+    expect(await chief.until(153, 7000).then(() => true, () => false)).toBe(true);
+    chief.end();
+    guest.end();
+  }, 30_000);
 });
