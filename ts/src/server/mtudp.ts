@@ -62,6 +62,19 @@ export interface RelayHost {
   sendUdp(target: Endpoint, datagram: Uint8Array): void;
   /** Log a dropped/rejected datagram. */
   onDrop?(reason: string, endpoint: Endpoint): void;
+  /**
+   * A peer reported its position over UDP.
+   *
+   * The relay carries the authoritative position too, not only the action stream: the reference
+   * decodes inner op 0/1/2 and writes `room.player_pos[sender.slot]`. Since every proximity rule
+   * reads that map -- placement distance, push adjacency, dart origin, drill, scatter, rescue
+   * reach, kill credit -- leaving it to TCP 113 alone means every one of those is computed from
+   * a position that stops updating whenever the relay is carrying the movement.
+   *
+   * Optional so a relay built for tests keeps compiling; a host that omits it simply does not
+   * track positions, which is the pre-existing behaviour.
+   */
+  onPosition?(room: RelayRoom, slot: number, px: number, py: number): void;
 }
 
 export interface RelayStats {
@@ -302,7 +315,50 @@ export class MtudpRelay {
       return;
     }
     this.bindIfUnbound(sender, addr);
+    this.trackPosition(sender, inner);
     this.forward(sender, inner, targetUid);
+  }
+
+  /**
+   * Decode the position out of a UDP action frame, when it carries one.
+   *
+   * The frame is `u8 type @0, u8 senderSlot @1, u16BE op @2, payload @4` -- so the opcode is a
+   * *word*, and the sender slot is the byte before it. Reading `inner[1]` here would silently
+   * treat the slot as the opcode. Each layout then starts at its own offset:
+   *
+   *   op 0 (sub_4E9399): u8 slot, u32LE packed;  x = (raw>>4)&0x3FF, y = (raw>>14)&0x3FF
+   *   op 1 (sub_4E9399): u8 localSlot, u8 slot, u8 attr, u8 f8, u16BE x @8,  u16BE y @10
+   *   op 2 (sub_4E8FDD): u8 localSlot, u8 slotAttr, u8 f8,       u16BE x @7,  u16BE y @9
+   *
+   * Only 0/1/2 carry a position; every other action is forwarded untouched. A short frame is
+   * skipped rather than read past its end.
+   */
+  private trackPosition(member: RelayMember, inner: Uint8Array): void {
+    const onPosition = this.host.onPosition;
+    if (onPosition === undefined || inner.length < 4) return;
+    const op = (inner[2]! << 8) | inner[3]!;
+    let px: number;
+    let py: number;
+    if (op === 0 && inner.length >= 9) {
+      const raw = (inner[5]! | (inner[6]! << 8) | (inner[7]! << 16) | (inner[8]! << 24)) >>> 0;
+      px = (raw >>> 4) & 0x3ff;
+      py = (raw >>> 14) & 0x3ff;
+    } else if (op === 1 && inner.length >= 12) {
+      px = (inner[8]! << 8) | inner[9]!;
+      py = (inner[10]! << 8) | inner[11]!;
+    } else if (op === 2 && inner.length >= 11) {
+      px = (inner[7]! << 8) | inner[8]!;
+      py = (inner[9]! << 8) | inner[10]!;
+    } else {
+      return;
+    }
+    for (const room of this.startedRooms()) {
+      let mine = false;
+      for (const m of room.members.values()) if (m === member) mine = true;
+      if (!mine) continue;
+      onPosition(room, member.slot, px, py);
+      return;
+    }
   }
 
   private bindIfUnbound(member: RelayMember, addr: Endpoint): void {

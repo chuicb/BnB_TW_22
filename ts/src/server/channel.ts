@@ -1579,6 +1579,26 @@ export class ChannelDispatcher implements Dispatcher {
     return this.lobby.all();
   }
 
+  /**
+   * Apply a position the relay decoded from a UDP action frame.
+   *
+   * The reference keeps one `player_pos` map fed from both transports; TCP 113 and UDP 0/1/2
+   * both write it, and the proximity rules never learn which one moved the player. Routing the
+   * UDP copy here keeps that property: `Round.setPosition` stays the single writer.
+   */
+  applyRelayPosition(roomNo: number, slot: number, px: number, py: number): void {
+    const room = this.lobby.get(roomNo);
+    if (room === undefined) return;
+    const round = this.games?.roundOf(room) ?? null;
+    if (round === null) return;
+    // Same grid bound the TCP 113 path applies, for the same reason: a coordinate past the far
+    // edge would divide into a cell that does not exist. The reference's UDP branch omits this
+    // check, but it feeds the identical map, so copying the omission would only mean a malformed
+    // datagram decides when the map is indexed out of range.
+    if (px >= (round.map.width + 1) * 40 || py >= (round.map.height + 1) * 40) return;
+    round.setPosition(slot, Math.floor(py / 40), Math.floor(px / 40));
+  }
+
   /** Drop a departed player's relay endpoint. Wired to the relay by the composition root. */
   pruneRelayMember(roomId: number, uid: number): void {
     const room = this.lobby.get(roomId);

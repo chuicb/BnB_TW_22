@@ -332,3 +332,82 @@ describe('relay attribution', () => {
     expect(h.relay.stats.bound).toBe(0);
   });
 });
+
+/**
+ * UDP position tracking.
+ *
+ * The reference writes `room.player_pos[sender.slot]` from the relay's inner op 0/1/2 as well as
+ * from TCP 113, and eight proximity rules read that one map. A relay that forwards the action
+ * but drops the position leaves every one of those rules computing against a stale coordinate,
+ * and nothing observable fails -- the movement just silently stops mattering.
+ */
+describe('UDP position tracking', () => {
+  interface PosHarness {
+    readonly relay: MtudpRelay;
+    readonly member: RelayMember;
+    readonly seen: Array<{ slot: number; px: number; py: number }>;
+  }
+
+  function posHarness(): PosHarness {
+    const members = new Map<number, RelayMember>();
+    const seen: Array<{ slot: number; px: number; py: number }> = [];
+    const member: RelayMember = { uid: 7, slot: 3, peerIp: '10.0.0.7', udpAddr: null };
+    members.set(3, member);
+    const room: RelayRoom = { roomNo: 1, started: true, members };
+    const relay = new MtudpRelay({
+      relayRooms: () => [room],
+      sendUdp: () => {},
+      onPosition: (_room, slot, px, py) => seen.push({ slot, px, py }),
+    });
+    return { relay, member, seen };
+  }
+
+  const frame = (senderSlot: number, op: number, payload: number[]): Uint8Array => {
+    const inner = new Uint8Array(4 + payload.length);
+    inner[0] = UDP_TYPE.action;
+    inner[1] = senderSlot;
+    inner[2] = (op >> 8) & 0xff;
+    inner[3] = op & 0xff;
+    inner.set(payload, 4);
+    return udpEncodeFrame(inner);
+  };
+
+  test('op 2 carries a big-endian position at offset 7', () => {
+    const h = posHarness();
+    // localSlot, slotAttr, f8, then u16BE x = 0x01A0 (416), u16BE y = 0x00B0 (176)
+    h.relay.receive(frame(3, 2, [0, 0, 0, 0x01, 0xa0, 0x00, 0xb0]), {
+      ip: '10.0.0.7', port: 5000,
+    }, null, 7);
+    expect(h.seen).toEqual([{ slot: 3, px: 0x01a0, py: 0x00b0 }]);
+  });
+
+  test('op 1 carries a big-endian position at offset 8', () => {
+    const h = posHarness();
+    h.relay.receive(frame(3, 1, [0, 3, 0, 0, 0x00, 0xc8, 0x01, 0x2c]), {
+      ip: '10.0.0.7', port: 5000,
+    }, null, 7);
+    expect(h.seen).toEqual([{ slot: 3, px: 0x00c8, py: 0x012c }]);
+  });
+
+  test('op 0 unpacks x and y out of one little-endian word', () => {
+    const h = posHarness();
+    // x = 100, y = 200 -> raw = (100 << 4) | (200 << 14)
+    const raw = ((100 << 4) | (200 << 14)) >>> 0;
+    h.relay.receive(frame(3, 0, [0, raw & 0xff, (raw >>> 8) & 0xff,
+      (raw >>> 16) & 0xff, (raw >>> 24) & 0xff]), { ip: '10.0.0.7', port: 5000 }, null, 7);
+    expect(h.seen).toEqual([{ slot: 3, px: 100, py: 200 }]);
+  });
+
+  test('an action that carries no position reports nothing', () => {
+    const h = posHarness();
+    // op 5 is a real action but not one of the three position layouts.
+    h.relay.receive(frame(3, 5, [1, 2, 3, 4, 5, 6, 7, 8]), { ip: '10.0.0.7', port: 5000 }, null, 7);
+    expect(h.seen).toEqual([]);
+  });
+
+  test('a truncated position frame is skipped, not read past its end', () => {
+    const h = posHarness();
+    h.relay.receive(frame(3, 2, [0, 0, 0, 0x01]), { ip: '10.0.0.7', port: 5000 }, null, 7);
+    expect(h.seen).toEqual([]);
+  });
+});

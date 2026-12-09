@@ -204,6 +204,8 @@ export class BnbServer {
             port: cfg.udpPort,
             host: hostname,
             relayRooms: () => this.channelDispatcher.relayRooms(),
+            onPosition: (room, slot, px, py) =>
+              this.channelDispatcher.applyRelayPosition(room.roomNo, slot, px, py),
             log: this.log,
           });
     // A departing player's endpoint must not stay bound: the port may be reused by whoever

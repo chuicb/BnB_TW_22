@@ -19,6 +19,8 @@ export interface UdpHostOptions {
   /** Bind address. Defaults to 0.0.0.0 -- a relay on 127.0.0.1 is unreachable. */
   host?: string;
   relayRooms: () => Iterable<RelayRoom>;
+  /** Forwarded to the relay; see `RelayHost.onPosition`. */
+  onPosition?: (room: RelayRoom, slot: number, px: number, py: number) => void;
   log?: (msg: string) => void;
 }
 
@@ -54,6 +56,7 @@ export class UdpRelayHost {
     this.log = opts.log ?? (() => {});
     const host: RelayHost = {
       relayRooms: opts.relayRooms,
+      ...(opts.onPosition !== undefined ? { onPosition: opts.onPosition } : {}),
       sendUdp: (target, datagram) => this.send(target, datagram),
       onDrop: (reason, endpoint) => this.log(`[udp] drop ${endpoint.ip}:${endpoint.port} ${reason}`),
     };
