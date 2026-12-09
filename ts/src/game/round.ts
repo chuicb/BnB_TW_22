@@ -17,6 +17,7 @@
 import {
   computeBlast,
   canStep,
+  ALL_DIRS,
   cellKey,
   flameCells,
   GAME_DIRS,
@@ -35,6 +36,19 @@ import {
   type MapData,
 } from './map.ts';
 import type { BomberCatalog } from './items.ts';
+
+/** A scattered item: the cell it landed on and the pool instance it is. */
+export interface DropEntry {
+  readonly row: number;
+  readonly col: number;
+  readonly instId: number;
+}
+
+/** What a death did: whether the slot really died, and which items landed where. */
+export interface DeathResult {
+  readonly ok: boolean;
+  readonly landed: DropEntry[];
+}
 
 /**
  * Backstop fuse, in milliseconds -- NOT the bomb's real timer.
@@ -719,10 +733,15 @@ export class Round {
    * and it does so even for an untrapped victim, because the ghost-contact path reaches act=4
    * without ever passing through a bubble. Being strict here would leave those clients alive.
    */
-  popTrapped(slot: number, killer: number | null, now: number): boolean {
+  popTrapped(
+    slot: number,
+    killer: number | null,
+    now: number,
+    report?: readonly DropEntry[],
+  ): DeathResult {
     const player = this.players.get(slot);
-    if (player === undefined || !player.alive) return false;
-    if (killer !== null && !player.trapped) return this.killUncredited(slot, now);
+    if (player === undefined || !player.alive) return { ok: false, landed: [] };
+    if (killer !== null && !player.trapped) return this.killUncredited(slot, now, report);
     if (killer !== null) {
       const k = this.players.get(killer);
       const valid =
@@ -736,8 +755,7 @@ export class Round {
     player.trapped = false;
     player.alive = false;
     player.killedBy = killer;
-    this.scatterOnDeath(player);
-    return true;
+    return this.finishDeath(player, report);
   }
 
   /**
@@ -747,15 +765,40 @@ export class Round {
    * was never trapped, so the reference treats it as an uncredited death rather than trusting
    * the claim. Serves as the single place that decides "this slot is gone" for that case.
    */
-  private killUncredited(slot: number, now: number): boolean {
+  private killUncredited(
+    slot: number,
+    now: number,
+    report?: readonly DropEntry[],
+  ): DeathResult {
     const player = this.players.get(slot);
-    if (player === undefined || !player.alive) return false;
+    if (player === undefined || !player.alive) return { ok: false, landed: [] };
     void now;
     player.trapped = false;
     player.alive = false;
     player.killedBy = null;
+    return this.finishDeath(player, report);
+  }
+
+  /**
+   * Scatter whatever the dead player carried, using the client's report when there is one.
+   *
+   * Two branches on purpose, exactly as `_pop_trapped_player` splits on `client_drops`:
+   *  - a report means act=4, so the client already chose the cells and only the server's
+   *    validation is needed (`deathDrops`);
+   *  - no report means the bubble timed out server-side, and only then does the server roll
+   *    `pickupChance` itself (`scatterOnDeath`).
+   * Rolling the dice *as well as* honouring the report would drop items the client never
+   * scattered, which every peer would then try to spawn.
+   */
+  private finishDeath(player: RoundPlayer, report?: readonly DropEntry[]): DeathResult {
+    if (report !== undefined) {
+      player.trapped = false;
+      player.loadout.activeType = -1;
+      player.loadout.activeCount = 0;
+      return { ok: true, landed: this.deathDrops(player.slot, report) };
+    }
     this.scatterOnDeath(player);
-    return true;
+    return { ok: true, landed: [] };
   }
 
   /**
@@ -947,6 +990,14 @@ export class Round {
     const key = cellKey(row, col);
     if (this.drops.groundItems.has(key)) return false;
     if (this.bombsAt(row, col).length > 0) return false;
+    // sub_4E10A1 also runs `passable_entry_ok(row, col, mask="walk")`, i.e. the tile's walk
+    // direction bytes: a directional tile whose four walk bits are all clear cannot be entered
+    // from anywhere, so an item dropped there is stranded exactly as in a wall. Dropping still
+    // goes through when the tile is not directional, which is almost every tile.
+    const tile = this.passable.get(key);
+    if (tile !== undefined && tile.directional && !(tile.walkDirs ?? ALL_DIRS).some(Boolean)) {
+      return false;
+    }
     for (const p of this.players.values()) {
       if (p.alive && p.row === row && p.col === col) return false;
     }
@@ -1059,6 +1110,10 @@ export class Round {
   dropOnGround(instId: number, slot: number, row: number, col: number): boolean {
     const entry = this.pickedOwner.get(instId);
     if (entry === undefined || entry.slot !== slot) return false;
+    // `_respawn_dropped_item` refuses `fields[7] != 0` before the cell test: sub_586BC9 only
+    // ever releases droppable items, so equipment such as RedDevil never leaves its owner even
+    // when the client asks. Without this an act=4 report could strip a RedDevil.
+    if ((this.catalog.get(entry.typeId)?.fields[7] ?? 0) !== 0) return false;
     if (!this.canScatterTo(row, col)) return false;
     this.pickedOwner.delete(instId);
     this.drops.groundItems.set(cellKey(row, col), { instId, typeId: entry.typeId });
@@ -1092,6 +1147,53 @@ export class Round {
    * never scattered -- that filter is `scatterCandidate`'s job, and it is the same one C->S 142
    * uses, so the two paths cannot disagree about what is droppable.
    */
+  /**
+   * The act=4 death drop: what the dying client reported, reconciled against the server's pool.
+   *
+   * The reference does not choose between "trust the client" and "roll the dice" -- the client's
+   * report *is* the drop list (`_pop_trapped_player`'s `client_drops` branch), and the server only
+   * falls back to rolling `pickupChance` when no report arrived at all (the bubble-timeout path).
+   * So every entry the victim names is honoured -- they are the authority on where their own items
+   * scattered, because their client already animated it -- but each entry is still checked:
+   * the instance must really belong to the victim, its `fields[7]` must be 0, and the cell must
+   * be droppable. A client naming a peer's item, a RedDevil, or a wall is refused.
+   *
+   * Entries whose cell fails are not lost: the reference keeps them `pending` and relocates them
+   * with `_scatter_cells_near` server-side, because the item is already out of the victim's
+   * inventory as far as every client is concerned.
+   *
+   * Returns the drops that actually landed, in the order the client listed them, which is exactly
+   * what S->C 144 must echo -- the reference sends `respawned`, not the request.
+   */
+  deathDrops(victim: number, entries: readonly DropEntry[], rng?: () => number): DropEntry[] {
+    const landed: DropEntry[] = [];
+    const seen = new Set<number>();
+    const pending: number[] = [];
+    for (const e of entries) {
+      if (seen.has(e.instId)) continue;
+      seen.add(e.instId);
+      if (this.dropOnGround(e.instId, victim, e.row, e.col)) {
+        landed.push(e);
+      } else if (this.pickedOwner.get(e.instId)?.slot === victim) {
+        pending.push(e.instId);
+      }
+    }
+    if (pending.length > 0) {
+      const p = this.players.get(victim);
+      if (p !== undefined) {
+        const draw = rng ?? (() => this.pickupRng());
+        const cells = this.scatterCells(p.row, p.col, pending.length, draw);
+        for (let i = 0; i < pending.length && i < cells.length; i += 1) {
+          const cell = cells[i]!;
+          if (this.dropOnGround(pending[i]!, victim, cell.row, cell.col)) {
+            landed.push({ row: cell.row, col: cell.col, instId: pending[i]! });
+          }
+        }
+      }
+    }
+    return landed;
+  }
+
   private scatterOnDeath(player: RoundPlayer, rng?: () => number): void {
     player.trapped = false;
     player.loadout.activeType = -1;

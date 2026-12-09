@@ -641,6 +641,41 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     guest.end();
   });
 
+  test('act 4 echoes only the drops it accepted, not the report', async () => {
+    // The reference sends `respawned`, never the request: an entry naming an item the victim does
+    // not own, or a non-droppable one, must not be echoed or every peer spawns a duplicate.
+    const { chief, guest, round } = await twoUp('act4echo');
+    const victim = round.players.get(1)!;
+    const killer = round.players.get(0)!;
+    victim.row = killer.row;
+    victim.col = killer.col + 1;
+    victim.trapped = true;
+    victim.trappedAt = 0;
+    const vpx = victim.col * 40;
+    const vpy = victim.row * 40 + 39;
+    // Slot 0 owns 70; the victim owns nothing at all.
+    const owner = round.players.get(0)!;
+    round.drops.groundItems.set(cellKey(owner.row, owner.col), { instId: 70, typeId: 1 });
+    const cat = (server!.games as unknown as { deps: { catalog: ItemCatalog } }).deps.catalog;
+    round.pickupAt(0, cat, cat.ships, 0, { instId: 70, typeId: 1 });
+    guest.send(
+      new PacketWriter(113, 2).u8(0x41).u16(vpx).u16(vpy)
+        .u8(0).u8(1).u8(1).u8(2).u8(70),
+    );
+    const { pkt } = await chief.until(144);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0x41);
+    expect(r.u16()).toBe(vpx);
+    expect(r.u16()).toBe(vpy);
+    expect(r.u8()).toBe(0);   // killer slot 0 -- the credit does not depend on the drop list
+    expect(r.u8()).toBe(0);   // nothing accepted, so nothing echoed
+    expect(r.remaining).toBe(0);
+    // And the peer's item is untouched.
+    expect(round.ownerOfPoolItem(70)).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
   test('act 4 pops the bubble, broadcasts 144, then 158 sets the death flag', async () => {
     const { chief, guest, round } = await twoUp('act4');
     const victim = round.players.get(1)!;
@@ -657,9 +692,25 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     // fixture has to send a value a client would actually send or it is asserting its own typo.
     const vpx = victim.col * 40;
     const vpy = victim.row * 40 + 39;
+    // The report is the drop list, so the payload has to name an item the victim really owns:
+    // 144 echoes what the server accepted (`respawned`), never the raw request. An unowned id
+    // is refused, which is what the next test checks.
+    const cat = (server!.games as unknown as { deps: { catalog: ItemCatalog } }).deps.catalog;
+    round.drops.groundItems.set(cellKey(victim.row, victim.col), { instId: 3, typeId: 1 });
+    round.pickupAt(1, cat, cat.ships, 0, { instId: 3, typeId: 1 });
+    // Any cell the server considers droppable; the spawn row is not guaranteed to have open
+    // ground on either side of the victim.
+    let dropCell: { row: number; col: number } | undefined;
+    for (let row = 0; row < 13 && dropCell === undefined; row += 1) {
+      for (let col = 0; col < 15 && dropCell === undefined; col += 1) {
+        if (round.canScatterTo(row, col)) dropCell = { row, col };
+      }
+    }
+    expect(dropCell).toBeDefined();
+    const cell = dropCell!;
     guest.send(
       new PacketWriter(113, 2).u8(0x41).u16(vpx).u16(vpy)
-        .u8(0).u8(1).u8(victim.row).u8(victim.col).u8(3),
+        .u8(0).u8(1).u8(cell.row).u8(cell.col).u8(3),
     );
 
     // 144 first, with the killer slot and the one dropped item.
@@ -670,7 +721,7 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     expect(r.u16()).toBe(vpy);
     expect(r.u8()).toBe(0); // killer slot 0
     expect(r.u8()).toBe(1); // one entry
-    expect([r.u8(), r.u8(), r.u8()]).toEqual([victim.row, victim.col, 3]);
+    expect([r.u8(), r.u8(), r.u8()]).toEqual([cell.row, cell.col, 3]);
     expect(r.remaining).toBe(0);
 
     // Then 158, which is the only packet that actually sets the client's death flag.

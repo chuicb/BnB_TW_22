@@ -1087,8 +1087,11 @@ export class GameChannels {
         // death is either the ghost-contact instant-death path or a forged packet, and the
         // reference lets both through with no killer credit.
         const credited = killer !== 255 ? killer : null;
-        round.popTrapped(slot, credited, now);
-        broadcast({ act: 4, killerSlot: credited ?? 255, entries }, true);
+        // The client's report *is* the drop list (`_pop_trapped_player`'s `client_drops`), so it
+        // is handed to the pop rather than ignored. `popTrapped` returns what actually landed,
+        // which is what S->C 144 must echo -- the reference sends `respawned`, not the request.
+        const landed = round.popTrapped(slot, credited, now, entries).landed;
+        broadcast({ act: 4, killerSlot: credited ?? 255, entries: landed }, true);
         for (const m of room.all()) playerDeath(m.session, slot);
         const winner = round.winner();
         if (winner !== null) this.finishRound(room, winner);

@@ -768,7 +768,7 @@ describe('bubbles: pop, rescue and timeout', () => {
     // Slot 1's team is 1, slot 0's is 0, so this is a genuine enemy.
     enemy.row = victim.row + 1;
     enemy.col = victim.col;
-    expect(r.popTrapped(0, 1, 0)).toBe(true);
+    expect(r.popTrapped(0, 1, 0).ok).toBe(true);
     expect(victim.alive).toBe(false);
     expect(victim.killedBy).toBe(1);
   });
@@ -783,7 +783,7 @@ describe('bubbles: pop, rescue and timeout', () => {
     victim.row = 0;
     victim.col = 0;
     // The pop still happens -- a bubble pops when reported -- but no kill is credited.
-    expect(r.popTrapped(0, 1, 0)).toBe(true);
+    expect(r.popTrapped(0, 1, 0).ok).toBe(true);
     expect(victim.alive).toBe(false);
     expect(victim.killedBy).toBeNull();
   });
@@ -1072,7 +1072,7 @@ describe('round clock and bubble timeout', () => {
     v1.trapped = true;
     near.players.get(1)!.row = v1.row;
     near.players.get(1)!.col = v1.col + 2;
-    expect(near.popTrapped(0, 1, 0)).toBe(true);
+    expect(near.popTrapped(0, 1, 0).ok).toBe(true);
     expect(v1.killedBy).toBe(1);
 
     const far = mk();
@@ -1080,7 +1080,7 @@ describe('round clock and bubble timeout', () => {
     v2.trapped = true;
     far.players.get(1)!.row = v2.row;
     far.players.get(1)!.col = v2.col + 3;
-    expect(far.popTrapped(0, 1, 0)).toBe(true);
+    expect(far.popTrapped(0, 1, 0).ok).toBe(true);
     expect(v2.killedBy).toBeNull();
   });
 
@@ -1101,7 +1101,7 @@ describe('round clock and bubble timeout', () => {
     victim.trapped = true;
     killer.row = victim.row;
     killer.col = victim.col + 1;
-    expect(r.popTrapped(0, 1, 0)).toBe(true);
+    expect(r.popTrapped(0, 1, 0).ok).toBe(true);
     expect(victim.killedBy).toBe(1);
   });
 
@@ -1548,7 +1548,7 @@ describe('a dying player drops the items they were carrying', () => {
     expect(r.ownerOfPoolItem(42)).toBe(0);
 
     // An untrapped death with an unverifiable killer: the ghost-contact shape.
-    expect(r.popTrapped(0, 99, 1)).toBe(true);
+    expect(r.popTrapped(0, 99, 1).ok).toBe(true);
 
     const back = [...r.drops.groundItems.entries()].filter(([, d]) => d.instId === 42);
     expect(back.length).toBe(1);
@@ -1562,7 +1562,97 @@ describe('a dying player drops the items they were carrying', () => {
     const p = r.players.get(0)!;
     r.drops.groundItems.set(cellKey(p.row, p.col), { instId: 44, typeId: 112 });
     expect(r.pickupAt(0, catalog, ships, 0, { instId: 44, typeId: 112 })).not.toBeNull();
-    expect(r.popTrapped(0, 99, 1)).toBe(true);
+    expect(r.popTrapped(0, 99, 1).ok).toBe(true);
     expect([...r.drops.groundItems.values()].some((d) => d.instId === 44)).toBe(false);
+  });
+});
+
+describe('a scatter cell must be walkable, not merely non-solid', () => {
+  test('a directional tile with no walk bits is refused', () => {
+    // sub_4E10A1 runs `passable_entry_ok(row, col, mask="walk")` as well as the solid test: a tile
+    // whose four walk bits are all clear cannot be entered from anywhere, so an item dropped
+    // there is stranded exactly as inside a wall.
+    // Find a cell that scatters fine today, then make its tile directional with no walk bits.
+    const base = round([0, 1]);
+    let target: { row: number; col: number } | undefined;
+    for (let row = 0; row < map.height && target === undefined; row += 1) {
+      for (let col = 0; col < map.width && target === undefined; col += 1) {
+        if (base.canScatterTo(row, col)) target = { row, col };
+      }
+    }
+    expect(target).toBeDefined();
+    const tiles = new Map(map.passableTiles);
+    // `directional` is `kind == 3 && d[5] != 0`; `walkDirs` is `d[1]`, one byte per direction.
+    // All four walk bytes zero = enterable from nowhere, while slide/blast stay open.
+    tiles.set(cellKey(target!.row, target!.col), {
+      name: 'NoWalk', kind: 3, width: 1, height: 1, movable: false, noWalk: false,
+      data: [0, 0, 0x01010101, 0x01010101, 0, 1],
+    });
+    expect(base.canScatterTo(target!.row, target!.col)).toBe(true);
+    expect(round([0, 1], 1, { ...map, passableTiles: tiles }).canScatterTo(target!.row, target!.col))
+      .toBe(false);
+  });
+});
+
+describe('act=4 death drop reconciles the client report with the pool', () => {
+  function holding(instId: number, typeId = 7) {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    r.drops.groundItems.set(cellKey(p.row, p.col), { instId, typeId });
+    expect(r.pickupAt(0, catalog, ships, 0, { instId, typeId })).not.toBeNull();
+    return { r, p };
+  }
+
+  test('a reported cell is honoured and echoed', () => {
+    // The reference does not roll the dice when the client reported act=4: the report *is* the
+    // drop list, because the victim's client already animated the scatter.
+    const { r } = holding(51);
+    expect(r.canScatterTo(1, 2)).toBe(true);
+    const { ok, landed } = r.popTrapped(0, 99, 1, [{ row: 1, col: 2, instId: 51 }]);
+    expect(ok).toBe(true);
+    expect(landed).toEqual([{ row: 1, col: 2, instId: 51 }]);
+    expect(r.drops.groundItems.get(cellKey(1, 2))).toEqual({ instId: 51, typeId: 7 });
+    expect(r.ownerOfPoolItem(51)).toBeNull();
+  });
+
+  test('a reported cell that is solid is relocated server-side, not lost', () => {
+    // Naming a wall must not silently destroy the item: the reference keeps it `pending` and
+    // scatters it near the victim, because every client already believes it left the inventory.
+    const { r, p } = holding(52);
+    const solid = [0, 1, 2, 3, 4, 5, 6, 7]
+      .map((row) => ({ row, col: 0, instId: 52 }))
+      .find((c) => !r.canScatterTo(c.row, c.col));
+    expect(solid).toBeDefined();
+    const { landed } = r.popTrapped(0, 99, 1, [solid!]);
+    expect(landed.length).toBe(1);
+    expect(landed[0]!.instId).toBe(52);
+    // It moved somewhere else -- and `canScatterTo` now refuses that cell precisely *because*
+    // the item is sitting on it, which is the proof it landed.
+    expect(landed[0]!.row !== solid!.row || landed[0]!.col !== solid!.col).toBe(true);
+    expect(r.drops.groundItems.get(cellKey(landed[0]!.row, landed[0]!.col))?.instId).toBe(52);
+    expect(r.ownerOfPoolItem(52)).toBeNull();
+    void p;
+  });
+
+  test('a report naming somebody else\'s instance is refused', () => {
+    // The ownership check is the whole defence: without it a dying client could name a peer's
+    // item and every client would spawn a duplicate of something still in that peer's hands.
+    const { r } = holding(53);
+    const other = round([0, 1]);
+    const q = other.players.get(1)!;
+    other.drops.groundItems.set(cellKey(q.row, q.col), { instId: 53, typeId: 7 });
+    other.pickupAt(1, catalog, ships, 0, { instId: 53, typeId: 7 });
+    // In *this* round slot 0 owns 53, so a report from slot 1 must not move it.
+    expect(r.popTrapped(1, 99, 1, [{ row: 1, col: 2, instId: 53 }]).landed).toEqual([]);
+    expect(r.ownerOfPoolItem(53)).toBe(0);
+  });
+
+  test('a report naming a non-droppable item is refused', () => {
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    r.drops.groundItems.set(cellKey(p.row, p.col), { instId: 54, typeId: 112 });
+    r.pickupAt(0, catalog, ships, 0, { instId: 54, typeId: 112 });
+    expect(r.popTrapped(0, 99, 1, [{ row: 1, col: 2, instId: 54 }]).landed).toEqual([]);
+    expect(r.ownerOfPoolItem(54)).toBe(0);   // RedDevil stays with the dead player's pool entry
   });
 });
