@@ -216,6 +216,16 @@ export interface RoundPlayer {
   trapped: boolean;
   /** When the bubble started, for the timeout rule. 0 when not trapped. */
   trappedAt: number;
+  /**
+   * Whether `trappedAt` holds a real stamp.
+   *
+   * It used to be `trappedAt === 0` meaning "never stamped", which collides with a bubble that
+   * forms at clock 0 -- reachable on the first tick of a round, and in every test that passes
+   * `now = 0`. Such a bubble then never expired: `expireBubbles` skipped it on every pass, so
+   * being trapped at t=0 was a safe hiding place that also stopped the round from ever being
+   * decided. The stamp and its validity are two facts and are now stored as two fields.
+   */
+  trappedSince: boolean;
   /** Slot credited with the pop, or null for a timeout / NPC. */
   killedBy: number | null;
 }
@@ -311,6 +321,7 @@ export class Round {
         alive: true,
         trapped: false,
         trappedAt: 0,
+        trappedSince: false,
         killedBy: null,
       });
     }
@@ -531,6 +542,7 @@ export class Round {
       }
       player.trapped = true;
       player.trappedAt = this.clockMs;
+      player.trappedSince = true;
     }
   }
 
@@ -677,6 +689,7 @@ export class Round {
     }
     player.trapped = false;
     player.trappedAt = 0;
+    player.trappedSince = false;
     void init.now;
     return { ok: true };
   }
@@ -763,7 +776,7 @@ export class Round {
     const expired: number[] = [];
     for (const [slot, p] of [...this.players].sort((a, b) => a[0] - b[0])) {
       if (!p.alive || !p.trapped) continue;
-      if (p.trappedAt === 0) continue; // never stamped: not a real bubble
+      if (!p.trappedSince) continue; // never stamped: not a real bubble
       if (now - p.trappedAt < BUBBLE_TIMEOUT_MS) continue;
       expired.push(slot);
       this.popTrapped(slot, null, now);

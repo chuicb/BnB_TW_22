@@ -891,6 +891,7 @@ describe('round clock and bubble timeout', () => {
     const p = r.players.get(0)!;
     p.trapped = true;
     p.trappedAt = 1_000;
+    p.trappedSince = true;
     expect(r.expireBubbles(1_000 + BUBBLE_TIMEOUT_MS - 1)).toEqual([]);
     expect(p.alive).toBe(true);
     expect(r.expireBubbles(1_000 + BUBBLE_TIMEOUT_MS)).toEqual([0]);
@@ -902,9 +903,11 @@ describe('round clock and bubble timeout', () => {
     const r = round([0, 1]);
     const p = r.players.get(0)!;
     p.trapped = true;
-    p.trappedAt = 0; // never stamped: must not expire by accident
+    p.trappedAt = 0;
+    p.trappedSince = false; // never stamped: must not expire by accident
     expect(r.expireBubbles(BUBBLE_TIMEOUT_MS * 10)).toEqual([]);
     p.trappedAt = 1;
+    p.trappedSince = true;
     expect(r.expireBubbles(1 + BUBBLE_TIMEOUT_MS)).toEqual([0]);
     expect(r.winner()).toBe(r.players.get(1)!.team);
   });
@@ -1160,5 +1163,22 @@ describe('round clock and bubble timeout', () => {
     r2.tickExplosions(b1.explodeAt);
     r2.pruneDeadBombs(b1.explodeAt + 5000);
     expect(r2.bombs.size).toBe(0);
+  });
+
+  test('a bubble formed at clock 0 still expires', () => {
+    // The sentinel used to be `trappedAt === 0` meaning "never stamped", which collides with a
+    // real bubble formed at clock 0 -- reachable on a round's first tick, and the value every
+    // test passes. Such a bubble was skipped by expireBubbles on every pass, so its occupant was
+    // trapped permanently and the round could never be decided. Stamp and validity are two
+    // facts; they are now two fields.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    p.trapped = true;
+    p.trappedAt = 0;
+    p.trappedSince = true;          // a genuine bubble, formed at t=0
+    expect(r.expireBubbles(BUBBLE_TIMEOUT_MS - 1)).toEqual([]);
+    expect(p.alive).toBe(true);
+    expect(r.expireBubbles(BUBBLE_TIMEOUT_MS)).toEqual([0]);
+    expect(p.alive).toBe(false);
   });
 });
