@@ -684,7 +684,10 @@ export class Round {
   private damageBoxAt(key: string, amount: number): boolean {
     const box = this.liveBoxes.get(key);
     if (box === undefined) return false;
-    box.hp -= Math.max(1, amount);
+    // `max(0, ...)` as `damage_box` does: the box is deleted on the breaking hit either way, so
+    // a negative HP is unobservable today -- but `boxHpAt` reads this field and a future caller
+    // with amount > 1 would report a negative "remaining HP" instead of 0.
+    box.hp = Math.max(0, box.hp - Math.max(1, amount));
     if (box.hp > 0) return false;
     this.liveBoxes.delete(key);
     // The drop leaves only now, on the breaking hit.
