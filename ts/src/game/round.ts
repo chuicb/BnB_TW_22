@@ -257,6 +257,23 @@ export class Round {
   readonly map: MapData;
   readonly itemSeed: number;
   /** Server-assigned keys start at 1 so that 0 stays usable as "none". */
+  /**
+   * `key` is a u16 on the wire and the client indexes its bomb table by it, so the counter has
+   * to wrap rather than grow. Wrapping alone is not enough: the next key must also be free,
+   * because a live bomb fifteen keys back would be silently overwritten in every client's table
+   * the moment the counter came round again. The reference probes up to 0xFFFF times and gives
+   * up loudly; so does this.
+   */
+  private allocBombKey(): number {
+    for (let i = 0; i < 0xffff; i += 1) {
+      const key = this.nextBombKey;
+      this.nextBombKey = key >= 0xffff ? 1 : key + 1;
+      const existing = this.bombs.get(key);
+      if (existing === undefined || existing.exploded) return key;
+    }
+    throw new RoundError('bombKey space exhausted');
+  }
+
   private nextBombKey = 1;
 
   /**
@@ -441,7 +458,7 @@ export class Round {
     if (live >= cap) throw new RoundError(`bomb pool full (${live}/${cap})`);
 
     const bomb: PlacedBomb = {
-      bombKey: this.nextBombKey++,
+      bombKey: this.allocBombKey(),
       ownerSlot: p.ownerSlot,
       row: dest.row,
       col: dest.col,

@@ -1454,3 +1454,57 @@ describe('shield duration comes from the item row', () => {
     expect(spent.shieldMs).toBe(0);
   });
 });
+
+describe('bomb keys are allocated like the reference', () => {
+  /**
+   * A walkable cell next to slot 0's spawn with no box on it, skipping `used`.
+   *
+   * Two placements must not target the same cell: `placeBomb` treats a repeat request at one
+   * cell as a retransmission and ACKs the existing bomb instead of allocating a new key.
+   */
+  const free = (r: Round, used: Array<{ row: number; col: number }> = [], slot = 0) => {
+    const p = r.players.get(slot)!;
+    for (const [dr, dc] of [[0, 1], [0, -1], [1, 0], [-1, 0]] as const) {
+      const nr = p.row + dr;
+      const nc = p.col + dc;
+      if (nr < 0 || nr >= r.height || nc < 0 || nc >= r.width) continue;
+      const key = cellKey(nr, nc);
+      if (r.map.staticCells.has(key)) continue;
+      if (r.drops.boxItems.has(key)) continue;
+      if (used.some((u) => u.row === nr && u.col === nc)) continue;
+      return { row: nr, col: nc };
+    }
+    throw new Error('no free neighbour');
+  };
+
+  test('the counter wraps at 0xFFFF instead of growing past a u16', () => {
+    // The key is a u16 on the wire. A counter that only increments sends 0x10000 as 0, so the
+    // sixteenth-thousandth bomb in a long-lived room would collide with key 0.
+    const r = round([0, 1]);
+    (r as unknown as { nextBombKey: number }).nextBombKey = 0xffff;
+    const a = free(r);
+    const first = r.placeBomb({ ownerSlot: 0, bombKey: 7001, power: 1, row: a.row, col: a.col }, 0);
+    expect(first.bombKey).toBe(0xffff);
+    // A different slot: each player has their own bomb pool, so the second placement must not
+    // be refused for capacity while the first is still live.
+    const b = free(r, [], 1);
+    const second = r.placeBomb({ ownerSlot: 1, bombKey: 7002, power: 1, row: b.row, col: b.col }, 1);
+    expect(second.bombKey).toBe(1);
+  });
+
+  test('a wrapped key that is still live is skipped, not reused', () => {
+    // Wrapping alone is not enough. If the counter lands on a key that is still on the board,
+    // every client overwrites that entry and one bomb silently disappears.
+    const r = round([0, 1]);
+    const a = free(r);
+    const first = r.placeBomb({ ownerSlot: 0, bombKey: 7001, power: 1, row: a.row, col: a.col }, 0);
+    expect(first.bombKey).toBe(1);
+    // Rewind the counter to the live key and place again.
+    (r as unknown as { nextBombKey: number }).nextBombKey = 1;
+    const b = free(r, [], 1);
+    const second = r.placeBomb({ ownerSlot: 1, bombKey: 7002, power: 1, row: b.row, col: b.col }, 1);
+    expect(second.bombKey).toBe(2);
+    // The original bomb still owns key 1.
+    expect(r.bombs.get(1)).toBe(first);
+  });
+});
