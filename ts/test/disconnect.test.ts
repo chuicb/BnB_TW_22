@@ -178,3 +178,67 @@ describe('a player disconnects mid-round', () => {
     expect(lines.some((l) => /winner team/.test(l))).toBe(false);
   }, 20_000);
 });
+
+describe('a player leaves with C->S 78 mid-round', () => {
+  test('the survivors are told and the round is decided, same as a disconnect', async () => {
+    // The deliberate leave path and the dropped-connection path must do the same work. They
+    // did not: `onClose` called `games.leave` and `leaveRoom` (the C->S 78 handler) did not,
+    // so a player who left politely vanished without dissolving their ghost, left their slot
+    // in the round, and could leave the survivors in a match that never concluded.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    const gc = server!.channelDispatcher.games as unknown as {
+      games: Map<number, { round: { players: Map<number, unknown> } | null }>;
+    };
+    const game = [...gc.games.values()].find((x) => x.round !== null)!;
+    expect(game.round!.players.size).toBe(2);
+
+    // The guest leaves through the protocol instead of dropping the socket.
+    guest.send(new PacketWriter(78, 2));
+
+    const { pkt } = await chief.until(157, 3000);
+    expect(new PacketReader(pkt.payload, 3).u8()).toBe(1);
+
+    await Bun.sleep(300);
+    expect([...gc.games.values()].filter((x) => x.round !== null)).toHaveLength(0);
+    void chief;
+  }, 20_000);
+});
+
+describe('a mid-game leave never sends the prepare-room packets', () => {
+  test('survivors get S->C 157 and no S->C 103/104', async () => {
+    // Spec L790: 【切勿在 stage 13 發送準備室專用的 S→C 103/104（同號 op 在遊戲中語意不同）】
+    // The same opcode numbers mean different things in stage 13, so a 103 here does not
+    // announce "somebody left the room" to the client -- it corrupts whatever stage-13
+    // meaning that opcode carries. The leave must be signalled by S->C 157 alone.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    // Only frames from here on count: room creation legitimately sends 104/109, and those
+    // must not be mistaken for a reply to the leave.
+    guest.send(new PacketWriter(78, 2));
+
+    // Drain EVERY frame after the leave, not just up to 157: the 103 this test forbids would
+    // be written *after* the ghost dissolve, so stopping at 157 would never look at it. The
+    // harness only records frames a test actually reads.
+    const after: number[] = [];
+    for (;;) {
+      try {
+        after.push((await chief.next(3, false, 1200)).opcode);
+      } catch {
+        break;
+      }
+    }
+    expect(after).toContain(157);
+
+    // After 153 the server legitimately rebuilds all eight slots, so "no 103 anywhere" would
+    // forbid the rebuild the spec requires. The rebuild always *begins* with S->C 93 (room
+    // info), so the invariant is that 93 is the very next frame after 153: an unguarded
+    // prepare-stage 103 lands between them and pushes 93 out of place.
+    const roundEndAt = after.indexOf(153);
+    expect(roundEndAt).toBeGreaterThan(after.indexOf(157));
+    expect(after[roundEndAt + 1]).toBe(93);
+    void chief;
+  }, 20_000);
+});

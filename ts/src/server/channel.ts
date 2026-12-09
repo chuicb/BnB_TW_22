@@ -1635,13 +1635,35 @@ export class ChannelDispatcher implements Dispatcher {
 
   private leaveRoom(session: Session): void {
     this.cancelPrepareSync(session);
+    // Capture these before `lobby.leave` repacks slots: the match layer needs the room the
+    // player was *in* and the slot they *held*, both of which are gone afterwards.
+    const leavingRoom = this.roomOf(session);
+    const leavingSlot = session.slot;
     const { room, slot, destroyed, heirUid } = this.lobby.leave(session);
+    if (leavingRoom !== null) this.pruneRelayMember(leavingRoom.roomId, session.uid);
+    // The match layer must hear about an explicit leave exactly as it hears about a dropped
+    // connection (see `onClose`). Without this, C->S 78 skipped the ghost dissolve, the
+    // survivors never saw S->C 157, and a mid-round departure could leave the round running
+    // with a player who had already left the room -- the disconnect path did the work and the
+    // deliberate path did not.
+    const wasStarted = leavingRoom !== null && leavingRoom.started;
+    if (leavingRoom !== null && this.games !== null) {
+      this.games.leave(leavingRoom, session, leavingSlot);
+    }
     if (room === null) return;
-    // Drop the departed player's UDP endpoint before broadcasting: a stale endpoint in the
-    // relay would keep forwarding match traffic to whoever inherits that port later.
-    this.pruneRelayMember(room.roomId, session.uid);
     if (destroyed) {
       this.broadcastRoomRemove(room.roomNo, room.roomId);
+      return;
+    }
+    if (wasStarted) {
+      // A mid-game departure was already announced with S->C 157 by `games.leave`. The
+      // prepare-stage packets must NOT follow: S->C 103/104 carry different meanings in
+      // stage 13 (spec L790 is explicit), so sending them here tells every client that
+      // somebody left the *preparation room* while the match is still on screen. The room
+      // flag is the only thing the survivors' stage-12 rebuild reads, so it is all that
+      // changes.
+      this.broadcastRoomUpdate(room, ROOM_MASK.full);
+      session.phase = 'lobby';
       return;
     }
     for (const m of room.all()) slotClear(m.session, slot, session.uid);

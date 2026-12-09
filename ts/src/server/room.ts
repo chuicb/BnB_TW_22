@@ -158,6 +158,13 @@ export class Room {
     const member = this.members.get(slot);
     if (member === undefined) return undefined;
     this.members.delete(slot);
+    // Drop every negotiated relay edge touching this slot, in both directions. Slots are
+    // reused: without this, a player who later inherits the slot is silently denied S->C 125
+    // because `ensureRelayLink` sees the edge as already enabled and returns early -- their
+    // traffic then never gets the relay prefix, and the pair quietly runs on raw UDP.
+    for (const edge of [...this.relayLinks]) {
+      if (Math.floor(edge / 16) === slot || edge % 16 === slot) this.relayLinks.delete(edge);
+    }
     this.version++;
     return member;
   }

@@ -77,3 +77,47 @@ describe('ensureRelayLink', () => {
     expect(room.relayLinks.size).toBe(1);
   });
 });
+
+describe('a slot reused after a leave re-negotiates its relay edges', () => {
+  test('remove() drops every edge touching the slot, in both directions', () => {
+    // Slots are recycled. If the departed slot's edges survive, the next occupant inherits an
+    // edge that `ensureRelayLink` already believes is enabled, returns false for, and never
+    // announces -- so that pair runs on raw UDP forever with no error anywhere.
+    const { games, room } = makeRoom();
+    const a = new Session('channel', 'a');
+    const b = new Session('channel', 'b');
+    const c = new Session('channel', 'c');
+    const ma = room.add(a, 1, 0);
+    const mb = room.add(b, 2, 0);
+    const mc = room.add(c, 3, 0);
+
+    expect(games.ensureRelayLink(room, ma, mb)).toBe(true);  // 1 -> 2
+    expect(games.ensureRelayLink(room, mb, ma)).toBe(true);  // 2 -> 1
+    expect(games.ensureRelayLink(room, mb, mc)).toBe(true);  // 2 -> 3
+    expect(room.relayLinks.size).toBe(3);
+
+    // Slot 2 leaves: both of its edges go, and the unrelated 1->? ... none remain here.
+    room.remove(2);
+    expect(room.relayLinks.size).toBe(0);
+
+    // The edge is negotiable again for whoever takes slot 2 next.
+    const d = new Session('channel', 'd');
+    const md = room.add(d, 2, 0);
+    expect(games.ensureRelayLink(room, ma, md)).toBe(true);
+  });
+
+  test('an unrelated edge is left alone', () => {
+    const { games, room } = makeRoom();
+    const a = new Session('channel', 'a');
+    const b = new Session('channel', 'b');
+    const c = new Session('channel', 'c');
+    const ma = room.add(a, 1, 0);
+    const mb = room.add(b, 2, 0);
+    const mc = room.add(c, 3, 0);
+    expect(games.ensureRelayLink(room, ma, mb)).toBe(true); // 1 -> 2
+    expect(games.ensureRelayLink(room, ma, mc)).toBe(true); // 1 -> 3
+    room.remove(2);
+    // 1 -> 3 survives; only edges touching slot 2 are dropped.
+    expect([...room.relayLinks]).toEqual([1 * 16 + 3]);
+  });
+});
