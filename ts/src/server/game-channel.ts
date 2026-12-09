@@ -460,6 +460,12 @@ export class GameChannels {
     room.roundStarted = false;
     room.started = false;
     g.round = null;
+    // Bomb keys restart at 1 every match and `bombAuthority` is keyed by them, so a record left
+    // here becomes inherited authority for a bomb that no longer exists. The map lives on the
+    // game precisely so a recycled key cannot pick up stale authority -- that promise only holds
+    // if the map is emptied between matches. KICK_AUTHORITY_MS (5 s) hides the bug for slow
+    // rematches and nothing at all for fast ones.
+    g.bombAuthority.clear();
     for (const m of room.all()) {
       m.session.phase = 'prepare';
       m.ready = false;
