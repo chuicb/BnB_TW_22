@@ -1100,4 +1100,65 @@ describe('round clock and bubble timeout', () => {
     expect(r.popTrapped(0, 1, 0)).toBe(true);
     expect(victim.killedBy).toBe(1);
   });
+
+  test('two players using the same client bomb id do not collide', () => {
+    // The dedup map is keyed by (slot, clientBombId), as the reference's predicted_bombs is
+    // Dict[Tuple[int,int], int]. Keyed by the id alone, the second player's first bomb would be
+    // answered with the first player's -- a stale ack naming the wrong cell, and no bomb of its
+    // own ever created. Client ids start at 1 on every client, so this is the normal case, not
+    // a contrived one.
+    const r = new Round({
+      map: bula, itemSeed: 1,
+      players: [0, 1].map((slot) => ({
+        slot, uid: 1000 + slot, charId: 0, team: slot, loadout: makeLoadout(bombers, 0),
+      })),
+      catalog,
+    });
+    const a = r.players.get(0)!;
+    const b = r.players.get(1)!;
+    // Put them on different, non-adjacent cells so neither placement is refused for crowdedness.
+    const first = r.placeBomb({ ownerSlot: 0, bombKey: 1, row: a.row, col: a.col, power: 1 }, 0);
+    const second = r.placeBomb({ ownerSlot: 1, bombKey: 1, row: b.row, col: b.col, power: 1 }, 0);
+    expect(first.bombKey).not.toBe(second.bombKey);
+    expect(second.ownerSlot).toBe(1);
+    expect(second.row).toBe(b.row);
+  });
+
+  test('an exploded bomb is kept for the retransmit grace window, then reaped', () => {
+    // The reference keeps dead bombs 5 s so a late C+107 re-flush re-acks instead of cloning,
+    // then prunes them. Nothing used to remove them at all, so both maps grew for the round.
+    const r = new Round({
+      map: bula, itemSeed: 1,
+      players: [{ slot: 0, uid: 1000, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) }],
+      catalog,
+    });
+    const p = r.players.get(0)!;
+    const bomb = r.placeBomb({ ownerSlot: 0, bombKey: 7, row: p.row, col: p.col, power: 1 }, 0);
+    r.tickExplosions(bomb.explodeAt);
+    expect(r.bombs.has(bomb.bombKey)).toBe(true);   // still held for the ack
+
+    r.pruneDeadBombs(bomb.explodeAt + 1000);
+    expect(r.bombs.has(bomb.bombKey)).toBe(true);   // inside the 5 s grace
+
+    r.pruneDeadBombs(bomb.explodeAt + 5000);
+    expect(r.bombs.has(bomb.bombKey)).toBe(false);  // reaped at the boundary
+
+    // And the dedup entry went with it, so a recycled id allocates a fresh bomb rather than
+    // returning the corpse. A fresh round, because this player is standing in its own blast and
+    // `placeBomb` refuses a trapped slot -- which is a different rule doing its job.
+    const r2 = new Round({
+      map: bula, itemSeed: 1,
+      players: [{ slot: 0, uid: 1000, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) }],
+      catalog,
+    });
+    const q = r2.players.get(0)!;
+    const b1 = r2.placeBomb({ ownerSlot: 0, bombKey: 7, row: q.row, col: q.col, power: 1 }, 0);
+    // Same request id before the blast: re-acked, not cloned.
+    expect(r2.placeBomb({ ownerSlot: 0, bombKey: 7, row: q.row, col: q.col, power: 1 }, 0).bombKey)
+      .toBe(b1.bombKey);
+    // After explosion + grace, the same id allocates a new bomb instead of returning the corpse.
+    r2.tickExplosions(b1.explodeAt);
+    r2.pruneDeadBombs(b1.explodeAt + 5000);
+    expect(r2.bombs.size).toBe(0);
+  });
 });

@@ -109,6 +109,14 @@ export const MAX_POOL_IDX = 249;
 export const CREDIT_TTL_MS = 2000;
 
 /**
+ * How long an exploded bomb is kept so a late retransmit re-acks instead of cloning it.
+ *
+ * The reference's `prune_dead_bombs(grace=5.0)`: `sub_4E8AEF` re-flushes unacked predictions
+ * every 200 ms, so a retransmit can arrive well after the bomb is gone.
+ */
+export const BOMB_ACK_GRACE_MS = 5000;
+
+/**
  * How long a GreenDevil pickup keeps C->S 142 legal, in milliseconds.
  *
  * The reference grants `now + 10.0`. Each accepted scatter then *subtracts* 1.5 s from the
@@ -175,6 +183,8 @@ export interface PlacedBomb {
   /** Wall-clock deadline in ms, on the same timeline as `now`. */
   explodeAt: number;
   exploded: boolean;
+  /** When it exploded, for the late-retransmit grace window; 0 while still live. */
+  explodedAt: number;
   /** Set for a thrown bomb: the reference allows it to be repositioned freely by its reporter. */
   thrown: boolean;
 }
@@ -238,8 +248,16 @@ export class Round {
    * duplicate any pool item onto the floor.
    */
   private readonly pickedOwner = new Map<number, { slot: number; typeId: number }>();
-  /** Client request id -> the bomb it created, for idempotent retransmissions. */
-  private readonly bombsByRequest = new Map<number, PlacedBomb>();
+  /**
+   * `(slot, clientBombId)` -> the bomb it created, for idempotent retransmissions.
+   *
+   * Keyed by the *pair* because the client id is only unique within one client. The reference's
+   * `predicted_bombs` is `Dict[Tuple[int,int], int]` for exactly this reason: keying by the id
+   * alone lets two players who both start numbering at 1 collide, so the second player's first
+   * bomb would be answered with the first player's -- a stale ack naming the wrong cell and
+   * type, and no bomb of its own ever created.
+   */
+  private readonly bombsByRequest = new Map<string, PlacedBomb>();
   /** Box template that has been pushed away from its map position, keyed by its new cell. */
   /** Per-slot last push time, so a client cannot slide a box across the map in one batch. */
   private readonly lastPushAt = new Map<number, number>();
@@ -356,7 +374,8 @@ export class Round {
     // client patches its prediction (bombKey = -1) with whatever comes back in S->C 138. Reusing
     // the client's number would let two clients collide on a key, or let a crafted id collide
     // with an unrelated live bomb.
-    const existing = this.bombsByRequest.get(p.bombKey);
+    const requestKey = `${p.ownerSlot}:${p.bombKey}`;
+    const existing = this.bombsByRequest.get(requestKey);
     if (existing !== undefined) return existing;
 
     const key = cellKey(p.row, p.col);
@@ -382,10 +401,11 @@ export class Round {
       remote: p.remote === true,
       explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : FUSE_FALLBACK_MS),
       exploded: false,
+    explodedAt: 0,
       thrown: p.thrown === true,
     };
     this.bombs.set(bomb.bombKey, bomb);
-    this.bombsByRequest.set(p.bombKey, bomb);
+    this.bombsByRequest.set(requestKey, bomb);
     return bomb;
   }
 
@@ -411,6 +431,27 @@ export class Round {
    * Returns the bombs that went off this tick, in ignition order, so the caller can broadcast
    * exactly one S->C per bomb rather than one per arm of the blast.
    */
+  /**
+   * Reap bombs that exploded longer ago than the retransmit grace window.
+   *
+   * The reference keeps a dead bomb for 5 s (`prune_dead_bombs(grace=5.0)`) so a late C->S 107
+   * flush re-acks instead of allocating a duplicate. Without any pruning at all -- which is what
+   * this used to do -- `bombs` grows for the whole round and `bombsByRequest` with it, and a
+   * client that recycles an id after the bomb died would be answered with the corpse.
+   */
+  pruneDeadBombs(now: number): void {
+    const stale: number[] = [];
+    for (const [key, b] of this.bombs) {
+      if (b.exploded && b.explodedAt > 0 && now - b.explodedAt >= BOMB_ACK_GRACE_MS) stale.push(key);
+    }
+    if (stale.length === 0) return;
+    const gone = new Set(stale);
+    for (const key of stale) this.bombs.delete(key);
+    for (const [req, bomb] of this.bombsByRequest) {
+      if (gone.has(bomb.bombKey)) this.bombsByRequest.delete(req);
+    }
+  }
+
   tickExplosions(now: number): PlacedBomb[] {
     const due = [...this.bombs.values()].filter((b) => !b.exploded && b.explodeAt <= now);
     if (due.length === 0) return [];
@@ -446,6 +487,7 @@ export class Round {
       const bomb = this.bombs.get(key);
       if (bomb === undefined || bomb.exploded) continue;
       bomb.exploded = true;
+      bomb.explodedAt = now;
       ignited.push(bomb);
     }
     // Apply kills and box damage only after every bomb has expanded: a box that is destroyed

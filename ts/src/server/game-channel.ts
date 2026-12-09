@@ -650,6 +650,10 @@ export class GameChannels {
     const g = this.games.get(room.roomId);
     if (g?.round == null) return [];
     const fired = g.round.tickExplosions(now);
+    // Reap bombs past their retransmit grace window. Doing it on the tick rather than at
+    // explosion time is what keeps the ack path working: a retransmit arriving a second after
+    // the blast still finds its bomb and is re-acked instead of allocating a duplicate.
+    g.round.pruneDeadBombs(now);
     // A bubble left alone must still resolve: without this, being trapped is a safe hiding
     // place that also keeps the round from ever being decided.
     const expired = g.round.expireBubbles(now);
