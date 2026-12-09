@@ -16,7 +16,6 @@
  */
 import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.ts';
 import {
-  DART_MAX_MS,
   MAX_POOL_IDX,
   makeLoadout,
   Round,
@@ -1135,7 +1134,7 @@ export class GameChannels {
   dartThrow(
     room: Room,
     session: Session,
-    msg: { flag: number; x: number; y: number; dir: number; dist: number; durationMs: number },
+    msg: { flag: number; x: number; y: number; dir: number; dist: number },
   ): void {
     const g = this.games.get(room.roomId);
     if (g?.round == null) return;
@@ -1158,12 +1157,6 @@ export class GameChannels {
     }
     if (!g.round.consumeCredit(session.slot, USE_ACTION_DART, now)) {
       this.deps.log(`[${session.peer}] op120 without a dart credit; dropped`);
-      return;
-    }
-    // The reference caps the life of a dart; an out-of-range duration is a malformed packet
-    // rather than something to clamp silently.
-    if (msg.durationMs < 0 || msg.durationMs > DART_MAX_MS) {
-      this.deps.log(`[${session.peer}] op120 duration out of range: ${msg.durationMs}`);
       return;
     }
     for (const m of room.all()) {

@@ -102,9 +102,6 @@ export const BUBBLE_TIMEOUT_MS = Math.round((200 / CLIENT_TICK_HZ) * 1000);
  */
 export const BUBBLE_BACKSTOP_MS = 7500;
 
-/** Upper bound on a dart's life; the reference rejects anything longer. */
-export const DART_MAX_MS = 2000;
-
 /** The pool index ceiling for scattered items (0..249). */
 export const MAX_POOL_IDX = 249;
 

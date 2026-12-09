@@ -1108,7 +1108,7 @@ export class ChannelDispatcher implements Dispatcher {
         }
         const room = this.roomOf(session);
         if (room === null || this.games === null) return;
-        this.games.dartThrow(room, session, { flag, x, y, dir, dist, durationMs: 0 });
+        this.games.dartThrow(room, session, { flag, x, y, dir, dist });
         return;
       }
       case 142: {
