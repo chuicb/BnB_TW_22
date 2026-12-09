@@ -11,6 +11,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { Client, loginToChannel } from './harness.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
+import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 const clients: Client[] = [];
@@ -164,4 +165,42 @@ describe('a second match in the same room', () => {
     // finishRound must have released the per-match authority along with the round itself.
     expect(entry.bombAuthority.size).toBe(0);
   }, 25_000);
+
+  test('the C->S 125 dedup set does not survive into the next match', async () => {
+    // `box_reports` is part of reset_round_state, so it is per round. It also only self-clears
+    // past 256 entries, which means a quiet room keeps match one's set forever: a genuine
+    // retransmission in match two is then suppressed as a duplicate of something that happened
+    // in a match the player has already finished. Growth is the other half -- the set is keyed
+    // by roomId and outlives the Game object, so a destroyed room left it behind entirely.
+    const ports = await start();
+    const { chief, guest, roomNo } = await startRound(ports);
+
+    const games = server!.channelDispatcher.games as unknown as {
+      games: Map<number, { round: unknown | null }>;
+      boxReports: Map<number, Set<string>>;
+    };
+    const roomId = [...games.games.entries()].find(([, v]) => v.round !== null)![0];
+
+    // A real report through the wire, so the key shape is the server's own, not one I invented.
+    chief.send(new PacketWriter(125, 2).u8(1).u8(2).u8(3).u8(4));
+    await Bun.sleep(200);
+    expect(games.boxReports.get(roomId)?.size).toBe(1);
+
+    // Rematch: the guest leaves, which abandons the round. The settle -- and with it the round
+    // reset this set belongs to -- is deferred by round_end_delay (4 s), so asserting at 400 ms
+    // would measure the pre-settle map and pass even with the leak present.
+    guest.end();
+    await Bun.sleep(ROUND_END_DELAY_MS + 1200);
+    // The control: the settle really did run. One player leaving an abandoned round returns the
+    // room to prepare rather than destroying the game (`abandon()` is only for an empty room), so
+    // the observable is "no round any more", not "no game any more".
+    expect(games.games.get(roomId)?.round ?? null).toBeNull();
+    expect(games.boxReports.has(roomId)).toBe(false);
+
+    // The room itself survives, so the cleared set is what match two starts from.
+    expect(server!.channelDispatcher.lobby.all()[0]!.roomId).toBe(roomId);
+    chief.end();
+    void roomNo;
+  }, 25_000);
+
 });

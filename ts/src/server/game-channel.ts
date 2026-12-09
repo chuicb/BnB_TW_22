@@ -495,6 +495,17 @@ export class GameChannels {
       g.timeout.cancel();
       g.timeout = null;
     }
+    // `box_reports` is part of reset_round_state (emu_server.py L597), so the dedup set is per
+    // *round*, not per room. Left alone it is a permanent record of every C->S 125 the room ever
+    // relayed: it only self-clears past 256 entries, so a slow room keeps a stale set forever,
+    // and a retransmission in match 2 is suppressed by match 1's entry.
+    this.boxReports.delete(room.roomId);
+    // `send_round_start` clears the negotiated relay edges before S->C 135 (emu_server.py L4483),
+    // not at end_round: the edges describe "who has already been told to prefix traffic", and the
+    // 135 peer table is rebuilt from scratch every match. Keeping them meant match two never sent
+    // the enabling S->C 125 -- `ensureRelayLink` saw the edge and returned early -- so the clients
+    // that keep the same slot silently ran that match on raw UDP with no relay prefix.
+    room.relayLinks.clear();
 
     const players = room.all().map((m) => {
       const charId = m.charId;
@@ -744,6 +755,15 @@ export class GameChannels {
     room.roundStarted = false;
     room.started = false;
     g.round = null;
+    // The set is per round (reset_round_state L597). Clearing it only at the *next* round start
+    // leaves a window: between settle and the next 135 the room holds match one's keys, and a
+    // room that is never rematched keeps them until it is destroyed. Same reason as
+    // `bombAuthority` below -- the state belongs to the match that just ended.
+    this.boxReports.delete(room.roomId);
+    // `end_round` clears these as well (emu_server.py L4573). Both sites exist in the reference,
+    // so both are needed here: start clears them for the match about to begin, and settle clears
+    // them for the match that just ended, so a room nobody rematches holds no stale edges.
+    room.relayLinks.clear();
     // Bomb keys restart at 1 every match and `bombAuthority` is keyed by them, so a record left
     // here becomes inherited authority for a bomb that no longer exists. The map lives on the
     // game precisely so a recycled key cannot pick up stale authority -- that promise only holds
@@ -774,6 +794,9 @@ export class GameChannels {
     const g = this.games.get(room.roomId);
     if (g?.timeout != null) g.timeout.cancel();
     this.games.delete(room.roomId);
+    // The set is keyed by roomId and outlives the Game object; without this a room that is
+    // created and destroyed 500 times leaves 500 orphaned sets behind.
+    this.boxReports.delete(room.roomId);
     room.started = false;
     room.roundStarted = false;
   }

@@ -15,6 +15,7 @@ import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
 import { USE_ACTION_DART, USE_ACTION_REMOTE_BOMB } from '../src/game/loadout.ts';
+import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
@@ -1503,6 +1504,33 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
     chief.end();
     guest.end();
   });
+
+  test('relay edges do not survive into the next match', async () => {
+    // `send_round_start` clears the negotiated edges before S->C 135 (emu_server.py L4483), so the
+    // 135 peer table is rebuilt from scratch each match. Nothing cleared them here, so match two
+    // never sent its enabling S->C 125: `ensureRelayLink` found match one's edge and returned
+    // false, and the pair silently ran that match on raw UDP with no relay prefix at all.
+    const { chief, guest } = await startedPair('frematch');
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    guest.send(new PacketWriter(147, 2).u8(0).u32(1200).u8(1));
+    await chief.until(125, 2000);
+    await guest.until(125, 2000);
+    expect(room.relayLinks.size).toBe(2);          // both directions, real negotiation
+
+    // The round must end with BOTH players still seated. Letting the guest disconnect would
+    // empty those edges through `Room.remove`, which already drops every edge touching a slot --
+    // the test would then pass without the fix ever running, which is exactly what happened on
+    // the first version of this test.
+    const games = server!.channelDispatcher.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+    };
+    games.finishRound(room, 0);              // decided: settle is deferred by round_end_delay
+    await Bun.sleep(ROUND_END_DELAY_MS + 1200);
+    expect(room.members.size).toBe(2);       // both are still here, so no remove() emptied it
+    expect(room.relayLinks.size).toBe(0);
+    chief.end();
+    guest.end();
+  }, 25_000);
 
   test('148 is recorded and never echoed', async () => {
     // S->C 148 is an unrelated kill/result UI. Echoing this would paint a fabricated kill
