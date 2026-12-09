@@ -216,6 +216,17 @@ export interface PlacedBomb {
   explodedAt: number;
   /** Set for a thrown bomb: the reference allows it to be repositioned freely by its reporter. */
   thrown: boolean;
+  /**
+   * A kicked bomb may be repositioned freely by its reporter, exactly like a thrown one.
+   *
+   * The reference tracks this as `sliding_dir != -1` and clears it on the first accepted
+   * C->S 109. It is not cosmetic: a kick moves the bomb several cells to its rest position, so
+   * the client's follow-up report names a cell far from where the bomb was *placed*. Without
+   * the flag the distance test rejects that report and the bomb keeps its pre-kick cell, which
+   * puts the explosion in the wrong place -- and the kick is the one action whose whole point
+   * is to move the bomb.
+   */
+  sliding: boolean;
 }
 
 export interface BombPlacement {
@@ -521,8 +532,9 @@ export class Round {
       remote: p.remote === true,
       explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : FUSE_FALLBACK_MS),
       exploded: false,
-    explodedAt: 0,
+      explodedAt: 0,
       thrown: p.thrown === true,
+      sliding: false,
     };
     this.bombs.set(bomb.bombKey, bomb);
     this.bombsByRequest.set(requestKey, bomb);
@@ -1356,10 +1368,14 @@ export class Round {
       !this.map.staticCells.has(cellKey(req.row, req.col)) &&
       !this.liveBoxes.has(cellKey(req.row, req.col)) &&
       this.bombsAt(req.row, req.col).every((b) => b === bomb) &&
-      (bomb.thrown || Math.abs(req.row - bomb.row) + Math.abs(req.col - bomb.col) <= 1)
+      (bomb.sliding || bomb.thrown ||
+        Math.abs(req.row - bomb.row) + Math.abs(req.col - bomb.col) <= 1)
     ) {
       bomb.row = req.row;
       bomb.col = req.col;
+      // Only the first accepted report clears it, exactly as the reference does: a second
+      // report from the same slide falls back to the adjacency rule.
+      bomb.sliding = false;
     }
 
     if (req.delayMs === 0) {
@@ -1514,6 +1530,9 @@ export class Round {
     }
     bomb.row = rest.row;
     bomb.col = rest.col;
+    // Set even when the bomb did not actually move: the reference assigns `sliding_dir =
+    // direction` unconditionally after a kick, and only the *first* accepted C->S 109 clears it.
+    bomb.sliding = true;
     return { direction, bomb, from, rest };
   }
 

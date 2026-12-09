@@ -620,6 +620,48 @@ describe('C->S 112 kicking a bomb', () => {
     expect([b.row, b.col]).toEqual([kicked!.rest.row, kicked!.rest.col]);
   });
 
+  test('a kicked bomb accepts a report at a cell far from where it was placed', () => {
+    // A kick moves the bomb several cells to its rest position. The follow-up C->S 109 names that
+    // rest cell, so the "one Manhattan step" rule would reject it and leave the bomb at its
+    // pre-kick cell -- putting the explosion in the wrong place. The reference widens the rule
+    // for a sliding bomb (`sliding_dir != -1`) and for a thrown one, and clears it on the first
+    // accepted report.
+    //
+    // Village00's playable area is too cramped for a multi-cell kick, so this uses an empty
+    // grid: the rule under test is about distance, not about map layout.
+    const clear = {
+      ...map,
+      staticCells: new Set<string>(),
+      passableTiles: new Map(),
+      boxes: new Map(),
+    };
+    const r = round([0, 1], 0x12345678, clear);
+    const p = r.players.get(0)!;
+    p.loadout.shoe = true;
+    p.row = 5;
+    p.col = 5;
+    const cell: [number, number] = [5, 6];
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: cell[0], col: cell[1], power: 1 }, 0);
+    const kicked = r.kickBomb(0, { row: cell[0], col: cell[1] }, 500);
+    expect(kicked).not.toBeNull();
+    const dist = Math.abs(kicked!.rest.row - cell[0]) + Math.abs(kicked!.rest.col - cell[1]);
+    expect(dist).toBeGreaterThan(1);
+    expect(b.sliding).toBe(true);
+    // The client's own slide simulation can disagree with the server's prediction -- that is
+    // exactly why the reference lets a sliding bomb's reporter reposition it freely. Report a
+    // cell far from where the server thinks it rests; only the slide exemption allows it.
+    const reported = { row: b.row + 3, col: b.col };
+    const reportedDist = Math.abs(reported.row - b.row) + Math.abs(reported.col - b.col);
+    expect(reportedDist).toBeGreaterThan(1);
+    expect(r.requestDetonation(0, { bombKey: 1, row: reported.row, col: reported.col, delayMs: 800 }, 600))
+      .not.toBeNull();
+    expect([b.row, b.col]).toEqual([reported.row, reported.col]);
+    expect(b.sliding).toBe(false);   // cleared by the first accepted report
+    // A second report no longer gets the exemption, so a far cell must now be ignored.
+    expect(r.requestDetonation(0, { bombKey: 1, row: b.row + 3, col: b.col, delayMs: 800 }, 700)).not.toBeNull();
+    expect([b.row, b.col]).toEqual([reported.row, reported.col]);
+  });
+
   test('a slide respects the d[2] slide mask, which is not the blast mask', () => {
     // A synthetic map: one directional passable tile that only lets a bomb move right.
     const tile = {
