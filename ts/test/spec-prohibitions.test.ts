@@ -777,3 +777,98 @@ describe('start-time charId sanitisation', () => {
     guest.end();
   }, 25_000);
 });
+
+/**
+ * The map's spawn count is the room's player cap, enforced at join.
+ *
+ * Every map in this build seats four, while a room has eight slots. The reference's
+ * `max_players` is `min(max_slots, map.max_players)` and its join path checks it, so a fifth
+ * arrival is refused immediately. Admitting them instead means they sit through the whole map
+ * load only to be turned away by start's code 4 -- after the other four have committed.
+ */
+describe('a room cannot hold more players than its map seats', () => {
+  test('the fifth joiner is refused with CantJoinRoom', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'cap0');
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    // Village00 has four spawns; the room derives its cap from the map it is on.
+    expect(room.maxPlayers).toBe(4);
+
+    const guests = [await joinRoom(ports, 'cap1', roomNo), await joinRoom(ports, 'cap2', roomNo),
+      await joinRoom(ports, 'cap3', roomNo)];
+    expect(room.size).toBe(4);
+
+    // The fifth: lobby-ready, then try the same room.
+    const fifth = await loginToChannel(ports, 'cap4');
+    clients.push(fifth);
+    fifth.send(new PacketWriter(64, 2).u16(0));
+    fifth.send(new PacketWriter(80, 2).u16(0));
+    await fifth.until(78, 2000);
+    fifth.send(new PacketWriter(76, 2).u16(roomNo).u32(0).string('').u8(0));
+    const { pkt } = await fifth.until(80, 2000);
+    expect(new PacketReader(pkt.payload, 3).u8()).toBe(2); // CantJoinRoom
+    expect(room.size).toBe(4);
+
+    chief.end();
+    for (const g of guests) g.end();
+    fifth.end();
+  }, 30_000);
+});
+
+/**
+ * The cap follows the map, not the room's slot count.
+ *
+ * Village00 seats four and Bula21 seats eight, so a room that starts on Village00 and switches
+ * must raise its cap at that moment. Caching the cap once at creation would leave the room
+ * refusing a fifth player on a map that has a spawn for them -- the mirror image of the bug the
+ * join check fixes.
+ */
+describe('the player cap tracks the selected map', () => {
+  test('switching from Village00 to Bula21 raises the cap from 4 to 8', async () => {
+    const ports = await start();
+    const { cli: chief } = await openRoom(ports, 'capmap');
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    // Bula21 seats 8 while Village00 seats 4, so the numbers only test the refresh if they
+    // actually differ -- which they do in this archive.
+    expect(room.maxPlayers).toBe(4);
+
+    // C->S 87 carries the new map id. Bula21 is id 15 in this archive (Village00 is 298,
+    // Camp01 18) -- the ids are archive order, not a readable numbering.
+    chief.send(new PacketWriter(87, 2).u16(15).u32(0));
+    // 109 is the map announcement; by the time it is on the wire the cap has been refreshed.
+    for (;;) {
+      const pkt = await chief.next(3, false, 3000);
+      if (pkt.opcode === 109) break;
+    }
+    expect(room.mapName).toBe('Bula21');
+    expect(room.maxPlayers).toBe(8);
+    chief.end();
+  }, 20_000);
+});
+
+describe('the cap follows the map chosen on the start button', () => {
+  test('C->S 93 to an eight-spawn map raises the cap from 4 to 8', async () => {
+    // The C->S 87 test above covers the map *browser*. This is the other path, and the one the
+    // real start button takes: C->S 93 names the map by (group, sub) indices, adoptStartMap
+    // resolves it, and the room must re-derive its cap there too. `clampTeamsToMap`'s own
+    // comment warns that covering only one of the two paths leaves the one nobody uses tested
+    // and the one everybody uses not.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'cap93');
+    const guest = await joinRoom(ports, 'cap93b', roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    expect(room.mapName).toBe('Village00');
+    expect(room.maxPlayers).toBe(4);
+
+    for (const m of room.all()) m.ready = true;
+    // Group 0 (PraticeMapGroup), sub 1 -> Village05, whose spawn count is 8.
+    chief.send(new PacketWriter(93, 2).u32(0).u32(1).u8(0).u32(0).u8(0).u8(0));
+
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && room.mapName !== 'Village05') await Bun.sleep(25);
+    expect(room.mapName).toBe('Village05');
+    expect(room.maxPlayers).toBe(8);
+    chief.end();
+    guest.end();
+  }, 20_000);
+});

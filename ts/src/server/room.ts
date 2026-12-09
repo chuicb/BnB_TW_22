@@ -58,6 +58,16 @@ export class Room {
   roundEnding = false;
   teamMode = false;
   teamCount = 1;
+  /**
+   * How many players this room's map actually seats, or MAX_SLOTS when it is not known yet.
+   *
+   * The reference's `max_players` is `min(max_slots, map.max_players)`, and `map.max_players`
+   * is just the spawn count (`sub_4E7D30`: Map/* raw[5]). It is enforced at *join* as well as
+   * at start, which matters because every map in this build has four spawns while a room has
+   * eight slots: without it a fifth player is admitted, waits through the whole load, and is
+   * then refused by start's code 4 -- after everybody else has already committed.
+   */
+  maxPlayers = MAX_SLOTS;
   /** Lobby list refresh counter, bumped on any membership/title change. */
   version = 0;
 
@@ -260,6 +270,8 @@ export class Lobby {
     world: number;
     channel: number;
     teamCount?: number;
+    /** The chosen map's spawn count, which is its hard player cap. */
+    mapSpawns?: number;
   }): Room | null {
     if (this.rooms.size >= MAX_ROOMS) return null;
     const roomId = this.nextRoomId++;
@@ -281,6 +293,9 @@ export class Lobby {
     if (init.teamCount !== undefined && init.teamCount > 1) {
       room.teamMode = true;
       room.teamCount = init.teamCount;
+    }
+    if (init.mapSpawns !== undefined && init.mapSpawns > 0) {
+      room.maxPlayers = Math.min(MAX_SLOTS, init.mapSpawns);
     }
     this.rooms.set(roomId, room);
     room.add(init.session, 0, init.charId);

@@ -126,11 +126,16 @@ export class BnbServer {
     const assetBombers = assets?.bombers;
     const mapMeta = assets === null || assets === undefined
       ? undefined
-      : (name: string): { isTeam: boolean; teamCount: number } | undefined => {
+      : (name: string): { isTeam: boolean; teamCount: number; spawns: number } | undefined => {
           const m = assets.mapByName(name);
           // raw[2] is the team count: 1 means FFA (every player is their own team), >= 2 teams.
           if (m === null) return undefined;
-          return { isTeam: m.mapMode > 1, teamCount: Math.max(1, m.mapMode) };
+          // The spawn count is the map's hard player cap (sub_4E7D30), enforced at join.
+          return {
+            isTeam: m.mapMode > 1,
+            teamCount: Math.max(1, m.mapMode),
+            spawns: m.spawns.length,
+          };
         };
     const mapNameById = assets === null || assets === undefined
       ? undefined

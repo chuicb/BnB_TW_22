@@ -43,7 +43,7 @@ import {
   teamColorResult,
 } from './packets.ts';
 import type { LobbyUser } from './packets.ts';
-import { CHANNEL_MODE_NORMAL, Lobby } from './room.ts';
+import { CHANNEL_MODE_NORMAL, Lobby, MAX_SLOTS } from './room.ts';
 import { ROUND_END_LOCKED_OPS, type GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
 import type { BomberCatalog } from '../game/items.ts';
@@ -132,7 +132,9 @@ export interface ChannelConfig {
    * C->S 88 allows `color < team_count` on a team map but 0..7 on an FFA map, so the limit
    * depends on the map rather than on the room.
    */
-  readonly mapByName?: (name: string) => { isTeam: boolean; teamCount: number } | undefined;
+  readonly mapByName?: (
+    name: string,
+  ) => { isTeam: boolean; teamCount: number; spawns: number } | undefined;
   /**
    * Client-facing map name for a map id, when the archive is loaded.
    *
@@ -1272,6 +1274,9 @@ export class ChannelDispatcher implements Dispatcher {
     init: { title: string; password: string; mode: number; f2002: number; group: number; charId: number },
   ): Room | null {
     this.leaveRoom(session);
+    // The spawned map's seat count becomes the room's cap from the moment it opens, so a room
+    // that defaulted to an eight-seat assumption never admits more than the map can hold.
+    const meta = this.cfg.mapByName?.(this.cfg.defaultMapName);
     const room = this.lobby.create({
       session,
       title: init.title || `${session.nick} 的房間`,
@@ -1284,6 +1289,7 @@ export class ChannelDispatcher implements Dispatcher {
       charId: init.charId,
       world: session.world,
       channel: session.channel,
+      ...(meta !== undefined ? { mapSpawns: meta.spawns } : {}),
     });
     if (room === null) {
       roomCreateError(session, 3); // CantCreateRoom
@@ -1337,6 +1343,14 @@ export class ChannelDispatcher implements Dispatcher {
       roomJoinResult(session, 2); // full
       return;
     }
+    // `freeSlot()` alone only knows the eight room slots. The map seats far fewer -- every map
+    // in this build has four spawns -- and the reference refuses a ninth-or-fifth arrival here
+    // rather than at start, so a player who cannot possibly be seated never gets as far as the
+    // load screen.
+    if (room.size >= room.maxPlayers) {
+      roomJoinResult(session, 2); // map is full
+      return;
+    }
     if (room.password !== '' && password !== room.password) {
       roomJoinResult(session, 1); // WrongPassword
       return;
@@ -1369,6 +1383,7 @@ export class ChannelDispatcher implements Dispatcher {
       // The clamp runs *before* the S->C 109 below unlocks the map button, so the member flags
       // carrying the new colour are already on the wire when the client redraws.
       this.clampTeamsToMap(room);
+      this.refreshPlayerCap(room);
     }
     this.broadcastRoomUpdate(room, ROOM_MASK.map);
     for (const m of room.all()) {
@@ -1387,6 +1402,26 @@ export class ChannelDispatcher implements Dispatcher {
    * put the whole room on one team and make the match unplayable. Affected members get S->C 104,
    * and 87 relies on it arriving before its S->C 109 (emu_server.py:2228-2236).
    */
+  /**
+   * Refresh the room's player cap from the map it is now on.
+   *
+   * `max_players` is the map's spawn count (`sub_4E7D30`), not the room's slot count, and it
+   * changes the moment the chief picks a different map. The reference recomputes it on demand
+   * (`min(max_slots, map_data.max_players)`); TS caches it on the room because join does not
+   * carry a map object, so every map-change path has to refresh the cache or the room keeps
+   * admitting players the new map cannot seat.
+   *
+   * Lowering the cap below the current headcount does not evict anyone: the reference's join
+   * check only refuses *new* arrivals, and start's code 4 rejects the start if the room is
+   * genuinely over-full -- the chief then has to decide, rather than the server silently
+   * dropping someone who is already sitting there.
+   */
+  private refreshPlayerCap(room: Room): void {
+    const meta = this.cfg.mapByName?.(room.mapName);
+    if (meta === undefined || meta.spawns <= 0) return;
+    room.maxPlayers = Math.min(MAX_SLOTS, meta.spawns);
+  }
+
   private clampTeamsToMap(room: Room): void {
     const meta = this.cfg.mapByName?.(room.mapName);
     if (meta === undefined || !meta.isTeam) return;
@@ -1454,6 +1489,7 @@ export class ChannelDispatcher implements Dispatcher {
     // Same clamp as C->S 87. This is the path the real start button takes, so leaving it out
     // would cover only the branch nobody uses.
     this.clampTeamsToMap(room);
+    this.refreshPlayerCap(room);
   }
 
   /** Parsed `Attr/MapGroup`, or empty when the archive is not loaded. */
