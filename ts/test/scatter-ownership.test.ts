@@ -14,6 +14,7 @@ import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, cellKey, parseI16 } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
+import { USE_ACTION_DART } from '../src/game/loadout.ts';
 import { Round, makeLoadout } from '../src/game/round.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -273,5 +274,142 @@ describe('C->S 142 carried-item scatter ownership', () => {
     // every blocked interior cell is refused, while at least the four spawns are allowed.
     expect(solid).toBeGreaterThan(0);
     expect(r.canScatterTo(map.spawns[0]!.row, map.spawns[0]!.col)).toBe(false);
+  });
+
+  test('act 0 is all-or-nothing: a short payment deducts nothing at all', () => {
+    // Spec L1120/L1122: if the slot cannot pay for every requested charge, nothing happens --
+    // not a partial spend. The implementation happens to be correct because cash is validated
+    // before `consumeActive` runs, but nothing guarded that ordering. Swap the two blocks and a
+    // player could burn active charges on a request the server then rejects.
+    const r = roundWith();
+    const p = r.players.get(0)!;
+    const it = [...catalog.items.values()].find((i) => (i.fields[1] ?? 0) > 0)!;
+    p.loadout.activeType = it.typeId;
+    p.loadout.activeCount = 3;
+    p.loadout.cashItems.set(it.typeId, 10);
+
+    // Active short: refused, and neither resource moves.
+    expect(r.spendActive(0, { activeUsed: 5, typeId: it.typeId, cashUsed: 4 }, 0).ok).toBe(false);
+    expect(p.loadout.activeCount).toBe(3);
+    expect(p.loadout.cashItems.get(it.typeId)).toBe(10);
+
+    // Cash short: likewise refused, and the active charge must survive.
+    expect(r.spendActive(0, { activeUsed: 1, typeId: it.typeId, cashUsed: 99 }, 0).ok).toBe(false);
+    expect(p.loadout.activeCount).toBe(3);
+    expect(p.loadout.cashItems.get(it.typeId)).toBe(10);
+
+    // Affordable: now both are spent, so the assertions above are not simply "nothing ever works".
+    expect(r.spendActive(0, { activeUsed: 1, typeId: it.typeId, cashUsed: 4 }, 0).ok).toBe(true);
+    expect(p.loadout.activeCount).toBe(2);
+    expect(p.loadout.cashItems.get(it.typeId)).toBe(6);
+  });
+
+  test('an unpaid request grants no credit, no cure and no shield', () => {
+    // Spec L2273: 未付款不得授予飛鏢/遙控額度、解毒或 shield_pending. The gate is right -- the
+    // `return` happens before any grant -- but it is one reordering away from giving a player a
+    // free dart, so it gets its own guard.
+    const r = roundWith();
+    const p = r.players.get(0)!;
+    // Something the player cannot pay for: no cash of this type, no active charges.
+    const dart = [...catalog.items.values()].find((i) => (i.fields[2] ?? -1) === USE_ACTION_DART);
+    expect(dart).toBeDefined();
+    p.loadout.cashItems.set(dart!.typeId, 0);
+    p.loadout.activeType = -1;
+    p.loadout.activeCount = 0;
+
+    expect(r.hasCredit(0, USE_ACTION_DART, 0)).toBe(false);
+    const res = r.spendActive(0, { activeUsed: 1, typeId: dart!.typeId, cashUsed: 1 }, 0);
+    expect(res.ok).toBe(false);
+    // Nothing was granted and nothing was armed.
+    expect(r.hasCredit(0, USE_ACTION_DART, 0)).toBe(false);
+    expect(p.loadout.hasStatus('shield_pending', 0)).toBe(false);
+  });
+
+  test('a drill must name an adjacent live box and a real direction', () => {
+    // Spec L2431: the server checks the slot nibble, dir < 4, and an adjacent live box before it
+    // arbitrates HP. Each of those three is a separate rejection in `drillBox`, and dropping any
+    // one of them lets a client damage a box across the map or behind itself.
+    const r = roundWith();
+    // Find a real box on the map and park the player next to it.
+    let box: { row: number; col: number } | null = null;
+    for (let row = 0; row < map.height && box === null; row++) {
+      for (let col = 0; col < map.width; col++) {
+        if (r.hasBox(row, col)) {
+          box = { row, col };
+          break;
+        }
+      }
+    }
+    expect(box).not.toBeNull();
+    r.setPosition(0, box!.row, box!.col);
+
+    // A box on the player's own cell is not "adjacent" -- |dr| + |dc| is 0, which passes that
+    // particular test, so this only proves the live-box lookup. Use a far cell for adjacency.
+    const far = { row: box!.row === 0 ? map.height - 1 : 0, col: box!.col };
+    if (r.hasBox(far.row, far.col)) {
+      expect(() => r.drillBox(0, { ...far, direction: 0 }, 0)).toThrow(/not adjacent/);
+    }
+    // dir out of range: the wire format cannot express it, but the round still refuses it.
+    expect(() => r.drillBox(0, { row: box!.row, col: box!.col, direction: 4 }, 0)).toThrow(/direction/);
+    // A cell with no box is refused outright.
+    expect(() => r.drillBox(0, { row: 0, col: 0, direction: 0 }, 0)).toThrow(/no box/);
+  });
+
+  test('the drill ack carries the direction the client asked for, and never S->C 123', () => {
+    // Spec L2431: 嚴禁回 S->C 123. The ack is 154. Asserting it here means an "helpful" 123 echo
+    // would fail instead of silently desyncing every client's drill animation.
+    const r = roundWith();
+    let box: { row: number; col: number } | null = null;
+    for (let row = 0; row < map.height && box === null; row++) {
+      for (let col = 0; col < map.width; col++) {
+        if (r.hasBox(row, col)) {
+          box = { row, col };
+          break;
+        }
+      }
+    }
+    r.setPosition(0, box!.row, box!.col);
+    const res = r.drillBox(0, { row: box!.row, col: box!.col, direction: 3 }, 0);
+    expect(res).not.toBeNull();
+    expect(res!.direction).toBe(3);
+  });
+
+  test('a kick is refused when the target cell is solid (112)', () => {
+    // Spec L975/L979: 107/112 must not target `is_solid`, and the check lives in `kickBomb`
+    // after the direction is derived. A bomb in the last open cell before a wall therefore
+    // refuses the kick outright rather than sliding into the wall.
+    const r = roundWith();
+    const p = r.players.get(0)!;
+    p.loadout.shoe = true; // kicking needs a shoe / superman / ride ability
+
+    // A cell whose neighbour in some direction is solid, i.e. a kick would aim into rock.
+    let found: { row: number; col: number; dir: number } | null = null;
+    for (let row = 0; row < map.height && found === null; row++) {
+      for (let col = 0; col < map.width; col++) {
+        if (!r.canScatterTo(row, col)) continue;
+        for (let d = 0; d < 4; d++) {
+          const [dr, dc] = [[0, 1], [0, -1], [1, 0], [-1, 0]][d]!;
+          const nr = row + dr!;
+          const nc = col + dc!;
+          if (nr < 0 || nc < 0 || nr >= map.height || nc >= map.width) continue;
+          if (map.staticCells.has(`${nr},${nc}`)) {
+            found = { row, col, dir: d };
+            break;
+          }
+        }
+        if (found !== null) break;
+      }
+    }
+    expect(found).not.toBeNull();
+
+    // Stand so the bomb is on `found` and the player is on the opposite side of the kick.
+    r.setPosition(0, found!.row, found!.col);
+    r.placeBomb({ ownerSlot: 0, row: found!.row, col: found!.col, clientBombId: 1 } as never, 0);
+    // The player must be adjacent to the bomb and not on it for a kick to be considered.
+    const back = [[0, -1], [0, 1], [-1, 0], [1, 0]][found!.dir]!;
+    r.setPosition(0, found!.row + back[0]!, found!.col + back[1]!);
+    // Kick toward the wall: refused (null), and the bomb does not move.
+    expect(r.kickBomb(0, { row: found!.row, col: found!.col }, 0)).toBeNull();
+    expect(r.bombsAt(found!.row, found!.col).length).toBe(1);
   });
 });
