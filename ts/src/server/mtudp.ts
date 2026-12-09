@@ -75,8 +75,13 @@ export interface RelayStats {
  * Cap on cached unattributed endpoints. Each entry is a handful of bytes, but an attacker
  * spraying datagrams from random source ports would otherwise grow the map without bound;
  * the oldest quarter is evicted, which costs at most a lost hole punch.
+ *
+ * 256 is the reference's own `MAX_PENDING_PUNCH`, not a number chosen here. It had been 4096 --
+ * sixteen times the bound the oracle enforces -- with the paragraph above reading as though the
+ * value had been reasoned about. A bound that looks justified because it is documented is the
+ * easiest kind to leave wrong.
  */
-const MAX_PENDING_PUNCH = 4096;
+const MAX_PENDING_PUNCH = 256;
 
 export class MtudpRelay {
   /** sender uid -> { targetSlot -> already-framed punch }, replayed when a peer binds. */
