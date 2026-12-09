@@ -635,11 +635,18 @@ describe('C->S 142 carried-item scatter ownership', () => {
     expect(guestRow.exp).toBe(20);
   }, 25_000);
 
-  test('a round that began with one player is never settled', async () => {
+  test('a round that began with one player credits nobody', async () => {
     // The reference sets had_multiple_players = len(members) >= 2 when the round starts and
-    // gates _check_round_outcome on it. A round that began solo has nobody to lose to, so
+    // gates `_check_round_outcome` on it. A round that began solo has nobody to lose to, so
     // declaring its occupant the winner would hand out a free result -- and allowSolo is a
     // testing flag, not a licence to do that.
+    //
+    // The gate is on the RESULT, not on the teardown. `end_round` -- which returns players to
+    // CPrepareStage -- runs unconditionally from the round-deadline timer (:4557), from a
+    // departure that drops the room below two (:4808), and from the load timeout (:4398). An
+    // earlier version of this test asserted `roundOf(room)` stayed non-null, which pinned the
+    // opposite: a solo round that could never be torn down. That is a wedged room, and §94 made
+    // it reachable by wiring C->S 96 to `allowSmall`.
     const ports = await start();
     const { chief, guest } = await startRound(ports);
 
@@ -652,18 +659,41 @@ describe('C->S 142 carried-item scatter ownership', () => {
     const g = games.games.get(room.roomId)!;
     expect(g.starters).toBe(2);          // two members when the round began
 
-    // Rewind the snapshot to a solo start, which is what a --allow-solo launch produces.
-    // The settle is *deferred* by round_end_delay before it is refused, so a short absence check
-    // proves nothing -- wait past the whole delay and assert the round is still live.
+    const chiefAccount = [...room.all()][0]!.session.account;
+    const store = server!.accountStore;
+    const before = store.get(chiefAccount)!;
+
+    // Rewind the snapshot to a solo start, which is what a --allow-solo / practice launch does.
     g.starters = 1;
     games.finishRound(room, 0);
-    expect(await chief.until(153, ROUND_END_DELAY_MS + 1500).then(() => true, () => false)).toBe(false);
-    expect(games.roundOf(room)).not.toBeNull();   // never torn down
 
-    // Positive control: with the real starter count the same call does settle.
-    g.starters = 2;
+    // The round ends (S->C 153 after the usual delay) but nobody is credited: the chief's win
+    // and loss counters must both be untouched by a match the chief had no opponent for.
+    expect(await chief.until(153, ROUND_END_DELAY_MS + 3000).then(() => true, () => false)).toBe(true);
+    expect(games.roundOf(room)).toBeNull();       // torn down, not wedged
+    const after = store.get(chiefAccount)!;
+    expect(after.wins).toBe(before.wins);
+    expect(after.losses).toBe(before.losses);
+    chief.end();
+    guest.end();
+  }, 30_000);
+
+  test('a round that began with a real opponent does credit a win', async () => {
+    // Positive control for the test above: same call, real starter count, and the winner's row
+    // moves. Without this, "credits nobody" could pass by never writing profiles at all.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+    };
+    const store = server!.accountStore;
+    const chiefAccount = [...room.all()][0]!.session.account;
+    const before = store.get(chiefAccount)!;
+
     games.finishRound(room, 0);
     expect(await chief.until(153, 7000).then(() => true, () => false)).toBe(true);
+    expect(store.get(chiefAccount)!.wins).toBe(before.wins + 1);
     chief.end();
     guest.end();
   }, 30_000);

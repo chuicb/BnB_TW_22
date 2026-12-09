@@ -179,6 +179,43 @@ describe('a second match in the same room', () => {
     expect(entry.bombAuthority.size).toBe(0);
   }, 25_000);
 
+  test('a one-player round still tears down, it just credits nobody', async () => {
+    // The reference splits two jobs that look like one: `_check_round_outcome` decides a winner
+    // and bails early when `had_multiple_players` is false; `end_round` does the teardown and runs
+    // unconditionally. This port merged them into `settleRound`, so the early return skipped the
+    // teardown too -- a room whose round began with one player never cleared `g.round`, never
+    // dropped `started`, and sat in CGameStage forever.
+    //
+    // Unreachable until §94 wired C->S 96 (practice start) to `allowSmall`, which is exactly how
+    // it became live: the packet that lets a lone player start is the packet that then wedged the
+    // room. The flag has to gate the *result*, not the teardown.
+    const ports = await start();
+    await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+
+    const games = server!.channelDispatcher.games as unknown as {
+      games: Map<number, { deadline: unknown; starters: number; round: unknown | null }>;
+      finishRound(r: unknown, w: number | null): void;
+    };
+    const entry = [...games.games.values()].find((x) => x.round !== null)!;
+
+    // Pretend the round began with one player, which is what `allowSmall` permits.
+    entry.starters = 1;
+    expect(entry.deadline).not.toBeNull(); // armed, on the teardown path
+
+    games.finishRound(room, null);
+    await Bun.sleep(50);
+
+    // The teardown ran...
+    expect(entry.round).toBeNull();
+    expect(room.started).toBe(false);
+    expect(room.roundStarted).toBe(false);
+    // ...and the deadline was disarmed by it rather than left to be neutered by `onRoundDeadline`'s
+    // own `if (!room.started || !room.roundStarted) return` guard.
+    expect(entry.deadline).toBeNull();
+    expect(room.all().length).toBeGreaterThan(0);
+  }, 25_000);
+
   test('the C->S 125 dedup set does not survive into the next match', async () => {
     // `box_reports` is part of reset_round_state, so it is per round. It also only self-clears
     // past 256 entries, which means a quiet room keeps match one's set forever: a genuine

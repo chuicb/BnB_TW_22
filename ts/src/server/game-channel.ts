@@ -457,6 +457,14 @@ export class GameChannels {
     for (const m of room.all()) {
       m.session.loadRequestPending = true;
     }
+    // Cancel any timer a previous round of this room left armed before re-arming. `tryStart` is
+    // guarded on `room.started`, but `started` goes back to false when a round ends, so a rematch
+    // reaches here again with the previous round's handles still in the field. The reference
+    // cancels explicitly for the flush timer (emu_server.py:4352-4353); the same reasoning
+    // applies to all three -- an uncancelled timer fires against a room whose state has moved on.
+    // In practice the load timers have long since fired by the time a round ends, but that is a
+    // timing accident, not a guarantee, and this costs nothing.
+    for (const h of [g.timeout, g.deadline, g.flush]) h?.cancel();
     g.timeout = this.deps.schedule(() => this.onLoadTimeout(room), LOAD_TIMEOUT_MS);
     // Armed from the same place the 135 goes out, so the advertised timer and the enforced one
     // cannot drift apart. `+5` is the reference's grace, not a fudge: it lets the last trade of a
@@ -663,6 +671,18 @@ export class GameChannels {
       this.settleRound(room, null);
       return;
     }
+    // `had_multiple_players`: the reference gates `_check_round_outcome` on it, and that function
+    // is where profiles are written -- so a round that began with one player decides nothing and
+    // credits nobody, while `end_round` (the teardown) still runs when the timer or a departure
+    // asks for it. Putting the check here, at the recording site, keeps the two jobs apart: this
+    // method decides, `settleRound` tears down. Crediting a solo occupant was a live bug until
+    // §94 wired C->S 96 to `allowSmall` and made a one-player round startable.
+    if (g.starters < 2 && !this.deps.allowSolo) {
+      this.deps.log(`[room ${room.roomId}] round not credited: it began with ${g.starters} player(s)`);
+      // Tear it down without the four-second result animation: there is no result to animate.
+      this.settleRound(room, null);
+      return;
+    }
     // Results are recorded *now*, not in the settle callback.
     //
     // The reference writes every member's profile at the moment the round is decided
@@ -746,18 +766,10 @@ export class GameChannels {
   private settleRound(room: Room, winner: number | null): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || g.round === null) return;
-    // The reference's `if not room.had_multiple_players: return`. A round that began with one
-    // player has nobody to lose to, so there is no result to record and no winner animation to
-    // honour -- `--allow-solo` exists for single-player *testing*, not for handing out wins.
-    if (g.starters < 2 && !this.deps.allowSolo) {
-      this.deps.log(`[room ${room.roomId}] round not settled: it began with ${g.starters} player(s)`);
-      // This round gets no result, but it still ends -- and the room survives into the next
-      // match. `bombAuthority` is keyed by bombKey and bomb keys restart at 1 every match, so
-      // leaving it here hands the next match's bombs to whoever kicked this match's. The
-      // clearing below is unreachable from here, which is exactly how the leak survived.
-      g.bombAuthority.clear();
-      return;
-    }
+    // This method is the reference's `end_round`: pure teardown, always runs. The
+    // `had_multiple_players` gate lives in `finishRound`, on the deciding side, because that is
+    // where profiles are written -- keeping the two apart is what stops a solo round from both
+    // being credited *and* from wedging the room.
     // `winner === null` is an abandoned round: nobody is credited, which is what the reference's
     // end_round(players_left) path does too -- it never reaches the profile loop. A *decided*
     // round was already recorded by `finishRound` at decision time, before the delay; recording
