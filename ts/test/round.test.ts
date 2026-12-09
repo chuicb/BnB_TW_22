@@ -933,4 +933,57 @@ describe('round clock and bubble timeout', () => {
     expect(r.escapeTrapped(0, { rescuer: 1, now: 0 })).toMatchObject({ ok: true });
     expect(victim.trapped).toBe(false);
   });
+
+  test('team mode ends when one team survives, not when one player does', () => {
+    // Bula21 declares mapMode 2, i.e. a two-team map. The reference decides by surviving teams
+    // in that mode (`len(alive_teams) <= 1`) and by surviving players otherwise. Counting
+    // players in both modes left a 2v2 unfinishable: wiping out one team still left two allies
+    // alive, so winner() stayed null until the round deadline. This is the shape of defect that
+    // only a team map can show, which is why the other 503 tests -- all on Village00, mapMode 1
+    // -- never saw it.
+    const bula = parseI16(archive.readCdata('Map/Bula21'), { name: 'Bula21', mapId: 0, templates });
+    expect(bula.mapMode).toBeGreaterThan(1);
+    const r = new Round({
+      map: bula,
+      itemSeed: 1,
+      players: [
+        { slot: 0, uid: 1, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) },
+        { slot: 1, uid: 2, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) },
+        { slot: 2, uid: 3, charId: 0, team: 1, loadout: makeLoadout(bombers, 0) },
+        { slot: 3, uid: 4, charId: 0, team: 1, loadout: makeLoadout(bombers, 0) },
+      ],
+      catalog,
+    });
+    expect(r.teamMode).toBe(true);
+    expect(r.winner()).toBeNull(); // 2v2, both teams alive: undecided
+
+    // One side wiped out. Two players still alive, but they are both team 0.
+    r.players.get(2)!.alive = false;
+    r.players.get(3)!.alive = false;
+    expect(r.winner()).toBe(0);
+
+    // Everyone dead is a draw, not "still running" -- the reference's `<= 1` covers zero.
+    r.players.get(0)!.alive = false;
+    r.players.get(1)!.alive = false;
+    expect(r.winner()).toBe(-1);
+  });
+
+  test('free-for-all still ends at one survivor', () => {
+    // The mapMode 1 path, pinned so the team fix cannot leak into it: two survivors of the
+    // same team must NOT end the round when the map is free-for-all.
+    expect(map.mapMode).toBe(1);
+    const r = new Round({
+      map,
+      itemSeed: 1,
+      players: [
+        { slot: 0, uid: 1, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) },
+        { slot: 1, uid: 2, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) },
+      ],
+      catalog,
+    });
+    expect(r.teamMode).toBe(false);
+    expect(r.winner()).toBeNull();
+    r.players.get(0)!.alive = false;
+    expect(r.winner()).toBe(0);
+  });
 });

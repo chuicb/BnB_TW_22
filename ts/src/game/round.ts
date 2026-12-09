@@ -819,11 +819,37 @@ export class Round {
   }
 
   /** Remaining players on the winning side, or null while the match is undecided. */
+  /**
+   * The team that has won, or null if the round is not decided yet.
+   *
+   * Returns the *team* index, and -1 for a draw (nobody left). The decision is by surviving
+   * teams in team mode and by surviving players in free-for-all, exactly as the reference's
+   * `_check_round_outcome` puts it:
+   *
+   *     decided = (len(alive_teams) <= 1) if team_mode else (len(alive) <= 1)
+   *
+   * The previous version counted players in both modes, which meant a 2v2 that had wiped out
+   * one side never finished: two allies were still "more than one alive", so `winner` stayed
+   * null and the round ran until the deadline. Team mode is derived from the map's own declared
+   * team count, not from a hint, because that is what the client was given slots for.
+   */
   winner(): number | null {
     const alive = [...this.players.values()].filter((p) => p.alive);
+    if (this.teamMode) {
+      // `<= 1` on purpose: zero surviving teams is a draw, not "still running".
+      const teams = new Set(alive.map((p) => p.team));
+      if (teams.size > 1) return null;
+      if (teams.size === 0) return -1;
+      return [...teams][0]!;
+    }
     if (alive.length > 1) return null;
-    if (alive.length === 0) return -1; // draw
+    if (alive.length === 0) return -1;
     return alive[0]!.team;
+  }
+
+  /** Whether the map declares more than one team (`Map/*` raw[2] > 1 in the reference). */
+  get teamMode(): boolean {
+    return Math.max(1, this.map.mapMode) > 1;
   }
 
   /** Pick up whatever is on the player's cell, without checking what they claimed it was. */
