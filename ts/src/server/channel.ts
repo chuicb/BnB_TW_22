@@ -1089,7 +1089,12 @@ export class ChannelDispatcher implements Dispatcher {
           y = r.u16();
           dir = r.u8();
           dist = r.u16();
-          if (x >= 640 || y >= 520) return;
+          // No x/y bound here on purpose. The reference (sub_4E8CCC) validates only the header
+          // byte, the direction and `dist`; it never range-checks the coordinate. The old
+          // `x >= 640 || y >= 520` was an invented screen size -- the spec's only 640 is
+          // `g_Game+64032` (localSlot) -- and real maps are 640x560, so every throw into the
+          // bottom row was silently dropped. Direction and distance are bounded in `dartThrow`.
+          if (dir >= 4) return;
         }
         const room = this.roomOf(session);
         if (room === null || this.games === null) return;

@@ -969,6 +969,20 @@ export class GameChannels {
     const now = this.deps.now();
     // The dart is only legitimate if this slot spent the item moments ago. Without the credit,
     // any client could spray darts.
+    // Shape first, credit second. The reference checks its header, direction and distance
+    // before consuming the credit, so a malformed throw does not burn the item.
+    if (msg.flag === 0) {
+      if (msg.dir >= 4) {
+        this.deps.log(`[${session.peer}] op120 direction out of range: ${msg.dir}`);
+        return;
+      }
+      // The reference caps this at `13 * 40` because its map was 13 rows; derive it from the
+      // map instead so a larger arena is not silently unthrowable.
+      if (msg.dist > g.round.maxDartDistance()) {
+        this.deps.log(`[${session.peer}] op120 distance out of range: ${msg.dist}`);
+        return;
+      }
+    }
     if (!g.round.consumeCredit(session.slot, USE_ACTION_DART, now)) {
       this.deps.log(`[${session.peer}] op120 without a dart credit; dropped`);
       return;

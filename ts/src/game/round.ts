@@ -732,6 +732,17 @@ export class Round {
   }
 
   /**
+   * The longest legitimate dart throw, in pixels.
+   *
+   * The reference hardcodes `dist > 13 * 40` because its one known map was 13 rows; deriving it
+   * from the map keeps bigger maps throwable and keeps the bound meaningful. A distance past the
+   * far corner cannot be a real throw.
+   */
+  maxDartDistance(): number {
+    return Math.max(this.map.width, this.map.height) * 40;
+  }
+
+  /**
    * Who owns pool instance `instId`, or null when it is on the ground / never held.
    *
    * Spec L893: C->S 142 is honoured only when `picked_owner[instId] == slot`. The check is the

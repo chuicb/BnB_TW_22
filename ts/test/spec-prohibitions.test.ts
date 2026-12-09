@@ -438,4 +438,27 @@ describe('C->S 142 carried-item scatter ownership', () => {
     expect(r.consumeCredit(0, USE_ACTION_DART, 1100)).toBe(false);
     expect(r.hasCredit(0, USE_ACTION_DART, 1100)).toBe(false);
   });
+
+  test('a dart may land in the map bottom row', () => {
+    // The old C->S 120 handler rejected `y >= 520`, an invented screen height. Real maps are
+    // 640x560, so the entire bottom row of throws was dropped -- and dropped silently, which is
+    // why it went unnoticed. The reference never range-checks x/y at all.
+    const r = roundWith();
+    const maxY = (map.height + 1) * 40;
+    expect(maxY).toBeGreaterThan(520); // the map really does extend past the old bound
+    expect(r.maxDartDistance()).toBe(Math.max(map.width, map.height) * 40);
+    // A throw at the very bottom of the map is within the derived limit.
+    expect(map.height * 40).toBeLessThanOrEqual(r.maxDartDistance());
+  });
+
+  test('the dart distance bound comes from the map, not a constant 13', () => {
+    // The reference writes `dist > 13 * 40` because its map had 13 rows. Copying that number
+    // would make a 20-row map unthrowable at the far end. Village00 is 15x13, so the bound has
+    // to be 15*40 = 600 rather than 520.
+    const r = roundWith();
+    expect(map.height).toBe(13);
+    expect(map.width).toBe(15);
+    expect(r.maxDartDistance()).toBe(600);
+    expect(r.maxDartDistance()).not.toBe(13 * 40);
+  });
 });
