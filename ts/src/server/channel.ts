@@ -1564,6 +1564,19 @@ export class ChannelDispatcher implements Dispatcher {
       return;
     }
     const name = group.mapNames[subIdx]!;
+    // A group entry is not proof the map exists. `ReBirthMapGroup` is exactly that case: both of
+    // its entries are `Tomb?` / `Cemetery?`, which have no `Map/` archive member, and adopting
+    // either leaves the room naming a map that cannot be loaded -- the start then dies at
+    // CantDecideMap with the client showing a map it never received. The reference guards this
+    // with `map_repo.get_by_name(name)` (emu_server.py:1373-1380) and keeps the old map when it
+    // comes back empty, which is what this does.
+    if (this.cfg.mapByName !== undefined && this.cfg.mapByName(name) === undefined) {
+      this.log(
+        `[${session.peer}] C->S 93 mapSubIdx ${subIdx} of ${group.name} is ${name}, which has no ` +
+          `map data; keeping ${room.mapName}`,
+      );
+      return;
+    }
     if (name === room.mapName) return;
     this.log(
       `[room ${room.roomId}] C->S 93 chief chose ${name} (group ${group.name} #${subIdx}) -> ` +
@@ -1635,21 +1648,32 @@ export class ChannelDispatcher implements Dispatcher {
   }
 
   private handleSlotUpdate(session: Session, r: PacketReader): void {
-    // C->S 95 (sub_4D9C1E): u8 slot, u8 charId, u8 team/colour
-    const slot = r.u8();
-    const charId = r.u8();
-    const team = r.u8();
+    // C->S 95 `Prepare_SlotGridAction` (CPrepareStageGuild::sub_4D2716): `u8 slot, u8 a3,
+    // u8 a4, u16 a5` -- six bytes of grid input whose meaning is the client's own. The reference
+    // records nothing from it and only echoes authoritative slot state (emu_server.py:1916-1930).
+    //
+    // This handler used to read `u8 slot, u8 charId, u8 team` and write both straight into the
+    // member. Three bytes of a six-byte packet is a different layout, so the "charId" was the
+    // grid's a3 and the "team" was a4 -- a colour byte from 0..255 masked to 0..31 that then
+    // reached spawn effectiveTeam and the S->C 104 colour without ever passing C->S 88's team-count
+    // limit. C->S 88 and C->S 89 are the only packets that may change a member's colour and
+    // character; 95 is not one of them.
+    const slot = r.remaining > 0 ? r.u8() : 0;
+    if (r.remaining > 0) r.u8(); // a3
+    if (r.remaining > 0) r.u8(); // a4
+    if (r.remaining >= 2) r.u16(); // a5
     const room = this.roomOf(session);
     if (room === null) return;
+    // Prepare stage only: after start, S->C 104 means something else entirely and the client
+    // drops it, so echoing mid-round would be worse than staying silent (the reference's own
+    // note at :1923-1924). The slot must also name an occupied slot -- an echo for an empty one
+    // would paint a member that is not there.
+    if (room.started) return;
+    // No separate slot-range check: `memberAt` returns undefined for anything outside 0..7, so a
+    // `slot >= 8` guard here is unreachable and would only look like it was doing work.
     const member = room.memberAt(slot);
     if (member === undefined) return;
-    member.charId = charId & 0x3f;
-    member.team = team & 0x1f;
-    if (member.session === session) session.team = member.team;
-    for (const m of room.all()) {
-      prepareMember(m.session, member, room);
-      memberFlags(m.session, member, room);
-    }
+    for (const peer of room.all()) memberFlags(peer.session, member, room);
   }
 
   // ------------------------------------------------------------------

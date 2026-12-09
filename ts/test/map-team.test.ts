@@ -181,4 +181,72 @@ describe('switching to a team map', () => {
     expect(room.mapId).toBe(7);
     expect(before.name).toBeDefined();
   }, 25_000);
+
+  test('C->S 93 refuses a MapGroup entry that has no map data', async () => {
+    // ReBirthMapGroup (group 2) lists only `Tomb?` and `Cemetery?`, and neither has a `Map/`
+    // archive member -- so every selection from that group is unloadable. The reference checks
+    // `map_repo.get_by_name(name)` and keeps the room's map when it comes back empty
+    // (emu_server.py:1373-1380); without it the room adopts a name the start path can never load
+    // and the chief gets CantDecideMap for a map the client was just told to show.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'bg0');
+    await joinRoom(ports, 'bg1', roomNo);
+    const room = [...(server!.channelDispatcher as unknown as { lobby: { all(): Room[] } }).lobby.all()][0]!;
+    const before = room.mapName;
+
+    // Positive control first: group 0 / sub 1 is Village05, a real map different from the room's
+    // Village00, and must be adopted. A handler that rejected every hint would fail here instead
+    // of passing the rejection below by doing nothing at all.
+    chief.send(new PacketWriter(93, 2).u32(0).u32(1).u8(0).u32(0).u8(0).u8(1).u32(0));
+    await chief.until(112, 2000).catch(() => null);
+    const adopted = room.mapName;
+    expect(adopted).not.toBe(before);
+    expect(adopted).toBe('Village05');
+
+    // Group 2 / sub 0 is `Tomb?`, which cannot be loaded. The room must keep whatever it has.
+    room.started = false;
+    chief.send(new PacketWriter(93, 2).u32(2).u32(0).u8(0).u32(0).u8(0).u8(1).u32(0));
+    await chief.until(112, 2000).catch(() => null);
+    expect(room.mapName).toBe(adopted);
+    expect(room.mapName).not.toBe('Tomb?');
+  }, 25_000);
+});
+
+describe('C->S 95 slot grid action', () => {
+  test('echoes S->C 104 without writing charId or colour', async () => {
+    // The reference (:1916-1930) reads `u8 slot, u8 a3, u8 a4, u16 a5` and records nothing; it
+    // only echoes the authoritative slot. The handler here used to read the same bytes as
+    // `slot, charId, team` and write both into the member, so a grid action silently recoloured
+    // the player -- past C->S 88's team-count check, which is the only place allowed to.
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'g95a');
+    await joinRoom(ports, 'g95b', roomNo);
+    const room = [...(server!.channelDispatcher as unknown as { lobby: { all(): Room[] } }).lobby.all()][0]!;
+
+    // Give the slot a distinctive charId so a write is unmistakable rather than coincidentally
+    // equal to what the old layout would have stored.
+    room.memberAt(0)!.charId = 3;
+    const teamBefore = room.memberAt(0)!.team;
+
+    // a3=9 and a4=5 would have been written as charId 9 and colour 5 by the old layout.
+    chief.send(new PacketWriter(95, 2).u8(0).u8(9).u8(5).u16(0));
+    const flags = await chief.until(104, 2000);
+    expect(flags).toBeDefined();
+    expect(room.memberAt(0)!.charId).toBe(3);
+    expect(room.memberAt(0)!.team).toBe(teamBefore);
+
+    // Positive control on the echo itself: the first 104 above proves the handler replies at all,
+    // so "wrote nothing because it never ran" cannot pass. What must NOT happen is a write.
+    //
+    //
+    // And the guard that matters alongside it: an empty slot is silence, not an echo for a member
+    // that is not in the room. Drain first -- the 104s from the real slot are still queued and an
+    // `until()` here would match one of those instead of an answer to this packet.
+    while ((await chief.next(3, false, 300).catch(() => null)) !== null) {
+      // drain
+    }
+    chief.send(new PacketWriter(95, 2).u8(6).u8(0).u8(0).u16(0));
+    const silent = await chief.until(104, 800).catch(() => null);
+    expect(silent).toBeNull();
+  }, 25_000);
 });
