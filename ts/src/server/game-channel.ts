@@ -386,6 +386,24 @@ export class GameChannels {
     // unchanged and would only widen the packet. The 0x80 form is sent when membership changes.
     this.deps.broadcastRoomUpdate?.(room, 0x01);
 
+    // Sanitise every character id before it reaches the wire, as the reference does at this
+    // exact point (`_resolve_char_id(m.char_id) is None -> m.char_id = 0`).
+    //
+    // C->S 89 already validates what the client asks for, but nothing re-checks it here, and
+    // the id does not only reach the loadout: `spawnTuple` puts it straight into S->C 113, where
+    // sub_4F5263 indexes the character table with it. An id that got into `RoomMember` by any
+    // other route -- a replayed 89 for a slot that has since changed hands, a table that
+    // shrank between matches -- would be an out-of-range index on every client. The catalogue's
+    // own `get()` falls back to row 0 for the *stats*, but the identity would still be invalid,
+    // so the two would disagree about which character is on the field.
+    const charCount = this.deps.bombers?.size ?? 11;
+    for (const m of room.all()) {
+      if (m.charId < 0 || m.charId >= charCount) {
+        this.deps.log(`[room ${room.roomId}] slot ${m.slot} charId ${m.charId} out of range; using 0`);
+        m.charId = 0;
+      }
+    }
+
     const slots: SlotSpawn[] = room.all().map((m) =>
       spawnTuple(m.slot, m.charId, m.team, map.mapMode, map.spawns.length));
     const profiles = new Map(

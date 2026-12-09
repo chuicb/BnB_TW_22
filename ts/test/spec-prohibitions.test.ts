@@ -729,3 +729,51 @@ describe('round results are recorded at decision, not at settle', () => {
     chief.end();
   }, 25_000);
 });
+
+/**
+ * A character id that is out of range never reaches the wire.
+ *
+ * The reference re-checks every member's char_id at start (`_resolve_char_id(m.char_id) is None
+ * -> m.char_id = 0`) even though C->S 89 validated it on the way in. It has to: the id goes
+ * straight into S->C 113, where sub_4F5263 indexes the character table with it, so an invalid
+ * one is an out-of-bounds read on every client. TS validated only at the lobby, via a path a
+ * slot can leave by changing hands between matches.
+ */
+describe('start-time charId sanitisation', () => {
+  test('an out-of-range charId is replaced with 0 before the spawn table is built', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'badchar');
+    const guest = await joinRoom(ports, 'badchar2', roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+
+    // Forge the bad id directly on the member: this is the state C->S 89 would never produce,
+    // which is the point -- the start path must not depend on the lobby having been correct.
+    const member = room.members.get(0)!;
+    member.charId = 99;
+
+    ready(guest, 1);
+    ready(chief, 0);
+
+    // The 113 spawn table is what carries the id to every client, so read it there rather than
+    // waiting for 135 -- start emits 109/113 before the round is running, and the tuple is the
+    // thing under test.
+    const seen: number[] = [];
+    let spawnPayload: Uint8Array | null = null;
+    for (;;) {
+      const pkt = await chief.next(3, false, 4000);
+      seen.push(pkt.opcode);
+      if (pkt.opcode === 113) spawnPayload = pkt.payload;
+      if (pkt.opcode === 182) break;
+    }
+    expect(seen).toContain(113);
+    expect(member.charId).toBe(0);
+    // And the round itself was built with the corrected id, not the forged one.
+    const round = (server!.games as unknown as {
+      roundOf(r: unknown): { players: Map<number, { charId: number }> } | null;
+    }).roundOf(room);
+    if (round !== null) expect(round.players.get(0)!.charId).toBe(0);
+    expect(spawnPayload).not.toBeNull();
+    chief.end();
+    guest.end();
+  }, 25_000);
+});
