@@ -160,6 +160,21 @@ export const DRILL_INTERVAL_MS = 200;
 /** A box may be pushed once per this interval (sub_4EE0B1 needs ~5 frames of walking). */
 export const PUSH_INTERVAL_MS = 150;
 
+/**
+ * Size of the client's `CObjectInstanceMan` pool: 250 entries, 20 bytes each (`map+20016`).
+ *
+ * Every instId travels as a **u8**, so the wire can name 0..255 while the pool holds 250. Ids
+ * 250..255 are therefore expressible but meaningless: the client has no 251st entry to point
+ * at. The reference rejects them at all three entry points (spawn, box drop, pickup) instead of
+ * letting a value the client cannot represent reach a lookup table.
+ *
+ * Without the bound a pickup for instId 251 would succeed against a drop the server happened to
+ * file under that id, and the S->C 141 naming it would index off the end of every client's pool.
+ * Note this is the *pool* cap, not the pre-assignment cap: `MAX_PREASSIGNED_INST` (125) is the
+ * allocation limit within it, which is why the two numbers differ.
+ */
+export const MAX_INST_ID = 250;
+
 /** A re-arm from C->S 109 is clamped here: the reference never lets a client park a live bomb. */
 export const RE_FUSE_MAX_MS = 3000;
 
@@ -1101,6 +1116,9 @@ export class Round {
   ): { item: PickupItem; changes: readonly string[]; instId: number; greendevilScatter: boolean } | null {
     const player = this.players.get(slot);
     if (player === undefined || !player.alive) return null;
+    // The pool has 250 entries but the id travels as a u8, so 250..255 are nameable and
+    // meaningless. Refuse them before they reach a map keyed by instId.
+    if (expected !== null && (expected.instId < 0 || expected.instId >= MAX_INST_ID)) return null;
     const key = cellKey(player.row, player.col);
     const drop = this.drops.groundItems.get(key);
     if (drop === undefined) return null;

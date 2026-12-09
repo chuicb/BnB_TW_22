@@ -1508,3 +1508,27 @@ describe('bomb keys are allocated like the reference', () => {
     expect(r.bombs.get(1)).toBe(first);
   });
 });
+
+describe('instIds outside the client pool are refused', () => {
+  test('a pickup naming instId 250..255 is rejected, not looked up', () => {
+    // instId travels as a u8, so the wire can express 0..255 while the client's
+    // CObjectInstanceMan holds 250 entries. The reference rejects the top six at every entry
+    // point; without the bound a claim for 251 would be matched against a drop the server
+    // happened to file under that id, and the resulting S->C 141 would index off the end of
+    // every client's pool.
+    const r = round([0, 1]);
+    const p = r.players.get(0)!;
+    const key = cellKey(p.row, p.col);
+    // Put a drop on the player's own cell with an out-of-pool id.
+    r.drops.groundItems.set(key, { instId: 251, typeId: 1 });
+
+    for (const instId of [250, 251, 255]) {
+      expect(r.pickupAt(0, catalog, ships, 0, { instId, typeId: 1 })).toBeNull();
+    }
+    // The drop is still there: the refusal must not consume it.
+    expect(r.drops.groundItems.has(key)).toBe(true);
+    // Positive control: an in-pool id on the same cell is accepted.
+    r.drops.groundItems.set(key, { instId: 249, typeId: 1 });
+    expect(r.pickupAt(0, catalog, ships, 0, { instId: 249, typeId: 1 })).not.toBeNull();
+  });
+});
