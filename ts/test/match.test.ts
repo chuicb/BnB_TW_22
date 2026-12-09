@@ -752,6 +752,36 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     guest.end();
   });
 
+  test('act 15 echoes the wire v9 rather than clamping it to 1', async () => {
+    // The C->S third byte is `remaining`, and the reference echoes it verbatim: `w.u8(v9 & 0xFF)`
+    // with the u32 msgId written only inside `if v9 > 0`. The clamp to 1 was invisible here
+    // because every existing fixture sent v9 = 0 or 1 -- the two values the clamp agrees on.
+    const { chief, guest, room, round } = await twoUp('act15b');
+    room.f2002 = 14;
+    const p = round.players.get(0)!;
+    p.loadout.activeType = TYPE_ID_RESCUE_COIN;
+    p.loadout.activeCount = 1;
+    // v9 = 5, then msgId = 77, then localIdx = 255 ("no trailing string").
+    chief.send(new PacketWriter(113, 2).u8(0xf0).u16(40).u16(40)
+      .u8(0).u8(TYPE_ID_RESCUE_COIN).u8(5).u32(77).u8(255));
+
+    const { pkt: own } = await chief.until(144);
+    const ra = new PacketReader(own.payload, 3);
+    expect(ra.u8()).toBe(0xf0);
+    ra.u16(); ra.u16();
+    expect(ra.u8()).toBe(5);           // verbatim, not min(1, 5)
+    expect(ra.u32()).toBe(77);
+    expect(ra.remaining).toBe(0);
+
+    // Peers still get the bodyless effect: v9 is actor-only.
+    const { pkt: peer } = await guest.until(144);
+    const rp = new PacketReader(peer.payload, 3);
+    rp.u8(); rp.u16(); rp.u16();
+    expect(rp.remaining).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
   test('act 4 echoes only the drops it accepted, not the report', async () => {
     // The reference sends `respawned`, never the request: an entry naming an item the victim does
     // not own, or a non-droppable one, must not be echoed or every peer spawns a duplicate.

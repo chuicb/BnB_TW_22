@@ -805,7 +805,7 @@ export function carriedItemScatter(
  *   act 9  -> u8 b0, u8 b1, u8 b2                                (3B)
  *   act 12 -> u8 targetSlot, and *only the actor* also reads u32 msgId
  *   act 14 -> u8 skinIdx, u8 flag
- *   act 15 -> nothing on peers; the actor additionally reads u8 hasVal [+ u32 msgId]
+ *   act 15 -> nothing on peers; the actor reads u8 v9 and, iff v9 > 0, u32 msgId
  *
  * Getting a tail wrong shifts every following field, and the two "actor only" cases mean the
  * same broadcast is legitimately longer for one recipient than for the others.
@@ -855,10 +855,14 @@ export function playerAction(
       w.u8(tail.skinIdx & 0xff).u8(tail.flag & 0xff);
       break;
     case 15:
+      // The actor-only tail is [u8 v9] and, *only when v9 > 0*, u32 msgId (emu_server.py L3857).
+      // v9 is echoed verbatim: the reference writes `v9 & 0xFF` with no clamp, so clamping it here
+      // would tell the client a different remaining count than the one it sent. Peers get no tail
+      // at all -- the effect itself reaches everyone through the base packet.
       if (init.isActor) {
         const hasVal = tail.hasVal ?? 0;
         w.u8(hasVal & 0xff);
-        if (hasVal !== 0) w.u32((tail.msgId ?? 0) >>> 0);
+        if (hasVal > 0) w.u32((tail.msgId ?? 0) >>> 0);
       }
       break;
     default:

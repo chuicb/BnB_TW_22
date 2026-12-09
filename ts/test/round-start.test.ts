@@ -471,6 +471,37 @@ describe('S->C 144 player action', () => {
     expect(ra.u32()).toBe(7);
   });
 
+  test('act 15 echoes v9 verbatim and drops msgId when it is zero', () => {
+    // hasVal = 1 is the one value where "echo" and "clamp to 1" agree, so the test above cannot
+    // tell them apart. v9 = 5 is the discriminator, and v9 = 0 is the other branch: the reference
+    // writes `u32 msgId` only inside `if v9 > 0`.
+    const capped = capture();
+    playerAction(capped.session, { slot: 2, px: 1, py: 2, tail: { act: 15, hasVal: 5, msgId: 9 }, isActor: true });
+    const rc = capped.sent[0]!.reader;
+    rc.u8(); rc.u16(); rc.u16();
+    expect(rc.u8()).toBe(5);      // not 1
+    expect(rc.u32()).toBe(9);
+    expect(rc.remaining).toBe(0);
+
+    const zero = capture();
+    playerAction(zero.session, { slot: 2, px: 1, py: 2, tail: { act: 15, hasVal: 0, msgId: 9 }, isActor: true });
+    const rz = zero.sent[0]!.reader;
+    rz.u8(); rz.u16(); rz.u16();
+    expect(rz.u8()).toBe(0);
+    expect(rz.remaining).toBe(0);   // no msgId after a zero
+
+    // The gate is `hasVal > 0`, not `hasVal !== 0`. Byte 255 on the wire is positive as a JS
+    // number, so to exercise the difference at all the field has to be driven negative -- which
+    // is reachable via the C->S reader handing over a signed value. Only `> 0` drops the msgId
+    // here; `!== 0` would write it.
+    const signed = capture();
+    playerAction(signed.session, { slot: 2, px: 1, py: 2, tail: { act: 15, hasVal: -1, msgId: 9 }, isActor: true });
+    const rs = signed.sent[0]!.reader;
+    rs.u8(); rs.u16(); rs.u16();
+    expect(rs.u8()).toBe(0xff);     // written as a byte, unchanged
+    expect(rs.remaining).toBe(0);   // but no msgId: -1 is not > 0
+  });
+
   test('S->C 158 is the single slot byte that actually sets the death flag', () => {
     const { session, sent } = capture();
     playerDeath(session, 5);

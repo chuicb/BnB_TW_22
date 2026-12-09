@@ -1308,13 +1308,15 @@ export class GameChannels {
         if (p === undefined || !p.alive || p.trapped) return;
         if (room.f2002 !== 14) return; // the coin only exists in this room mode
         if (!consumeActive(p.loadout, new Set([TYPE_ID_RESCUE_COIN]))) return;
-        // hasVal is the *remaining* count and is clamped to 1 by the reference; it is what the
-        // peers use to decide whether to draw a value after the effect.
+        // C->S sends [u8 remaining, u8 itemType, u8 v9, ...] and S->C echoes that third byte as
+        // `hasVal` so the client can decide whether a msgId follows. The reference writes it
+        // unclamped (`w.u8(v9 & 0xFF)`), and the msgId is present iff v9 > 0 -- clamping to 1
+        // here would misreport the count for any v9 > 1.
         void hasValRaw;
         // `toAll` on purpose: the reference sends act 15 with no `exclude_slot`, and the tail
         // writer only gives the u8/u32 to `isActor` -- so excluding the sender would make those
         // bytes unreachable and the payer would never see the effect it just paid for.
-        broadcast({ act: 15, hasVal: Math.min(1, v9), msgId }, true);
+        broadcast({ act: 15, hasVal: v9, msgId }, true);
         return;
       }
       default:
