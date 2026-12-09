@@ -82,9 +82,29 @@ async function joinRoom(ports: { loginPort: number; channelPort: number }, nick:
   return cli;
 }
 
-/** Press ready on a slot. */
+/**
+ * Press ready.
+ *
+ * C->S 86 (non-chief main button) is the packet for this, not C->S 96: 96 is the *practice start*
+ * button and is chief-only (spec L1215, emu_server.py:2342-2356). The chief does not need to
+ * ready -- `allReady()` exempts the chief's own slot -- and the reference's 86 handler explicitly
+ * ignores the chief, so a slot argument is not needed at all.
+ */
 function ready(cli: Client, slot: number): void {
-  cli.send(new PacketWriter(96, 2).u8(slot).u8(1));
+  // Two packets, because the protocol splits the job by who is pressing.
+  //
+  // C->S 86 is the non-chief main button: it readies the sender and, once the room is all ready,
+  // starts the match. The reference's 86 handler ignores the chief outright (emu_server.py:2249),
+  // and `allReady()` exempts the chief's own slot, so slot 1 is the only one that ever needs it.
+  //
+  // C->S 96 is the *practice start* button -- chief only, and the only thing that starts a room
+  // below two players (spec L1215, emu_server.py:2342-2356). A solo fixture is exactly the case
+  // it exists for, so slot 0 must use it rather than pretending 86 can start a one-player room.
+  if (slot === 0) {
+    cli.send(new PacketWriter(96, 2).u8(0).u8(0));
+    return;
+  }
+  cli.send(new PacketWriter(86, 2).u8(1).u32(0));
 }
 
 /** Ack the map load the way the client does after S->C 182. */
@@ -1664,12 +1684,42 @@ describe('sub_4D47D5 start rejections 3-6', () => {
     // made, and it would leave the two-player path untested.
     const ports = await start(); // no allowSolo
     const { cli } = await createRoom(ports, `lone${Date.now() % 100000}`);
-    ready(cli, 0);
+    // C->S 93 is the normal start button, and it is what must reject a lone chief with code 3.
+    // C->S 96 would NOT: that is the practice start, which passes `allowSmall` precisely so a
+    // one-player practice room can begin. Using 96 here would test the opposite of the intent.
+    cli.send(new PacketWriter(93, 2).u32(0).u32(0).u8(0).u32(0).u8(0));
     const { pkt } = await cli.until(112);
     expect(new PacketReader(pkt.payload, 3).u8()).toBe(3);
     expect(server!.channelDispatcher.lobby.all()[0]!.started).toBe(false);
     cli.end();
   });
+
+  test('C->S 96 is the chief-only practice start and starts a one-player room', async () => {
+    // Spec L1215 / L2069-2078 and emu_server.py:2342-2356: `Practice_StartOrSlotCfg`, chief
+    // only, `u8 idx, u8 isRandom`. It used to be implemented here as a ready toggle that wrote
+    // `member.ready` for whatever slot the sender named -- so a guest could ready another player
+    // and 96 could start a room regardless of chief. Ready belongs to 86 and 90.
+    const ports = await start(); // no allowSolo: only `allowSmall` may start a lone room
+    const { cli: chief, roomNo } = await createRoom(ports, `p96${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `p96g${Date.now() % 100000}`, roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+
+    // A non-chief gets code 2 and nothing starts.
+    guest.send(new PacketWriter(96, 2).u8(0).u8(0));
+    const rej = await guest.until(112);
+    expect(new PacketReader(rej.pkt.payload, 3).u8()).toBe(2);
+    expect(room.started).toBe(false);
+
+    // The chief's practice start goes through even though the room has fewer than two players
+    // that are ready -- `allowSmall` is what `allowSolo` would otherwise have to be.
+    guest.end();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(room.size).toBe(1);
+    chief.send(new PacketWriter(96, 2).u8(0).u8(0));
+    await chief.until(182);
+    expect(room.started).toBe(true);
+    chief.end();
+  }, 25_000);
 
   test('the player cap is the spawn count and the team count comes from mapMode', async () => {
     // The reference derives both from the map rather than from the room: `max_players` is

@@ -98,8 +98,10 @@ describe('S->C 136 player load done', () => {
         if (pkt.opcode === 182) return;
       }
     };
-    chief.send(new PacketWriter(96, 2).u8(0).u8(1));
-    guest.send(new PacketWriter(96, 2).u8(1).u8(1));
+    // The guest readies with C->S 86 (the non-chief button; the chief's own slot is exempt from
+    // `allReady()`), which auto-starts the room once everyone is ready. Slot 0 must not press 96
+    // here: that is the practice start and takes a one-player path, not this two-player one.
+    guest.send(new PacketWriter(86, 2).u8(1).u32(0));
     await Promise.all([to182(chief), to182(guest)]);
 
     // Now ack. S->C 136 must reach the *other* client, which is how it shows the progress tick.

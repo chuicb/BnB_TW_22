@@ -74,7 +74,20 @@ async function joinRoom(
 }
 
 function ready(cli: Client, slot: number): void {
-  cli.send(new PacketWriter(96, 2).u8(slot).u8(1));
+  // Two packets, because the protocol splits the job by who is pressing.
+  //
+  // C->S 86 is the non-chief main button: it readies the sender and, once the room is all ready,
+  // starts the match. The reference's 86 handler ignores the chief outright (emu_server.py:2249),
+  // and `allReady()` exempts the chief's own slot, so slot 1 is the only one that ever needs it.
+  //
+  // C->S 96 is the *practice start* button -- chief only, and the only thing that starts a room
+  // below two players (spec L1215, emu_server.py:2342-2356). A solo fixture is exactly the case
+  // it exists for, so slot 0 must use it rather than pretending 86 can start a one-player room.
+  if (slot === 0) {
+    cli.send(new PacketWriter(96, 2).u8(0).u8(0));
+    return;
+  }
+  cli.send(new PacketWriter(86, 2).u8(1).u32(0));
 }
 
 function ackLoad(cli: Client): void {

@@ -800,28 +800,37 @@ export class ChannelDispatcher implements Dispatcher {
         return;
       }
       case 96: {
-        // Ready toggle: u8 slot, u8 ready.
-        const slot = r.u8();
-        const ready = r.u8() !== 0;
+        // C->S 96 `Practice_StartOrSlotCfg` (CPrepareStagePractice::sub_4D0627): u8 idx, u8
+        // isRandom. Spec L1215/L2069-2078; the reference at emu_server.py:2342-2356. It is the
+        // practice room's start button, and it is CHIEF ONLY -- the reference rejects a non-chief
+        // with S->C 112 code 2 and starts nothing.
+        //
+        // This handler used to be a ready toggle: `u8 slot, u8 ready` written into
+        // `member.ready` for ANY slot the sender named. That was wrong three ways. It let a
+        // guest set another player's ready bit, it let any member start the room regardless of
+        // the chief, and it left the real practice start unimplemented. Ready has exactly two
+        // legitimate entry points -- C->S 86 (non-chief main button) and C->S 90 (slot-scoped
+        // toggle, sender's own slot only) -- and this is neither of them.
+        const idx = r.remaining > 0 ? r.u8() : 0;
+        const flag = r.remaining > 0 ? r.u8() : 0;
         const room = this.roomOf(session);
+        this.log(`[${session.peer}] C->S 96 practice start idx=${idx} flag=${flag}`);
         if (room === null) return;
-        const member = room.memberAt(slot);
-        if (member === undefined) return;
-        member.ready = ready;
-        this.broadcastRoomUpdate(room, ROOM_MASK.full);
-        for (const m of room.all()) memberFlags(m.session, member, room);
-        // The start happens when the *room* becomes ready, whoever pressed last. Requiring the
-        // chief to be the final one to ready deadlocks every real room: with two players the
-        // guest readies first and the chief last, with three it is arbitrary. The chief check
-        // belongs in the start itself (it still governs who may force a start), not here.
-        if (this.games !== null && room.allReady()) {
-          const chief = room.memberAt(0);
-          const chiefSession = room.all().find((m) => m.uid === room.chiefUid)?.session;
-          this.games.tryStart(chiefSession ?? session, room);
-          void chief;
+        if (room.chiefUid !== session.uid) {
+          // The reference's own wording and its own code (`:2350-2353`): a non-chief gets code 2
+          // and the room is untouched.
+          this.log(`[${session.peer}] C->S 96 rejected: not the chief (${room.chiefUid})`);
+          session.send(new PacketWriter(112, S2C_MODE).u8(2));
+          return;
+        }
+        if (this.games !== null) {
+          // `allowSmall`: practice mode is the one caller allowed to start below two players
+          // (`:2355`).
+          this.games.tryStart(session, room, true);
         }
         return;
       }
+
       case 148: {
         // Client-side desync / validation report: u8 targetSlot (255 = self), u32 uid, u8 code.
         // Recorded only. S->C 148 is an UNRELATED kill/result UI, so echoing or broadcasting this

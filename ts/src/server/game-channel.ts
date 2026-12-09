@@ -310,7 +310,7 @@ export class GameChannels {
    * Returns false without side effects when not eligible, so the caller can keep handling the
    * event as a normal prepare-stage packet.
    */
-  tryStart(session: Session, room: Room): boolean {
+  tryStart(session: Session, room: Room, allowSmall = false): boolean {
     if (room.started) return false;
     // Codes are the client's own `sub_4D47D5` enum; it renders a specific message per value, so
     // sending a bare failure (or nothing) leaves the chief staring at a dead button.
@@ -339,7 +339,10 @@ export class GameChannels {
     // business triggering -- and because the player wants the actionable message ("you need
     // another player"), not "this map will not open".
     const memberCount = room.all().length;
-    if (memberCount < 2 && !this.deps.allowSolo) {
+    // `allowSmall` is the reference's per-call escape hatch, used only by C->S 96 (practice mode,
+    // :2355). It is deliberately not a room setting: the chief pressing the practice button once
+    // must not permanently relax the room. `allowSolo` stays the config-wide form.
+    if (memberCount < 2 && !this.deps.allowSolo && !allowSmall) {
       return reject(3, `SmallPlayerNo (${memberCount} member)`);
     }
     const map = this.deps.loadMap(room);
@@ -372,8 +375,18 @@ export class GameChannels {
       }
       // One populated team is not a match. `allowSolo` covers this too, exactly as in the
       // reference, because a solo test on a team map would otherwise be unreachable.
-      if (perTeam.filter((c) => c > 0).length < 2 && !this.deps.allowSolo) {
+      if (perTeam.filter((c) => c > 0).length < 2 && !this.deps.allowSolo && !allowSmall) {
         return reject(5, `SmallTeamNo (${perTeam.join(',')})`);
+      }
+      // The reference's second code-5 clause (:4301) only exists for `allow_small`:
+      //   `if allow_small and len(set(team_counts)) > 1 and sum(c > 0) < 2: reject(5)`
+      // With the first clause relaxed above, this is what keeps a practice start from creating a
+      // one-team round on a team map. The `len(set(...)) > 1` term is copied rather than dropped:
+      // it is the reference's way of saying "the split is uneven", and omitting a term from a
+      // multi-term condition is exactly the defect §77 was about.
+      const uneven = new Set(perTeam).size > 1;
+      if (allowSmall && uneven && perTeam.filter((c) => c > 0).length < 2) {
+        return reject(5, `SmallTeamNo (practice, ${perTeam.join(',')})`);
       }
       // Code 6 is NOT used for "unequal team sizes". The spec (L804-809, L3329) defines it as
       // 隊伍分配不符地圖隊數 -- a team byte outside the map's team count -- which is the check
