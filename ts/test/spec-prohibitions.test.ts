@@ -504,4 +504,37 @@ describe('C->S 142 carried-item scatter ownership', () => {
     chief.send(new PacketWriter(113, 2).u8((9 << 4) | 0).u16(80).u16(80).u8(1).u8(2).u8(0x34));
     expect(await guest.until(144, 800).then(() => true, () => false)).toBe(true);
   }, 25_000);
+
+  test('a decided round drops item-consuming acts but keeps position sync', async () => {
+    // Spec L1122: after the round is decided the client keeps flushing in-flight bubble and
+    // flame reactions, but act 0/10/12/14/15 must be dropped -- sub_44E498 only runs while the
+    // local match is live, so those packets are replays or spoofs. Positions (act 8/9) and
+    // ongoing reactions stay legal: the client is mid-animation, not acting.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      isRoundEnding(r: unknown): boolean;
+    };
+    // Decide the round. The settle is delayed, which is exactly the window under test.
+    games.finishRound(room, 0);
+    expect(games.isRoundEnding(room)).toBe(true);
+
+    // act=0 carrying an item spend: dropped. The spend has to be affordable, or the test would
+    // pass for the wrong reason (an empty wallet refuses it with or without round_ending) --
+    // which is exactly what the first version of this test did.
+    const g = (server!.games as unknown as {
+      games: Map<number, { round: { players: Map<number, { loadout: { cashItems: Map<number, number> } }> } }>;
+    }).games.get(room.roomId)!;
+    const dartType = 84;
+    g.round.players.get(0)!.loadout.cashItems.set(dartType, 5);
+    chief.send(new PacketWriter(113, 2).u8((0 << 4) | 0).u16(80).u16(80).u8(0).u8(dartType).u8(1).u32(1));
+    expect(await guest.until(144, 500).then(() => true, () => false)).toBe(false);
+
+    // act=8 position sync: still relayed, because the animation is still running.
+    chief.send(new PacketWriter(113, 2).u8((8 << 4) | 0).u16(80).u16(80));
+    expect(await guest.until(144, 800).then(() => true, () => false)).toBe(true);
+  }, 25_000);
 });

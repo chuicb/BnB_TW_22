@@ -139,7 +139,9 @@ describe('the room after the round ends', () => {
     // finishRound without waiting out a fuse.
     guest.end();
     const seen: number[] = [];
-    const deadline = Date.now() + 4000;
+    // finishRound now waits ROUND_END_DELAY_MS (4 s) so the animations play, so the window has
+    // to exceed that plus the settle burst.
+    const deadline = Date.now() + 7000;
     while (Date.now() < deadline) {
       let pkt;
       try {
@@ -201,11 +203,11 @@ describe('the room after the round ends', () => {
       finishRound(r: unknown, w: number | null): void;
     }).finishRound(room, 0);
 
-    expect(await chief.until(153, 3000).then(() => true, () => false)).toBe(true);
+    expect(await chief.until(153, 7000).then(() => true, () => false)).toBe(true);
     // The rebuild is deferred by PREPARE_SYNC_DELAY_MS (250 ms) so 153 lands first. A fixed
     // collection window shorter than that delay sees nothing -- which is how this test first
     // failed, with an empty tail and a misleading "expected 93, received undefined".
-    expect(await chief.until(93, 3000).then(() => true, () => false)).toBe(true);
+    expect(await chief.until(93, 7000).then(() => true, () => false)).toBe(true);
 
     const after: number[] = [];
     const deadline = Date.now() + 500;
@@ -230,5 +232,5 @@ describe('the room after the round ends', () => {
 
     chief.end();
     guest.end();
-  }, 25_000);
+  }, 30_000);
 });

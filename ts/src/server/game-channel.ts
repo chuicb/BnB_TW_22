@@ -96,6 +96,24 @@ export const LOAD_REQUEST_DELAY_MS = 50;
 /** Round length in seconds, written into S->C 135 twice (timer1/timer2). */
 export const ROUND_SECONDS = 180;
 
+/**
+ * How long the winner is known before S->C 153 is sent, in milliseconds.
+ *
+ * Spec L995/L6344: the reference's `round_end_delay`, default 4.0 s, so the death and victory
+ * animations play out. The window is also what makes spec L1122's rule enforceable -- while the
+ * round is decided the client keeps flushing in-flight reactions, and those packets must be
+ * distinguished from a client spending items it no longer has.
+ */
+export const ROUND_END_DELAY_MS = 4000;
+
+/**
+ * The acts spec L1122 drops once the round is decided.
+ *
+ * Each of these either spends an item or arms a new effect. Positions (act 8/9), ongoing bubble
+ * and flame reactions (act 1/2/3/4/13) stay live: the client is mid-animation, not acting.
+ */
+const DROPPED_WHEN_ENDING: ReadonlySet<number> = new Set([0, 10, 12, 14, 15]);
+
 export interface GameDeps {
   /** Resolve a room's map by id/name, or null when the map cannot be loaded. */
   loadMap(room: Room): MapData | null;
@@ -142,6 +160,15 @@ interface RoomGame {
   flush: { cancel(): void } | null;
   /** Per-bomb C->S 109 authority: who last kicked/threw it, and how recently anyone darted. */
   readonly bombAuthority: Map<number, { lastKicker: number; lastTouchAt: number; lastDartAt?: number }>;
+  /**
+   * The winner is known but S->C 153 has not gone out yet.
+   *
+   * Spec L995/L6344: the reference waits `round_end_delay` (4.0 s) so the death and victory
+   * animations can play before the settle packet. During that window the client may still flush
+   * in-flight bubble and flame reactions, but it must not consume items or arm new effects --
+   * sub_44E498 only runs while the local match is live, so such packets are replayed or spoofed.
+   */
+  readonly roundEnding: { handle: { cancel(): void } | null; winner: number | null };
 }
 
 /**
@@ -180,7 +207,11 @@ export class GameChannels {
   private game(room: Room): RoomGame {
     let g = this.games.get(room.roomId);
     if (g === undefined) {
-      g = { loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0, clockSeed: 0, timeout: null, flush: null, bombAuthority: new Map() };
+      g = {
+        loadAcked: new Set(), loadRequested: new Set(), round: null, itemSeed: 0,
+        clockSeed: 0, timeout: null, flush: null, bombAuthority: new Map(),
+        roundEnding: { handle: null, winner: null },
+      };
       this.games.set(room.roomId, g);
     }
     return g;
@@ -469,6 +500,39 @@ export class GameChannels {
   finishRound(room: Room, winner: number | null): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || g.round === null) return;
+    // Already decided: the delay is running and a second trigger must not re-arm it.
+    if (g.roundEnding.handle !== null) return;
+    // Spec L995/L6344: the reference delays 153 by `round_end_delay` only when the round was
+    // *decided* (`round_decided`), so the death and victory animations finish on the client's own
+    // copy of the board. An abandoned round (`winner === null`, e.g. `players_left`) settles
+    // immediately -- there are no animations to honour, and holding the survivors in a dead
+    // match for four seconds is worse than the missing polish. This asymmetry is in the
+    // reference too: end_round(players_left) is called directly, not through the delay.
+    if (winner === null) {
+      this.settleRound(room, null);
+      return;
+    }
+    g.roundEnding.winner = winner;
+    g.roundEnding.handle = this.deps.schedule(() => {
+      g.roundEnding.handle = null;
+      this.settleRound(room, winner);
+    }, ROUND_END_DELAY_MS);
+  }
+
+  /**
+   * True while the winner is known but S->C 153 has not gone out.
+   *
+   * Positions and in-flight bubble/flame reactions are still legitimate during this window --
+   * the client is playing an animation, not acting. What must not happen is consuming an item
+   * or arming a new effect (spec L1122: act 0/10/12/14/15 are dropped).
+   */
+  isRoundEnding(room: Room): boolean {
+    return this.games.get(room.roomId)?.roundEnding.handle !== null;
+  }
+
+  private settleRound(room: Room, winner: number | null): void {
+    const g = this.games.get(room.roomId);
+    if (g === undefined || g.round === null) return;
     room.roundStarted = false;
     room.started = false;
     g.round = null;
@@ -715,6 +779,15 @@ export class GameChannels {
     const round = g.round;
     const now = this.deps.now();
     const slot = session.slot;
+
+    // Spec L1122: once the round is decided the client keeps flushing in-flight bubble and
+    // flame reactions, but it must not consume items or arm new effects -- sub_44E498 only runs
+    // while the local match is live, so a act=0/10/12/14/15 arriving now is a replay or a spoof.
+    // Dropped *before* the position sync below, so a dropped packet cannot even move the avatar.
+    if (g.roundEnding.handle !== null && DROPPED_WHEN_ENDING.has(msg.act)) {
+      this.deps.log(`[${session.peer}] op113 act=${msg.act} ignored: round already decided`);
+      return;
+    }
 
     // act 12 reports the *target's* pixel position in the header, not the sender's, so the
     // sender's own position must not be moved from it.
