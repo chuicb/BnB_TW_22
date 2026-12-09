@@ -385,7 +385,14 @@ export class GameChannels {
     // first C->S 126 contact report could arrive. Every member is told about every slot,
     // including its own: the ghost pool is indexed by slot, not by viewer.
     for (const m of room.all()) {
-      for (const p of players) ghostSpawn(m.session, p.slot);
+      // 4 B form: bit 7 of slotFlags says "spawn this ghost", and the two bytes that follow are
+      // its cell. Sending the 2 B form would create the pool entry with no position.
+      for (const p of players) {
+        // Positions live on the round, not on the constructor argument.
+        const rp = round.players.get(p.slot);
+        if (rp === undefined) continue;
+        ghostSpawn(m.session, p.slot, p.slot, { row: rp.row, col: rp.col });
+      }
     }
     for (const m of room.all()) {
       m.session.phase = 'game';

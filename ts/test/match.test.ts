@@ -326,13 +326,22 @@ describe('ghost slots', () => {
     ackLoad(guest);
     await chief.until(135);
 
-    // S->C 156 is one byte: the ghost slot. Two players means slot 0 and slot 1, and both
-    // members hear about both -- the pool is indexed by slot, not by viewer.
+    // S->C 156 is the 4 B form: `u8 ghostSlot, i8 slotFlags, u8 row, u8 col`, where bit 7 of
+    // slotFlags means "spawn this ghost". The 1 B form this test used to assert was the bug --
+    // the client reads two bytes minimum, so a one-byte packet shifted the whole stream.
     const ghosts = chief.received.filter((p) => p.opcode === 156);
     expect(ghosts.length).toBe(2);
-    expect(ghosts.map((p) => p.payload.length)).toEqual([1, 1]);
-    // The two slots, in order, read through the decrypting reader.
-    expect(ghosts.map((p) => new PacketReader(p.payload, 3).u8())).toEqual([0, 1]);
+    expect(ghosts.map((p) => p.payload.length)).toEqual([4, 4]);
+    const parsed = ghosts.map((p) => {
+      const r = new PacketReader(p.payload, 3);
+      return [r.u8(), r.u8(), r.u8(), r.u8()];
+    });
+    // Slots in order, each with bit 7 set (spawn) and its own slot in the low nibble.
+    expect(parsed.map((g) => g[0])).toEqual([0, 1]);
+    expect(parsed.map((g) => g[1]! & 0x80)).toEqual([0x80, 0x80]);
+    expect(parsed.map((g) => g[1]! & 0x0f)).toEqual([0, 1]);
+    // The coordinates are the map's spawn cells, not an invented position.
+    for (const g of parsed) expect(g[2]! + g[3]!).toBeGreaterThan(0);
     chief.end();
     guest.end();
   });

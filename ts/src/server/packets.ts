@@ -874,14 +874,29 @@ export function playerDeath(session: Session, slot: number): void {
 }
 
 /**
- * S->C 156 ghost spawn (sub_4ECDDB -> sub_456811("Game/Ghost")): `u8 ghostSlot`.
+ * S->C 156 ghost slot sync (sub_4ECDDB -> sub_456811("Game/Ghost")): 2 B or 4 B.
  *
- * The server spawns one "Game/Ghost" object per player slot when the round starts. They are
- * the targets C->S 126 reports contact with, and S->C 157 sets anim=17 to dissolve them. They
- * are not player actors: the real player is driven over UDP.
+ * `u8 ghostSlot, i8 slotFlags`, where the low nibble is the owner slot and **bit 7 means "spawn
+ * this ghost"**. When bit 7 is set the client reads two more bytes, `u8 row, u8 col` (row first;
+ * `px = 40*col`, `py = 40*row + 39`).
+ *
+ * This used to send the slot alone -- a 1-byte packet where the client expects at least two.
+ * The client would have taken the *next* frame's first byte as `slotFlags`, desynchronising the
+ * stream, and no ghost would ever have been spawned because no bit 7 was ever set.
+ *
+ * The ghosts are the targets C->S 126 reports contact with, and S->C 157 sets anim=17 to
+ * dissolve them. They are not player actors: the real player is driven over UDP.
  */
-export function ghostSpawn(session: Session, ghostSlot: number): void {
-  session.send(new PacketWriter(156, S2C_MODE).u8(ghostSlot & 0xff));
+export function ghostSpawn(
+  session: Session,
+  ghostSlot: number,
+  ownerSlot: number,
+  at?: { row: number; col: number },
+): void {
+  const flags = (at === undefined ? 0 : 0x80) | (ownerSlot & 0x0f);
+  const w = new PacketWriter(156, S2C_MODE).u8(ghostSlot & 0xff).u8(flags);
+  if (at !== undefined) w.u8(at.row & 0xff).u8(at.col & 0xff);
+  session.send(w);
 }
 
 /**
