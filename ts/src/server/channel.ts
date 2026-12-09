@@ -90,6 +90,12 @@ export interface ChannelConfig {
   readonly channels: readonly { name: string; world: number; capacity: number }[];
   readonly defaultMapId: number;
   readonly defaultMapName: string;
+  /**
+   * How many maps the archive holds. S->C 50 publishes one entry per map so the chief's
+   * map-select dialog is populated; a count is enough because the ids are the archive's
+   * `Map/` indices 0..n-1.
+   */
+  readonly mapCount?: number;
   readonly tickets: Map<string, Ticket>;
   readonly db: Database;
   /**
@@ -355,10 +361,25 @@ export class ChannelDispatcher implements Dispatcher {
       case 40: {
         // Map unlock request -> S->C 50 + S->C 20 ranking. Note: op40 runs in stage 10,
         // so it must NOT mark the session lobby-ready (that is C->S 64/80/301).
+        //
+        // S->C 50 is read to EOF as `{u32 mapId, u8 flags[15]}` and it is what fills the chief's
+        // map-select dialog. Publishing only the default map leaves that dialog with exactly one
+        // choice, so the whole table goes out; flags[0] = 1 marks the map itself selectable.
+        const total = Math.max(1, this.cfg.mapCount ?? 1);
         const w50 = new PacketWriter(50, S2C_MODE);
-        w50.u32(this.cfg.defaultMapId).raw(new Uint8Array(15).fill(0).map((_, i) => (i === 0 ? 1 : 0)));
+        const flags = new Uint8Array(15);
+        flags[0] = 1;
+        for (let mapId = 0; mapId < total; mapId += 1) {
+          w50.u32(mapId).raw(flags);
+        }
         session.send(w50);
-        session.send(new PacketWriter(20, S2C_MODE).u8(0));
+        // S->C 20 Ranking_Top10 (sub_4B9D2B): `u8 n, n * {u32 score, u16 uid}`, capped at 10.
+        // An empty list is a valid answer, but sending one unconditionally means the board stays
+        // blank forever even as profiles accumulate experience.
+        const top = this.topProfiles(10);
+        const w20 = new PacketWriter(20, S2C_MODE).u8(top.length);
+        for (const p of top) w20.u32(Math.max(0, p.exp) >>> 0).u16(p.uid & 0xffff);
+        session.send(w20);
         return;
       }
       case 64: {
@@ -1651,6 +1672,24 @@ export class ChannelDispatcher implements Dispatcher {
       }
     }
     return dropped;
+  }
+
+  /**
+   * The ten highest-experience sessions, for S->C 20.
+   *
+   * Only connected sessions have a profile in this build, so the board reflects who is online --
+   * the reference keeps profiles for the server lifetime, which is a persistence question rather
+   * than a protocol one. Ties break on uid so the order is stable between two calls; without that
+   * the board would reshuffle on every request for players with equal experience.
+   */
+  private topProfiles(limit: number): Array<{ uid: number; exp: number }> {
+    const out: Array<{ uid: number; exp: number }> = [];
+    for (const s of this.sessions) {
+      if (s.closed) continue;
+      out.push({ uid: s.uid, exp: s.profile.exp });
+    }
+    out.sort((a, b) => b.exp - a.exp || a.uid - b.uid);
+    return out.slice(0, limit);
   }
 
   /**

@@ -138,6 +138,9 @@ export class BnbServer {
       channels,
       defaultMapId: cfg.defaultMapId ?? 0,
       defaultMapName: cfg.defaultMapName ?? '',
+      // S->C 50 publishes one entry per map; without the real count the chief's map-select
+      // dialog offers a single choice.
+      mapCount: this.assets?.mapCount ?? 1,
       tickets: this.tickets,
       db: this.db,
       resources,
