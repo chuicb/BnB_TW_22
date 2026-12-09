@@ -655,6 +655,38 @@ describe('C->S 142 carried-item scatter ownership', () => {
     guest.end();
   }, 30_000);
 
+  test('a refused settle still clears bomb-key authority', async () => {
+    // settleRound returns early when the round began with one player, and the room survives that
+    // return: g.round is set to null by the *code below* it, so this path never runs the clear.
+    // bombAuthority is keyed by bombKey and bomb keys restart at 1 every match, so whatever was
+    // left here becomes inherited authority for a bomb that no longer exists -- the exact bug the
+    // clear exists to prevent, reachable only through the one branch that skips it.
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const games = server!.games as unknown as {
+      games: Map<number, { starters: number; bombAuthority: Map<number, unknown> }>;
+      finishRound(r: unknown, w: number | null): void;
+    };
+    const g = games.games.get(room.roomId)!;
+    expect(g.starters).toBe(2);
+
+    g.bombAuthority.set(1, { lastKicker: 0, lastTouchAt: Date.now() });
+    expect(g.bombAuthority.size).toBe(1);
+
+    g.starters = 1;                       // the solo start the settle refuses
+    games.finishRound(room, 0);
+
+    // The settle is deferred by round_end_delay, so an immediate assert reads the pre-settle map
+    // and would pass even with the leak present -- wait past the whole delay first.
+    await Bun.sleep(ROUND_END_DELAY_MS + 800);
+    expect(g.bombAuthority.size).toBe(0);
+
+    chief.end();
+    guest.end();
+  }, 25_000);
+
   test('the advertised round timer is actually enforced', async () => {
     // S->C 135 advertises roundSeconds twice and the client counts down with it, but nothing
     // here enforced the limit: a match where nobody died ran forever with the client's timer at

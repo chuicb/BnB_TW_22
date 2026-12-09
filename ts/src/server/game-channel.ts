@@ -726,6 +726,11 @@ export class GameChannels {
     // honour -- `--allow-solo` exists for single-player *testing*, not for handing out wins.
     if (g.starters < 2 && !this.deps.allowSolo) {
       this.deps.log(`[room ${room.roomId}] round not settled: it began with ${g.starters} player(s)`);
+      // This round gets no result, but it still ends -- and the room survives into the next
+      // match. `bombAuthority` is keyed by bombKey and bomb keys restart at 1 every match, so
+      // leaving it here hands the next match's bombs to whoever kicked this match's. The
+      // clearing below is unreachable from here, which is exactly how the leak survived.
+      g.bombAuthority.clear();
       return;
     }
     // `winner === null` is an abandoned round: nobody is credited, which is what the reference's
