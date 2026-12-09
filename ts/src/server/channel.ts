@@ -322,6 +322,11 @@ export class ChannelDispatcher implements Dispatcher {
       exp: row.exp,
       lucci: row.lucci,
       wins: row.wins,
+      // The paid-item inventory lives on the profile so the round builder -- which has no
+      // database handle -- can mirror it into the loadout. Loading it anywhere later would be
+      // too late: `makeLoadout` builds an empty `cashItems` map, and the spend path only ever
+      // *decrements* what is already there.
+      cashItems: this.store.cashItems(ticket.account),
     };
     session.world = ticket.world;
     session.channel = ticket.channel;

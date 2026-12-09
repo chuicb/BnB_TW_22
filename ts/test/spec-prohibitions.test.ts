@@ -872,3 +872,66 @@ describe('the cap follows the map chosen on the start button', () => {
     guest.end();
   }, 20_000);
 });
+
+/**
+ * A paid item the account owns actually reaches the match.
+ *
+ * The loadout is rebuilt from scratch every round (`makeLoadout` leaves `cashItems` empty), and
+ * the reference fills it from the account profile at reset. TS never did either half: the table
+ * was read by nobody, the loadout map was never populated, and nothing wrote a spend back. The
+ * symptom is silent -- a player who bought a cash item finds every spend refused for want of
+ * stock, and the ride autofill lookup that also reads this map never triggers.
+ */
+describe('cash items reach the round and survive a spend', () => {
+  test('an inventory row becomes loadout stock at round start', async () => {
+    const ports = await start();
+    const { cli: chief, roomNo } = await openRoom(ports, 'cash0');
+    const guest = await joinRoom(ports, 'cash1', roomNo);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+
+    // The account row is created by the login itself, so the inventory is seeded after that and
+    // then mirrored onto the *session* profile -- which is the copy the round builder reads.
+    // Seeding the database and expecting the round to see it would test a path that does not
+    // exist: `session.profile` is snapshotted at login, deliberately.
+    const db = (server as unknown as { db: { run(sql: string, p?: unknown[]): void } }).db;
+    db.run(
+      'INSERT INTO cash_items (account, type_id, count) VALUES (?, ?, ?)',
+      ['cash0', 91, 3],
+    );
+    const session = room.members.get(0)!.session;
+    session.profile.cashItems.set(91, 3);
+
+    ready(guest, 1);
+    ready(chief, 0);
+    for (;;) {
+      const pkt = await chief.next(3, false, 5000);
+      if (pkt.opcode === 182) break;
+    }
+    ackLoad(chief);
+    ackLoad(guest);
+    for (;;) {
+      const pkt = await chief.next(3, false, 5000);
+      if (pkt.opcode === 135) break;
+    }
+
+    const round = (server!.games as unknown as {
+      roundOf(r: unknown): { players: Map<number, { loadout: { cashItems: Map<number, number> } }> } | null;
+    }).roundOf(room);
+    expect(round).not.toBeNull();
+    expect(round!.players.get(0)!.loadout.cashItems.get(91)).toBe(3);
+
+    // Spend one and check the database took the new count.
+    chief.send(new PacketWriter(113, 2).u8(0).u16(80).u16(80).u8(0).u8(91).u8(1));
+    await Bun.sleep(120);
+    expect(round!.players.get(0)!.loadout.cashItems.get(91)).toBe(2);
+    // Read it back through the store rather than the raw handle, so the assertion is about the
+    // same accessor the login path uses.
+    const store = (server as unknown as {
+      accounts: { cashItems(a: string): Map<number, number> };
+    }).accounts;
+    expect(store.cashItems('cash0').get(91)).toBe(2);
+
+    chief.end();
+    guest.end();
+  }, 30_000);
+});

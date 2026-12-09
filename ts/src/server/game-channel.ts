@@ -201,6 +201,14 @@ export interface GameDeps {
    * keep compiling.
    */
   recordRoundResult?: (room: Room, winner: number) => void;
+  /**
+   * Persist one cash item's remaining count after a spend.
+   *
+   * Separate from the loadout so `GameChannels` does not need a database handle: the spend
+   * happens here and the storage lives one layer down. A no-op when omitted, which keeps the
+   * hand-built `GameDeps` in tests working.
+   */
+  saveCashItem?: (session: Session, typeId: number, count: number) => void;
 }
 
 interface RoomGame {
@@ -486,12 +494,21 @@ export class GameChannels {
 
     const players = room.all().map((m) => {
       const charId = m.charId;
+      const loadout = makeLoadout(this.deps.bombers, charId);
+      // The reference mirrors the account's paid-item inventory into the loadout at
+      // reset_round_state (`cash_items = {k: v for k, v in profile.cash_items.items() if v > 0}`).
+      // Without this the loadout holds an empty map, so every cash-item spend is refused for
+      // want of stock and every ride autofill lookup finds nothing -- the player owns the item
+      // and the server behaves as if they never bought it.
+      for (const [typeId, count] of m.session.profile.cashItems) {
+        if (count > 0) loadout.cashItems.set(typeId, count);
+      }
       return {
         slot: m.slot,
         uid: m.session.uid,
         charId,
         team: m.team,
-        loadout: makeLoadout(this.deps.bombers, charId),
+        loadout,
       };
     });
     let round: Round;
@@ -1134,6 +1151,14 @@ export class GameChannels {
         }
         if (activeUsed === 0 && cashUsed === 0) return; // pure echo, nothing consumed
         const player = round.players.get(slot);
+        // The count that changed has to reach the account, or the spend is undone at the next
+        // login: the loadout is rebuilt from the profile every round, and the profile is rebuilt
+        // from the database every session. `spendActive` has already decremented the loadout.
+        if (cashUsed > 0 && player !== undefined) {
+          const left = player.loadout.cashItems.get(typeId) ?? 0;
+          this.deps.saveCashItem?.(session, typeId, left);
+          session.profile.cashItems.set(typeId, left);
+        }
         if (player !== undefined) {
           if (spent.useAction === USE_ACTION_DART || spent.useAction === USE_ACTION_REMOTE_BOMB) {
             round.grantCredit(slot, spent.useAction, now);

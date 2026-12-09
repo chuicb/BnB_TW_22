@@ -132,6 +132,27 @@ describe('cash items', () => {
       db.run('INSERT INTO cash_items (account, type_id, count) VALUES (?, 1, 0)', [row.account]),
     ).toThrow();
   });
+
+  test('setCashItem inserts, then overwrites in place', () => {
+    store.ensure('a', 'A', 1);
+    store.setCashItem('a', 30, 2);
+    expect(store.cashItems('a').get(30)).toBe(2);
+    store.setCashItem('a', 30, 7);
+    // One row, not two: the upsert has to key on (account, type_id).
+    expect(store.cashItems('a').get(30)).toBe(7);
+    const rows = db.query('SELECT COUNT(*) AS n FROM cash_items WHERE type_id = 30').get() as { n: number };
+    expect(rows.n).toBe(1);
+  });
+
+  test('setCashItem with a zero deletes rather than storing a zero', () => {
+    // The table's CHECK forbids a zero row, so an UPDATE-to-zero would throw. Deleting is also
+    // what the reference's reader does implicitly (`if v > 0`), so the two agree.
+    store.ensure('a', 'A', 1);
+    store.setCashItem('a', 30, 3);
+    expect(store.cashItems('a').get(30)).toBe(3);
+    expect(() => store.setCashItem('a', 30, 0)).not.toThrow();
+    expect(store.cashItems('a').has(30)).toBe(false);
+  });
 });
 
 describe('persistence', () => {

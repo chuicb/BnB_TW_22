@@ -149,9 +149,19 @@ export class Session {
   nick = '';
   /** A deferred S->C 182 is owed to this session (see GameChannels.flushLoadRequests). */
   loadRequestPending = false;
-  /** Profile as last read from SQLite; refreshed on login and after each round. */
-  profile: { nick: string; grade: number; exp: number; lucci: number; wins: number } = {
-    nick: '', grade: 1, exp: 0, lucci: 500, wins: 0,
+  /**
+   * Profile as last read from SQLite; refreshed on login and after each round.
+   *
+   * `cashItems` is the account's paid-item inventory, keyed by type id. It is loaded here rather
+   * than read from the database at round start because the round builder has no account handle,
+   * and because the reference keeps exactly one copy on the session's profile
+   * (`UserProfile.cash_items`) that the loadout mirrors at reset.
+   */
+  profile: {
+    nick: string; grade: number; exp: number; lucci: number; wins: number;
+    cashItems: Map<number, number>;
+  } = {
+    nick: '', grade: 1, exp: 0, lucci: 500, wins: 0, cashItems: new Map(),
   };
   charId = 0;
   world = 1;

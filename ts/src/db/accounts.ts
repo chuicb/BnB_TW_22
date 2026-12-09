@@ -121,7 +121,27 @@ export class AccountStore {
     return this.get(account);
   }
 
-  /** Cash item inventory for the current S->C 70 payload. */
+  /**
+   * Write one cash item's remaining count back to the account.
+   *
+   * A count of zero deletes the row rather than storing a zero: the reference's loadout filter
+   * is `{k: v for k, v in cash_items.items() if v > 0}`, so a stored zero would be silently
+   * dropped on the next read anyway -- but it would keep a spent item's row alive and make the
+   * inventory table grow without bound over a long-lived account.
+   */
+  setCashItem(account: string, typeId: number, count: number): void {
+    if (count <= 0) {
+      this.db.run('DELETE FROM cash_items WHERE account = ? AND type_id = ?', [account, typeId]);
+      return;
+    }
+    this.db.run(
+      `INSERT INTO cash_items (account, type_id, count) VALUES (?, ?, ?)
+       ON CONFLICT(account, type_id) DO UPDATE SET count = excluded.count`,
+      [account, typeId, count],
+    );
+  }
+
+  /** Cash item inventory, loaded into the session profile at login. */
   cashItems(account: string): Map<number, number> {
     const rows = this.db
       .query<{ type_id: number; count: number }, [string]>(

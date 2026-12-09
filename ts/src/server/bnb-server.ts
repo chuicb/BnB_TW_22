@@ -246,6 +246,10 @@ export class BnbServer {
         // Spec L6344 / emu_server.py _check_round_outcome: every member's profile takes the win
         // or the loss. Team mode credits the winning team; free-for-all credits the survivors.
         // The alive list is passed in because by the time this runs the round is being torn down.
+        saveCashItem: (session, typeId, count) => {
+          if (session.account === '') return;
+          this.accounts.setCashItem(session.account, typeId, count);
+        },
         recordRoundResult: (room, winner) => {
           for (const m of room.all()) {
             const account = m.session.account;
