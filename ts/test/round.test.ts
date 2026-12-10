@@ -1867,3 +1867,31 @@ describe('cellOfPx clamps to the fixed grid, not the map size', () => {
     expect(r.cellOfPx(-500, -500)).toEqual({ row: 0, col: 0 });
   });
 });
+
+/**
+ * `canScatterTo` bounds by the fixed grid too, for the same reason `cellOfPx` does.
+ *
+ * Reference: `_valid_scatter_cell` (emu_server.py:3383) tests `0 <= row < GRID_ROWS and
+ * 0 <= col < GRID_COLS`, and `Room.spawn_item` (:660) uses the same constants. On a map larger
+ * than 15x13 the two differ: a per-map bound would accept a cell the client's fixed grid cannot
+ * show, stranding the item where no client can draw or reach it.
+ */
+describe('canScatterTo bounds by the fixed 13x15 grid', () => {
+  test('refuses a cell that exists on a 20x20 map but not on the grid', () => {
+    const wide = { ...map, width: 20, height: 20 } as typeof map;
+    const r = round([0], 0x1234, wide);
+    // (17, 18) is inside 20x20 but outside 13x15.
+    expect(wide.height).toBeGreaterThan(GRID_ROWS);
+    expect(r.canScatterTo(17, 18)).toBe(false);
+    // Positive control: some cell inside the grid must be scatterable, so the `false` above is
+    // not "canScatterTo always returns false". A spawn cell will not do -- the player standing
+    // on it is itself a reason to refuse.
+    let anyInside = false;
+    for (let row = 0; row < GRID_ROWS && !anyInside; row += 1) {
+      for (let col = 0; col < GRID_COLS && !anyInside; col += 1) {
+        if (r.canScatterTo(row, col)) anyInside = true;
+      }
+    }
+    expect(anyInside).toBe(true);
+  });
+});

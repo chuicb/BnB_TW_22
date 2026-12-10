@@ -1090,7 +1090,12 @@ export class Round {
    * can ever reach, and one onto a live player would drop it at their feet for a free pickup.
    */
   canScatterTo(row: number, col: number): boolean {
-    if (row < 0 || col < 0 || row >= this.map.height || col >= this.map.width) return false;
+    // Bounds come from the *fixed* grid, not the map: the reference's `_valid_scatter_cell`
+    // (emu_server.py:3383) tests `0 <= row < GRID_ROWS and 0 <= col < GRID_COLS`, the same
+    // constants `cell_of_px` clamps with. `Room.spawn_item` (:660) uses them too. Every shipped
+    // map is 15x13 so the two agree on real data, but a larger map would let an item scatter to
+    // a cell the client's fixed grid does not have.
+    if (row < 0 || col < 0 || row >= GRID_ROWS || col >= GRID_COLS) return false;
     if (this.isSolid(row, col)) return false;
     const key = cellKey(row, col);
     if (this.drops.groundItems.has(key)) return false;
@@ -1120,8 +1125,11 @@ export class Round {
   scatterCells(centerRow: number, centerCol: number, limit: number, rng: () => number): { row: number; col: number }[] {
     if (limit <= 0) return [];
     const cands: { row: number; col: number }[] = [];
-    for (let c = 0; c < this.map.width; c++) {
-      for (let r = 0; r < this.map.height; r++) {
+    // Col-major over the *fixed* grid, exactly as the reference enumerates CGameMap
+    // (emu_server.py:3401-3402: `for cc in range(GRID_COLS): for rr in range(GRID_ROWS)`).
+    // Using the map size here would enumerate cells the client's grid does not have.
+    for (let c = 0; c < GRID_COLS; c++) {
+      for (let r = 0; r < GRID_ROWS; r++) {
         if (r === centerRow && c === centerCol) continue;
         if (this.canScatterTo(r, c)) cands.push({ row: r, col: c });
       }
