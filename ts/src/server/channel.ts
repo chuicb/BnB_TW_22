@@ -1729,14 +1729,22 @@ export class ChannelDispatcher implements Dispatcher {
   private handleChat(session: Session, r: PacketReader): void {
     const raw = safeCp950(r.stringBytes());
     const text = sanitizeText(raw, MAX_CHAT_CHARS);
+    // An empty body is not broadcast (emu_server.py:2074-2075). Without this a client can send a
+    // bare `str` and make every peer render an empty line, which is at best noise and at worst a
+    // way to push real messages out of the visible pane.
+    if (text === '') return;
     // Checked before the fan-out, not after: the cost being guarded is the fan-out itself.
     if (!this.takeChatToken(session)) {
       this.log(`[${session.peer}] C->S 16 chat dropped: sender over ${CHAT_BURST} burst`);
       return;
     }
+    // The line is `"<nick> : <msg>"`, not the bare body (emu_server.py:2081-2083). Sending the
+    // body alone made every public message anonymous: the client renders S->C 21 verbatim, so
+    // there is no sender field for it to fill in from anywhere else.
+    const line = `${sanitizeText(session.nick, 32)} : ${text}`;
     const room = this.roomOf(session);
     const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
-    for (const peer of audience) chatLine(peer, text);
+    for (const peer of audience) chatLine(peer, line);
     this.log(`[${session.peer}] C->S 16 chat (${text.length} chars -> ${audience.length})`);
   }
 
