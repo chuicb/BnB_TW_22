@@ -110,3 +110,75 @@ describe('C->S 16 public chat', () => {
     expect(hasVisible).toBe(true);
   }, 20_000);
 });
+
+describe('S->C 21 prefix injection', () => {
+  /**
+   * S->C 21 (`chatLine`) writes a SECOND string when the first starts with `//` -- that is how
+   * system lines carry a body. A normal chat packet carries none, so a line that *starts* with
+   * `//` makes every listener's client read a string that is not there.
+   *
+   * C->S 97 is the exposed path: it passes the body straight through as the line, with no nick
+   * prefix to sit in front of it. Oracle: `sanitize_chat_text` trims and then prefixes one space
+   * to any leading `/` (emu_server.py:196-198), and its test asserts the property holds on the
+   * wire *bytes* (test_emu_server.py:2155-2176).
+   */
+  test('sanitizeText defuses a leading slash the way the reference does', async () => {
+    const { sanitizeText } = await import('../src/server/packets.ts');
+    // The reference's own probes, with its own expected shape.
+    for (const probe of ['//x', '/x', ' //x', '\x01\x02', '  lead', '//']) {
+      const cleaned = sanitizeText(probe, 160);
+      expect(cleaned.startsWith('//')).toBe(false);
+    }
+    // Step 2 (trim) and step 3 (one space) are separately observable:
+    expect(sanitizeText('  lead', 160)).toBe('lead');
+    expect(sanitizeText('//x', 160)).toBe(' //x');
+    expect(sanitizeText('/x', 160)).toBe(' /x');
+    // Control characters are dropped, not replaced (a replacement char would still be printable).
+    expect(sanitizeText('a\x01b', 160)).toBe('ab');
+    // The prefix cannot push a max-length line over its limit: truncation is last.
+    expect([...sanitizeText(`/${'x'.repeat(200)}`, 10)].length).toBe(10);
+  });
+
+  test('no character encodes to bytes that start with 0x2F, so the property survives cp950', async () => {
+    // The reference asserts this exhaustively over the BMP because `sanitize_chat_text` works on
+    // characters while the wire is bytes. Same sweep here: if any char's cp950 encoding began
+    // with '/', a line could regain the prefix *after* sanitising.
+    // The table is `pair -> code` (cp950-table.ts), generated from Python's codec, where a pair
+    // is the big-endian 2-byte encoding. Reading the table directly tests the same property the
+    // reference's exhaustive sweep does -- "no double-byte char begins with 0x2F" -- without
+    // depending on how the encoder is wired.
+    const { cp950Records } = await import('../src/wire/cp950-table.ts');
+    const offenders: number[] = [];
+    for (const [pair] of cp950Records()) {
+      if ((pair >> 8) === 0x2f) offenders.push(pair);
+    }
+    expect(cp950Records().length).toBeGreaterThan(1000); // positive control: the sweep is real
+    expect(offenders).toEqual([]);
+  });
+
+  test('a hostile C->S 97 body reaches the listener with the prefix defused', async () => {
+    const ports = await start();
+    const talker = await enterLobby(ports, 'injA');
+    const listener = await enterLobby(ports, 'injB');
+
+    talker.send(new PacketWriter(97, 2).string('//evil'));
+    await Bun.sleep(200);
+
+    // Read the frames the listener got and check none of them starts with '//' *without* a
+    // body -- a `//` line that carries no second string is the desync this guards against.
+    const lines: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      let payload: Uint8Array;
+      try {
+        payload = await listener.nthOpcode(21, i, 200);
+      } catch {
+        break;
+      }
+      lines.push(new PacketReader(payload, 3).string());
+    }
+    const hostile = lines.filter((l) => l.includes('evil'));
+    // Positive control: the body must actually have arrived, or the assertion proves nothing.
+    expect(hostile.length).toBeGreaterThan(0);
+    for (const l of hostile) expect(l.startsWith('//')).toBe(false);
+  });
+});

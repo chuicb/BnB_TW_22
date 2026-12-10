@@ -200,9 +200,25 @@ export class LoginDispatcher implements Dispatcher {
       }
 
       case 10: {
-        // Account availability / kick confirm. Both the string and the empty variant are
-        // answered with S->C 5 (CLoginStage::sub_567400).
-        session.send(new PacketWriter(5, S2C_MODE).u8(1));
+        // Account availability / kick confirm. Both variants are answered with S->C 5
+        // (CLoginStage::sub_567400), and the code is **0 = available / proceed**.
+        //
+        // This wrote 1, which is the *reverse* answer: the client blocks the whole login flow on
+        // this reply, so "1" reads as "id taken" and the flow stops. Nothing caught it because
+        // every suite sends C->S 10 only as a handshake step -- `await c.until(5)` -- and not one
+        // of them reads the code byte back. The oracle's own test does, twice, with the reason
+        // spelled out (`test_emu_server.py:2296`, `assertEqual(r5.u8(), 0, "0 = available")`).
+        // The reference has no password store, so an id is never "taken" (`emu_server.py:1799`).
+        //
+        // The payload is consumed either way: the empty variant is the kick-duplicate confirm,
+        // the string variant an availability probe. Both are logged, neither blocks.
+        const probed = r.remaining > 0 ? r.string() : '';
+        this.log(
+          `[${session.peer}] C->S 10 ` +
+            (probed === '' ? 'kick-dup confirm' : `check id (${probed.length} chars)`) +
+            ' -> S->C 5 code=0',
+        );
+        session.send(new PacketWriter(5, S2C_MODE).u8(0));
         return;
       }
 

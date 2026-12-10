@@ -536,9 +536,16 @@ export class ChannelDispatcher implements Dispatcher {
         // WhereIs: u8 localAccountIdx -> S->C 71. Only index 0 (the primary account) can be
         // resolved against live sessions; anything else falls back to the requester himself,
         // which matches the reference and avoids inventing a stranger's location.
-        const qtype = r.remaining > 0 ? r.u8() : 0;
-        const want = qtype === 0 ? session.nick : session.nick;
-        const target = this.findChannelUser(session, want);
+        // The index byte is read and then ignored, on purpose. emu_server.py's own scope note
+        // says why: op31 carries a *one-account-per-session* index, so any value resolves to the
+        // same single account, and the reference falls back to the session's own nick for
+        // out-of-range indices. Cross-session whereis is not implemented on either side.
+        //
+        // This used to be `qtype === 0 ? session.nick : session.nick`, which read as a branch and
+        // was not one. Reading the byte keeps the payload position right; naming it would imply a
+        // distinction the protocol does not have.
+        if (r.remaining > 0) r.u8();
+        const target = this.findChannelUser(session, session.nick);
         if (target === null) {
           whereIs(session, null);
           return;
@@ -850,6 +857,16 @@ export class ChannelDispatcher implements Dispatcher {
       case 97: {
         // Second chat tab: same fan-out as C->S 16, the client just renders it separately.
         const text = sanitizeText(safeCp950(r.stringBytes()), MAX_CHAT_CHARS);
+        // C->S 97 draws from the same bucket as C->S 16 (emu_server.py:1956 `if msg97 and
+        // chat_rate_allow(sess)`). It was missing here, and that made the second tab a free
+        // bypass of the flood guard: the cost being limited is the fan-out, and op97 fans out to
+        // exactly the same audience as op16. The reference also drops an *empty* body before the
+        // rate check, so an empty 97 costs nothing either way.
+        if (text === '') return;
+        if (!this.takeChatToken(session)) {
+          this.log(`[${session.peer}] C->S 97 chat#2 dropped: sender over ${CHAT_BURST} burst`);
+          return;
+        }
         const room = this.roomOf(session);
         const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
         for (const peer of audience) chatLine(peer, text);
@@ -1341,7 +1358,7 @@ export class ChannelDispatcher implements Dispatcher {
         return;
       }
       case 72: {
-        this.handleMegaphone(session, r, opcode === 72);
+        this.handleMegaphone(session, r);
         return;
       }
       default:
@@ -1768,19 +1785,29 @@ export class ChannelDispatcher implements Dispatcher {
     this.log(`[${session.peer}] C->S 16 chat (${text.length} chars -> ${audience.length})`);
   }
 
-  private handleMegaphone(session: Session, r: PacketReader, coloured: boolean): void {
-    // C->S 72 (sub_4A3E36): u8 speakerKind, u8 itemType, str msg
-    // C->S 20: str msg
-    let text: string;
-    if (coloured) {
-      if (r.remaining > 0) r.u8();
-      if (r.remaining > 0) r.u8();
-      text = r.remaining > 0 ? r.string() : '';
-    } else {
-      text = r.remaining > 0 ? r.string() : '';
+  /**
+   * C->S 72 Chat_MegaphoneColor (sub_4A3E36): u8 speakerKind, u8 itemType, str msg.
+   *
+   * Rendered as a *gold* S->C 21 line. The reference has no inventory model for the megaphone
+   * item, so the speakerKind/itemType pair is read and discarded -- the send is allowed for
+   * anyone. What is *not* free is the fan-out: emu_server.py:1818 guards it with
+   * `if msg72 and chat_rate_allow(sess)`, the same bucket as op16/op20.
+   *
+   * `coloured` used to be a parameter with a `false` branch for C->S 20. The only call site passed
+   * `opcode === 72`, which is always true inside `case 72`, so the branch was unreachable and the
+   * whisper path never came through here anyway (it has its own handler with its own token check).
+   */
+  private handleMegaphone(session: Session, r: PacketReader): void {
+    if (r.remaining > 0) r.u8();
+    if (r.remaining > 0) r.u8();
+    const clean = sanitizeText(r.remaining > 0 ? r.string() : '', MAX_CHAT_CHARS);
+    // An empty body costs nothing and is never broadcast (emu_server.py:1819 `if msg72 and ...`).
+    if (clean === '') return;
+    if (!this.takeChatToken(session)) {
+      this.log(`[${session.peer}] C->S 72 megaphone dropped: sender over ${CHAT_BURST} burst`);
+      return;
     }
-    const clean = sanitizeText(text, MAX_CHAT_CHARS);
-    for (const peer of this.channelPeers(session)) chatLine(peer, clean, undefined, coloured);
+    for (const peer of this.channelPeers(session)) chatLine(peer, clean, undefined, true);
   }
 
   // ------------------------------------------------------------------

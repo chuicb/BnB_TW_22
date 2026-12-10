@@ -171,6 +171,85 @@ def section_phase_gates() -> list[str]:
     return out
 
 
+def section_dead_ternaries() -> list[str]:
+    """`cond ? X : X` -- a conditional whose two branches are the same expression.
+
+    §120 found one in `case 71` (`qtype === 0 ? session.nick : session.nick`). It read as a
+    protocol distinction and was not one; the reference's own scope note says every index
+    resolves to the same single account. The shape is worth scanning because it is invisible to
+    both the type checker and every test: both branches compile, and any input passes.
+
+    Comments are stripped from each branch before comparing, so `x ? y : y /* note */` is caught
+    but `x ? y : y + 1` is not.
+    """
+    out: list[str] = []
+    pattern = re.compile(r"\?\s*([^:;\n,]+?)\s*:\s*([^;,\n]+)")
+    for path in sorted((ROOT / "ts" / "src").rglob("*.ts")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for m in pattern.finditer(text):
+            a = m.group(1).strip()
+            b = re.sub(r"\s*//.*$", "", m.group(2)).strip()
+            if a and a == b:
+                line = text[: m.start()].count("\n") + 1
+                out.append(f"{path.relative_to(ROOT)}:{line} ? {a} : {b}")
+    return out
+
+
+def section_chat_throttle_wiring() -> list[str]:
+    """Chat opcodes the oracle rate-limits, and whether the TS handler draws a token.
+
+    §120's defect: `takeChatToken` existed, `limits.test.ts` tested its arithmetic, and two of
+    the four opcodes that fan out (C->S 72 megaphone, C->S 97 second chat tab) never called it.
+    Testing a component is not testing its wiring, and only the oracle's call sites reveal the
+    full list of opcodes that must be wired.
+
+    How the oracle list is built matters. A first attempt matched `op == N:` against the *next*
+    `chat_rate_allow` anywhere later in the file, which spanned function boundaries and produced
+    17 candidates of which 1 was real -- a tool whose own blind spot is its false positives
+    (§114.2). This version bounds each opcode's body first: it walks from the `if op == N:` line
+    to the next line at the same indent that starts another `if op ==`, so the search cannot
+    escape the handler.
+
+    A TS hit is still a lead, not a verdict: a handler may delegate to a helper that draws the
+    token, so the `case` window is 45 lines rather than the exact call graph. C->S 72 is exactly
+    that case today -- `case 72` calls `handleMegaphone`, which draws the token ~400 lines later,
+    so it reports here even though it is wired. Do not "fix" the report by deleting the check;
+    follow the delegation first. (It cost one false-positive round in §120 to learn that the
+    shape of the search is what makes a scanner useful, not the number of hits it prints.)
+    """
+    out: list[str] = []
+    emu = (ROOT / "server" / "emu_server.py").read_text(encoding="utf-8", errors="replace")
+    lines = emu.splitlines()
+    gated: list[int] = []
+    for i, line in enumerate(lines):
+        m = re.match(r"(\s*)if op == (\d+):\s*$", line)
+        if not m:
+            continue
+        indent, op = m.group(1), int(m.group(2))
+        body: list[str] = []
+        for follow in lines[i + 1 :]:
+            if follow.strip() and not follow.startswith(indent + "    ") and follow.startswith(indent):
+                break
+            body.append(follow)
+        if any("chat_rate_allow" in b for b in body):
+            gated.append(op)
+
+    channel = ROOT / "ts" / "src" / "server" / "channel.ts"
+    ts_lines = channel.read_text(encoding="utf-8", errors="replace").splitlines()
+    for op in sorted(set(gated)):
+        idx = next(
+            (i for i, l in enumerate(ts_lines) if l.strip() in (f"case {op}: {{", f"case {op}:{{")),
+            None,
+        )
+        if idx is None:
+            out.append(f"op {op}: oracle rate-limits it, no `case {op}` in channel.ts")
+            continue
+        window = "\n".join(ts_lines[idx : idx + 45])
+        if "takeChatToken" not in window:
+            out.append(f"op {op}: oracle rate-limits it, TS `case {op}` (line {idx + 1}) does not draw a token")
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -179,6 +258,8 @@ SECTIONS = {
     "oracle-attrs": section_oracle_attrs,
     "unsigned-widths": section_unsigned_widths,
     "declared-scripts": section_declared_scripts,
+    "dead-ternaries": section_dead_ternaries,
+    "chat-throttle-wiring": section_chat_throttle_wiring,
 }
 
 

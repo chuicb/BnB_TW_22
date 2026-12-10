@@ -17,16 +17,26 @@ import type { Room, RoomMember } from './room.ts';
 
 /** Text that goes on the wire must never contain control characters. */
 export function sanitizeText(text: string, maxChars: number): string {
-  // Strip C0/C1 controls, then truncate. Truncation is by code point so a surrogate pair
-  // is never split.
+  // Three steps, matching `sanitize_chat_text` (emu_server.py:189-199) in its own order:
+  //   1. drop control characters, 2. trim the ends, 3. defuse a leading '/'.
+  //
+  // Step 3 is not cosmetic. S->C 21 (`chatLine`) writes a SECOND string when the first starts
+  // with `//`, which is how the client renders system messages; a normal chat packet carries no
+  // such second string. C->S 97 passes the body straight through as the *line* (no nick prefix),
+  // so without this a client could send `//evil` and make every listener's client try to read a
+  // string that is not there -- a packet desync, not just ugly text. Prefixing one space keeps
+  // the text readable and the line unambiguous.
   let out = '';
   for (const ch of text) {
     const cp = ch.codePointAt(0)!;
     if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) continue;
     out += ch;
-    if ([...out].length >= maxChars) break;
   }
-  return out;
+  out = out.trim();
+  if (out.startsWith('/')) out = ` ${out}`;
+  // Truncation is by code point so a surrogate pair is never split, and happens last so the
+  // one-space prefix cannot push a max-length line over the limit.
+  return [...out].slice(0, maxChars).join('');
 }
 
 /**

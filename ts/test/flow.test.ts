@@ -296,3 +296,45 @@ describe('ticket key', () => {
     expect(ChannelDispatcher.ticketKey('alice', 1001)).toBe(a);
   });
 });
+
+describe('C->S 10 Login_CheckIdOrKick', () => {
+  /**
+   * The client blocks the login flow on S->C 5, so the *code* is the whole message: 0 means
+   * "available / proceed". This port answered 1 -- the reverse -- for both variants until §120.
+   *
+   * Why nothing caught it: every other suite sends C->S 10 only as a handshake step
+   * (`c.send(...); await c.until(5)`), which proves a reply arrived without ever reading it. The
+   * oracle reads the byte, twice, and names the meaning:
+   * `assertEqual(r5.u8(), 0, "0 = available / proceed")` (test_emu_server.py:2296-2305).
+   */
+  const readCode = (pkt: { payload: Uint8Array; mode: number }): { code: number; remaining: number } => {
+    const r = new PacketReader(pkt.payload, pkt.mode);
+    const code = r.u8();
+    return { code, remaining: r.remaining };
+  };
+
+  test('the empty variant (kick-duplicate confirm) answers code 0 and nothing else', async () => {
+    const ports = await start();
+    const c = await stageAandB(ports.loginPort);
+    c.send(new PacketWriter(10, 2));
+    const { pkt } = await c.until(5);
+    expect(readCode(pkt)).toEqual({ code: 0, remaining: 0 });
+    c.end();
+  });
+
+  test('the account variant answers code 0 as well, and a normal login still proceeds', async () => {
+    const ports = await start();
+    const c = await stageAandB(ports.loginPort);
+    c.send(new PacketWriter(10, 2).string('some_account'));
+    const { pkt } = await c.until(5);
+    expect(readCode(pkt)).toEqual({ code: 0, remaining: 0 });
+
+    // Positive control: the probe must not have consumed the session or hijacked the flow. The
+    // same socket goes on to name an account and log in.
+    sendAccountName(c, 'after-op10');
+    c.send(new PacketWriter(10, 2));
+    const again = await c.until(5);
+    expect(readCode(again.pkt).code).toBe(0);
+    c.end();
+  });
+});

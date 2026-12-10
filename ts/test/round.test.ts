@@ -1598,9 +1598,12 @@ describe('off-grid is solid', () => {
   test('a bomb on the map edge cannot be kicked off it', () => {
     const g = round([0], 0x99, camp);
     const cell = edgeCell(g);
-    // If no free cell touches the edge there is nothing to assert; say so instead of
-    // passing vacuously on a map where the path is unreachable.
-    if (cell === null) return;
+    // `edgeCell` scans the map's own cells for one on the border whose inboard neighbour is free,
+    // so a null here means this fixture became unwalkable -- not that the case is inapplicable.
+    // The old comment claimed it would "say so instead of passing vacuously", but a bare `return`
+    // says nothing: the test passed in 1.7 ms either way. Assert instead, so a broken fixture reds.
+    expect(cell).not.toBeNull();
+    if (cell === null) throw new Error('fixture: no walkable edge cell');
     const atRight = cell.col === g.width - 1;
     const p = g.players.get(0)!;
     p.loadout.shoe = true;
