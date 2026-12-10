@@ -32,6 +32,13 @@ export const LCG_MUL = 214013;
 export const LCG_ADD = 2531011;
 export const DROP_TABLE_SIZE = 0x7fff;
 export const NO_DROP = 0xff;
+/**
+ * Ceiling on pre-assigned instance ids.
+ *
+ * `sub_585B7F` refuses an instance id at or above 125; the total pool is 250, so a round can
+ * pre-assign 0..124 and still have room for ids minted during play. Source: bnb_sim.py:53
+ * (`MAX_PREASSIGNED_INST = 125`) with the disassembly note at :22.
+ */
 export const MAX_PREASSIGNED_INST = 125;
 /** `Item/ItemScanner`; suppressed when the round flag `j+7836 != 0`. */
 export const SCANNER_TYPE_ID = 87;

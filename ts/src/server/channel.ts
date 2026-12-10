@@ -81,6 +81,14 @@ export const LOBBY_ROOM_PAGE_SIZE = 50;
  */
 export const CHAT_BURST = 5;
 export const CHAT_REFILL_SEC = 0.4;
+/**
+ * Chat body limit, in characters.
+ *
+ * Spec L997/L6334 (`sanitize_chat_text` ≤160) and the reference's own `MAX_CHAT_CHARS`
+ * (emu_server.py:156). The limiting path is subtle and lives in `sanitizeChatText`: a leading
+ * `/` is padded with one space *before* truncation, so a 160-character command does not become
+ * 161 after the pad is added.
+ */
 export const MAX_CHAT_CHARS = 160;
 
 /** Room titles are shorter than chat lines: the prepare dialog caps them at 40. */
