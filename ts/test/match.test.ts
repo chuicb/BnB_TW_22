@@ -16,7 +16,7 @@ import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
 import { TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
-import { DRAW } from '../src/game/round.ts';
+import { DRAW, GRID_COLS } from '../src/game/round.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
@@ -977,6 +977,28 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     expect(seen).toBe(false);
     chief.end();
     guest.end();
+  });
+
+  /**
+   * Reference: `emu_server.py:3567` compares against the constants `GRID_COLS * 40 + 40` /
+   * `GRID_ROWS * 40 + 40` -- the same constants `cell_of_px` clamps with (:702-703). Every
+   * shipped map is 15x13, so grid and map size are indistinguishable on real data. This pins
+   * the guard to the *grid* so it cannot drift back to the map size and disagree with
+   * `Round.cellOfPx`, which is the function that consumes the pixel pair the guard admitted.
+   */
+  test('a pixel past the 15x13 grid is dropped even though the map is bigger', async () => {
+    const { chief, guest } = await twoUp('act8-wide');
+
+    // (GRID_COLS + 1) * 40 == 640: the reference rejects px >= 640 on *every* map.
+    chief.send(new PacketWriter(113, 2).u8(0x80 | 0).u16(GRID_COLS * 40 + 40).u16(40));
+    // Positive control: a legal pixel right at the last in-range value must still be relayed,
+    // otherwise "no 144 arrived" would pass for a guard that rejects everything.
+    chief.send(new PacketWriter(113, 2).u8(0x80 | 0).u16(GRID_COLS * 40 + 39).u16(40));
+
+    const { pkt } = await guest.until(144);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0x80);
+    expect(r.u16()).toBe(GRID_COLS * 40 + 39);
   });
 });
 

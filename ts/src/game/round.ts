@@ -122,6 +122,20 @@ export const BUBBLE_BACKSTOP_MS = 7500;
 /** The pool index ceiling for scattered items (0..249). */
 export const MAX_POOL_IDX = 249;
 
+/**
+ * The fixed screen grid the *coordinate translation* uses, 13 rows x 15 cols.
+ *
+ * These are not a second copy of the map dimensions and must not be "unified" with them. The
+ * reference clamps `cell_of_px` (sub_44B432) against the constants `GRID_ROWS`/`GRID_COLS`
+ * (emu_server.py:702-703) while the blast/slide simulation clamps against `md.width/height`
+ * with these same constants only as a fallback (:2823-2824, :3093-3094). The two differ for
+ * any map that is not 13x15, and the reference accepts widths/heights up to 64 (bnb_map.py:460).
+ * Using the map dimensions here would make a 20x20 map place pixels in a different cell than
+ * the reference does.
+ */
+export const GRID_ROWS = 13;
+export const GRID_COLS = 15;
+
 /** How long a granted use credit stays valid (ACTIVE_CREDIT_TTL in the reference). */
 export const CREDIT_TTL_MS = 2000;
 
@@ -1040,8 +1054,8 @@ export class Round {
    */
   cellOfPx(px: number, py: number): { row: number; col: number } {
     return {
-      row: Math.max(0, Math.min(this.height - 1, Math.floor((py - 15) / 40))),
-      col: Math.max(0, Math.min(this.width - 1, Math.floor((px + 20) / 40))),
+      row: Math.max(0, Math.min(GRID_ROWS - 1, Math.floor((py - 15) / 40))),
+      col: Math.max(0, Math.min(GRID_COLS - 1, Math.floor((px + 20) / 40))),
     };
   }
 

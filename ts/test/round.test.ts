@@ -13,6 +13,8 @@ import { buildTemplates, parseI16, cellKey } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
 import {
   FUSE_FALLBACK_MS,
+  GRID_ROWS,
+  GRID_COLS,
   BUBBLE_TIMEOUT_MS,
   DART_AUTHORITY_MS,
   KICK_AUTHORITY_MS,
@@ -1829,5 +1831,39 @@ describe('a departing player releases every per-slot structure', () => {
     expect(r.hasGreenDevil(0, 1200)).toBe(true);
     r.releaseSlot(0);
     expect(r.hasGreenDevil(0, 1200)).toBe(false);
+  });
+});
+
+/**
+ * `cellOfPx` must clamp against the fixed 13x15 screen grid, not the map's own dimensions.
+ *
+ * The reference separates the two: `cell_of_px` (sub_44B432) clamps with the constants
+ * `GRID_ROWS`/`GRID_COLS` (emu_server.py:702-703), while the blast/slide simulation clamps with
+ * `md.width/height` (:2823-2824, :3093-3094). Every shipped map happens to be 15x13, so the two
+ * agree on real data -- which is exactly why nothing caught this. A map that is not 13x15 tells
+ * them apart, and the reference accepts any 1..64 (bnb_map.py:460).
+ */
+describe('cellOfPx clamps to the fixed grid, not the map size', () => {
+  const wide = {
+    ...map,
+    width: 20,
+    height: 20,
+  } as typeof map;
+
+  test('clamps a far pixel to row 12 / col 14 on a 20x20 map', () => {
+    const r = round([0], 0x1234, wide);
+    // (py - 15) / 40 = 24.6 -> 24, (px + 20) / 40 = 25.4 -> 25, both beyond a 13x15 grid.
+    const cell = r.cellOfPx(1000, 1000);
+    expect(cell.row).toBe(GRID_ROWS - 1);
+    expect(cell.col).toBe(GRID_COLS - 1);
+    // Positive control: the map really is bigger than the grid, so a per-map clamp would
+    // have returned 19/19 here. Without this the assertion above could pass on a 13x15 map.
+    expect(wide.width).toBeGreaterThan(GRID_COLS);
+    expect(wide.height).toBeGreaterThan(GRID_ROWS);
+  });
+
+  test('still clamps negatives to the top-left corner', () => {
+    const r = round([0], 0x1234, wide);
+    expect(r.cellOfPx(-500, -500)).toEqual({ row: 0, col: 0 });
   });
 });

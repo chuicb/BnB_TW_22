@@ -50,6 +50,7 @@ import { ROUND_END_LOCKED_OPS, type GameChannels } from './game-channel.ts';
 import type { Room, RoomMember } from './room.ts';
 import type { BomberCatalog } from '../game/items.ts';
 import type { MapGroup } from '../game/mapgroup.ts';
+import { GRID_COLS, GRID_ROWS } from '../game/round.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
@@ -1256,17 +1257,17 @@ export class ChannelDispatcher implements Dispatcher {
           this.log(`[${session.peer}] op113 slot nibble rejected: got=${slot} actual=${session.slot}`);
           return;
         }
-        // Pixel space, bounded by the *grid* rather than by a hardcoded stage size: the
-        // reference allows up to (cols+1)*40 by (rows+1)*40, one cell of slack past the last
-        // cell. Anything beyond that would divide into a cell off the far side of the map.
-        const round = this.games.roundOf(room);
-        if (round !== null) {
-          const maxPx = (round.map.width + 1) * 40;
-          const maxPy = (round.map.height + 1) * 40;
-          if (px >= maxPx || py >= maxPy) {
-            this.log(`[${session.peer}] op113 position out of range: ${px},${py} (max ${maxPx}x${maxPy})`);
-            return;
-          }
+        // Pixel space, bounded by the *fixed* grid (13 rows x 15 cols), not by the map's own
+        // dimensions: the reference compares against the constants `GRID_COLS * 40 + 40` and
+        // `GRID_ROWS * 40 + 40` (emu_server.py:3567), the same constants `cell_of_px` clamps
+        // with (:702-703). One cell of slack past the last cell. Using the map size here would
+        // disagree with the reference on any map that is not 15x13, and would also disagree
+        // with `Round.cellOfPx`, which is the function that consumes the raw pixel pair.
+        const maxPx = GRID_COLS * 40 + 40;
+        const maxPy = GRID_ROWS * 40 + 40;
+        if (px >= maxPx || py >= maxPy) {
+          this.log(`[${session.peer}] op113 position out of range: ${px},${py} (max ${maxPx}x${maxPy})`);
+          return;
         }
         this.games.playerAction(room, session, { act, px, py, reader: r });
         return;
