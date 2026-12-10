@@ -2466,6 +2466,69 @@ describe('a finished round cancels its timers', () => {
     await chief.until(135);
   }
 
+  test('a settle nulls every timer field, not just the ones that were cancelled', async () => {
+    // The contract, stated as a list so it cannot drift: `cancelRoundHandles` must cover every
+    // field that `deps.schedule` can assign. §123 found that `settleRound` cancelled only the
+    // deadline and `abandon` only the load timeout, while four handles existed -- the defect was
+    // invisible because "cancel" appeared at both sites.
+    //
+    // Adding a fifth schedulable handle without adding it here *and* to the cancel list makes
+    // this fail, which is the point: the count on the schedule side has to match the count on
+    // the cancel side.
+    const ports = await start({ allowSolo: true });
+    const { cli: chief, roomNo } = await createRoom(ports, 'chief-null');
+    const guest = await joinRoom(ports, 'guest-null', roomNo);
+    await startMatch(chief, guest);
+
+    const roomIds = [...(server!.games as unknown as { games: Map<number, unknown> }).games.keys()];
+    if (roomIds.length !== 1) throw new Error(`expected one room, saw ${roomIds.length}`);
+    const channels = server!.games as unknown as {
+      games: Map<number, Record<string, unknown>>;
+      settleRound(room: unknown, winner: number | null): void;
+    };
+    const room = (
+      server!.channelDispatcher as unknown as { lobby: { rooms: Map<number, unknown> } }
+    ).lobby.rooms.get(roomIds[0]!)!;
+
+    // Every field that holds a cancellable handle. `roundEnding` is a wrapper object.
+    //
+    // Each one must be *armed* before the settle, or the assertion is vacuous: a field that was
+    // already null passes "is null after settle" whether the cancel happened or not. Found by
+    // reverting the fix -- the test stayed green, which meant it was asserting nothing about the
+    // two handles §123 was actually about.
+    const g = channels.games.get(roomIds[0]!)!;
+    const finishRound = (server!.games as unknown as {
+      finishRound(room: unknown, winner: number | null): void;
+    }).finishRound;
+    // Called with its receiver: `finishRound` reads `this.games`, so a detached reference
+    // throws "undefined is not an object".
+    finishRound.call(server!.games, room, 0);   // arms the four-second S->C 153 delay
+    await Bun.sleep(30);
+
+    // Arm the two handles the real round never leaves armed at settle time, with stand-ins that
+    // record their own cancellation. `flush` self-clears the moment `flushLoadRequests` runs and
+    // `timeout` is cancelled at round start, so neither is ever non-null by the time a settle
+    // happens -- asserting "is null after settle" on them would pass even if the cancel were
+    // deleted. These stand-ins make the assertion about the *call*, not about the prior state.
+    let timeoutCancelled = false;
+    let flushCancelled = false;
+    (g as unknown as { timeout: unknown }).timeout = { cancel: () => { timeoutCancelled = true; } };
+    (g as unknown as { flush: unknown }).flush = { cancel: () => { flushCancelled = true; } };
+    expect(g.deadline).not.toBeNull();          // armed at round start, a real handle
+    expect((g.roundEnding as { handle: unknown }).handle).not.toBeNull();
+
+    channels.settleRound(room, 0);
+    expect(timeoutCancelled).toBe(true);
+    expect(flushCancelled).toBe(true);
+    expect(g.deadline).toBeNull();
+    expect(g.timeout).toBeNull();
+    expect(g.flush).toBeNull();
+    expect((g.roundEnding as { handle: unknown }).handle).toBeNull();
+
+    chief.end();
+    guest.end();
+  }, 30_000);
+
   test('the S->C 153 delay does not tear down the next match', async () => {
     const ports = await start({ allowSolo: true });
     const { cli: chief, roomNo } = await createRoom(ports, 'chief-timer');

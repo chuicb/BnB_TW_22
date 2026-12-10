@@ -870,12 +870,18 @@ export class GameChannels {
    * `if not room.started: return` first, so every live round reaches `cancel_round_handles()`.
    */
   private cancelRoundHandles(g: RoomGame): void {
-    for (const h of [g.timeout, g.deadline, g.flush, g.roundEnding.handle]) {
-      h?.cancel();
-    }
+    // Written out one field at a time rather than looped over an array. The loop is shorter but
+    // hides *which* handles are covered: a grep for `cancel` inside a loop reports the loop
+    // variable and nothing else, and adding a fifth handle would join the array silently or --
+    // worse -- not at all. Listed this way, the set is visible at the cancel site, and the
+    // contract test in `match.test.ts` asserts every one of these fields is null after a settle.
+    g.timeout?.cancel();
     g.timeout = null;
+    g.deadline?.cancel();
     g.deadline = null;
+    g.flush?.cancel();
     g.flush = null;
+    g.roundEnding.handle?.cancel();
     g.roundEnding.handle = null;
   }
 
