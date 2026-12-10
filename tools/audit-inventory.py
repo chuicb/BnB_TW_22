@@ -602,6 +602,40 @@ def section_s2c_emit_parity() -> list[str]:
     return out
 
 
+def section_phantom_test_refs() -> list[str]:
+    """Source comments that cite a test file which does not exist.
+
+    §130's finding, and the third appearance of one shape. Round 127 found a comment promising
+    an acknowledgement no path emitted; round 128 found a test *name* carrying a claim the code
+    had stopped making; here a comment cites its own safety net by path.
+
+        src/wire/constants.ts:5  "...asserted by value in test/constants.test.ts..."
+        src/wire/rolling.ts:13   "...pinned against the dump by value in constants.test.ts."
+
+    Both named a file that was never written. The claim is worse than no comment, because the
+    reader who wants to know whether ROLL_STEP is protected finds a sentence saying it is, and
+    stops looking. ROLL_STEP is the one constant this project has provably transcribed wrongly.
+
+    Bare filenames (`constants.test.ts`) and repo-relative paths (`test/constants.test.ts`) are
+    both accepted; the file must exist under ts/ or the repo root.
+    """
+    out: list[str] = []
+    pat = re.compile(r"([A-Za-z0-9_./-]*\.test\.(?:ts|py))")
+    roots = [ROOT, ROOT / "ts", ROOT / "ts/test", ROOT / "server"]
+    for path, src in ts_sources():
+        for lineno, line in enumerate(src.split("\n"), 1):
+            if not re.search(r"^\s*(//|\*|/\*)", line):
+                continue
+            for m in pat.finditer(line):
+                ref = m.group(1)
+                if ref.startswith("./"):
+                    ref = ref[2:]
+                if any((r / ref).exists() for r in roots):
+                    continue
+                out.append(f"{path.relative_to(ROOT)}:{lineno} cites {ref}, which does not exist")
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -615,6 +649,7 @@ SECTIONS = {
     "comment-claims": section_comment_claims,
     "c2s-dispatch-parity": section_c2s_dispatch_parity,
     "s2c-emit-parity": section_s2c_emit_parity,
+    "phantom-test-refs": section_phantom_test_refs,
 }
 
 

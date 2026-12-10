@@ -160,17 +160,32 @@ class TestPrimitivesAndCiphers(unittest.TestCase):
                     s = (s - RE_STEP) & 0xFFFFFFFF
                     _struct.pack_into("<I", out, 4 * i, words[i] ^ prev ^ s)
                     prev = words[i]
-            # tail bytes XOR against the low bytes of the final word
+            # Tail bytes XOR against the low bytes of the last PLAINTEXT word, not against `s`.
+            #
+            # This helper used `s`. Spec §3.3 is explicit -- `last = p[n-1]` with the aside
+            # 「注意：取「明文」最後一個 LE u32！」-- and bnb_codec.py:112 uses `last_word`.
+            # Because every 16-byte vector this helper is compared against has tail == 0, the
+            # two formulae never diverged here and the typo went unnoticed; on a 5-byte input
+            # they disagree from the first tail byte (implementation 0x04, this helper 0x99).
+            # A recomputation that is wrong in the same direction as the code is not a check;
+            # see docs/盤點_缺失與疑慮.md §130.
+            last = words[nw - 1] if nw else s
             for k in range(n - (n & 3), n):
-                out[k] = plain[k] ^ ((s >> (8 * (k & 3))) & 0xFF)
+                out[k] = plain[k] ^ ((last >> (8 * (k & 3))) & 0xFF)
             return bytes(out)
 
+        # Sizes are deliberately NOT all multiples of 4. The original list was (4, 8, 12, 16,
+        # 20), every one of them tail == 0, which is precisely the branch where the helper's
+        # `s`-instead-of-`last` mistake is invisible. 5/6/7/18/19 cover tail 1, 2, 3 and a
+        # multi-word body, so the tail formula is exercised as well as the chaining.
         for seed in (0, 40, 0x11223344, 0xAABBCCDD):
-            for nbytes in (4, 8, 12, 16, 20):
+            for nbytes in (4, 5, 6, 7, 8, 12, 16, 18, 19, 20):
                 plain = bytes(((i * 37 + nbytes * 11) & 0xFF) for i in range(nbytes))
                 self.assertEqual(bc.rolling_xor_encrypt(plain, seed), reference(plain, seed),
                                  f"seed={seed:#x} n={nbytes}: divergence from RE arithmetic")
                 self.assertEqual(bc.rolling_xor_decrypt(reference(plain, seed), seed), plain)
+        # Pin one tail vector literally, so a future change to both sides at once still fails.
+        self.assertEqual(bc.rolling_xor_encrypt(bytes(range(1, 6)), 0).hex(), "9d1f365704")
 
     def test_rolling_xor_golden_4bytes(self):
         # nwords=1, tail=0: c[0] = p[0] ^ (seed ^ 0x53351D9C)
