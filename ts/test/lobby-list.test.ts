@@ -24,6 +24,9 @@ async function start(): Promise<{ ports: { loginPort: number; channelPort: numbe
     redirectIp: '127.0.0.1',
     defaultMapId: 0,
     defaultMapName: 'Village00',
+    // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
+    // for that, so they opt in explicitly (see ChannelConfig.autoStart).
+    autoStart: true,
     assetRoot: ROOT,
     log: () => {},
   });

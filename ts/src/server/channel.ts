@@ -113,6 +113,16 @@ export interface ChannelConfig {
   readonly defaultMapId: number;
   readonly defaultMapName: string;
   /**
+   * Start a room automatically once every non-chief member is ready (the reference's
+   * `--auto-start`, emu_server.py:1076 / 4309-4317).
+   *
+   * Default false, matching the reference CLI: there the room does **not** self-start, and the
+   * chief starts it with C->S 93 (`Room_GameStart`). TS used to start unconditionally on every
+   * ready broadcast, which is why `case 93`'s own comment says the opposite of what
+   * `broadcastReady` did. Tests that only send C->S 86 now pass `autoStart: true`.
+   */
+  readonly autoStart?: boolean;
+  /**
    * How many maps the archive holds. S->C 50 publishes one entry per map so the chief's
    * map-select dialog is populated; a count is enough because the ids are the archive's
    * `Map/` indices 0..n-1.
@@ -1663,6 +1673,11 @@ export class ChannelDispatcher implements Dispatcher {
       for (const member of room.all()) memberFlags(recipient.session, member, room);
     }
     this.broadcastRoomUpdate(room, ROOM_MASK.full);
+    // `--auto-start` only. The reference gates this on the flag (emu_server.py:4310: `if not
+    // self.auto_start or room.started: return`) and additionally requires `allow_solo` for a
+    // one-player room (:4312). Without the gate the room self-starts for every operator, which
+    // is the opposite of the reference default and makes C->S 93's manual start unreachable.
+    if (this.cfg.autoStart !== true) return;
     if (this.games === null || !room.allReady()) return;
     const chief = room.all().find((m) => m.uid === room.chiefUid);
     // The chief is the only one allowed to start, and `tryStart` enforces that itself. A room

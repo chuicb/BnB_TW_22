@@ -34,6 +34,9 @@ async function start(extra: { allowSolo?: boolean } = {}): Promise<{ loginPort: 
     redirectIp: '127.0.0.1',
     defaultMapId: 0,
     defaultMapName: 'Village00',
+    // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
+    // for that, so they opt in explicitly (see ChannelConfig.autoStart).
+    autoStart: true,
     assetRoot: ROOT,
     ...extra,
     log: (m: string) => { if (process.env.MATCH_DEBUG) console.log('[srv]', m); },
@@ -300,6 +303,9 @@ describe('match start', () => {
       redirectIp: '127.0.0.1',
       defaultMapId: 0,
       defaultMapName: 'Village00',
+      // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
+      // for that, so they opt in explicitly (see ChannelConfig.autoStart).
+      autoStart: true,
     });
     const ports = await server.start();
     const { cli } = await createRoom(ports, 'noassets');
@@ -1599,6 +1605,9 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
       redirectIp: '127.0.0.1',
       defaultMapId: 0,
       defaultMapName: 'Village00',
+      // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
+      // for that, so they opt in explicitly (see ChannelConfig.autoStart).
+      autoStart: true,
       assetRoot: ROOT,
       log: () => {},
     });

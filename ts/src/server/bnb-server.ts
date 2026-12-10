@@ -48,6 +48,12 @@ export interface BnbServerConfig {
    * with sub_4D47D5 code 3. Set it for single-player scripts and tests, not in production.
    */
   readonly allowSolo?: boolean;
+  /**
+   * Start a room automatically once every non-chief member is ready (the reference's
+   * `--auto-start`). Default false: the reference does not self-start, and the chief starts with
+   * C->S 93. See `ChannelConfig.autoStart`.
+   */
+  readonly autoStart?: boolean;
   /** Directory holding Fx.idd / Fx.idx. Omitted disables match starts (rooms stay in prepare). */
   readonly assetRoot?: string;
   readonly resources?: StageBResources;
@@ -221,6 +227,7 @@ export class BnbServer {
       redirectIp: cfg.redirectIp,
       redirectPort: cfg.channelPort,
       channels,
+      autoStart: cfg.autoStart ?? false,
       defaultMapId: defaultMap.id,
       defaultMapName: cfg.defaultMapName ?? defaultMap.name,
       // S->C 50 publishes one entry per map; without the real count the chief's map-select

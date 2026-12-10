@@ -26,6 +26,9 @@ async function start(): Promise<{ loginPort: number; channelPort: number }> {
     redirectIp: '127.0.0.1',
     defaultMapId: 0,
     defaultMapName: 'Village00',
+    // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
+    // for that, so they opt in explicitly (see ChannelConfig.autoStart).
+    autoStart: true,
     assetRoot: ROOT,
     // The relay only exists when a UDP port is configured; without it `server.udp` is null and
     // there is nothing to test.

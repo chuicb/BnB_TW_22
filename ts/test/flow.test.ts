@@ -22,6 +22,9 @@ async function start(overrides: Partial<ConstructorParameters<typeof BnbServer>[
     redirectIp: '127.0.0.1',
     defaultMapId: 0,
     defaultMapName: 'Village00',
+    // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
+    // for that, so they opt in explicitly (see ChannelConfig.autoStart).
+    autoStart: true,
     ...overrides,
   } as never);
   return await server.start();
