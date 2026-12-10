@@ -328,3 +328,50 @@ describe('unsigned writer widths', () => {
     expect(odd).toEqual([]);
   });
 });
+
+/**
+ * S->C 113 part 4 carries the ESFN script when `esfn.ssd` is present.
+ *
+ * The port wrote an unconditional `u8 0` here -- the "no script" branch -- and `esfn.ssd` is
+ * checked into the repo, so the reference's own wire test (`emu_server.py:5634`, asserting
+ * `has_esfn == 1`) had no counterpart on this side. The frame was well-formed either way, which
+ * is why nothing caught it: a client that receives `u8 0` simply runs no script.
+ *
+ * Two independent facts, because either alone could pass for the wrong reason:
+ *   - the byte where the flag sits goes up by exactly one (0 -> 1); it is XOR-masked on the
+ *     wire, so the *difference* is what is asserted, not the value;
+ *   - the frame grows by more than the payload length, which only a real smartstream can do.
+ */
+describe('S->C 113 ESFN script', () => {
+  test('the script is sent when it is present, and the flag says so', async () => {
+    const { mapLoad } = await import('../src/server/packets.ts');
+    const { loadSsiPayload } = await import('../src/server/assets.ts');
+    const root = new URL('../../', import.meta.url).pathname;
+
+    const esfn = loadSsiPayload(root, 'esfn.ssd');
+    expect(esfn).not.toBeNull();
+    expect(esfn!.length).toBeGreaterThan(0);
+
+    const build = (withScript: boolean): Uint8Array => {
+      const bytes: number[] = [];
+      const sink = { send: (w: { body(): Uint8Array }) => { bytes.push(...w.body()); } } as never;
+      mapLoad(sink, {
+        slots: [], itemSeed: 1, mapId: 298, mapName: 'Village00', group: 0, f2002: 0,
+        esfn: withScript ? esfn : null,
+      }, new Map());
+      return new Uint8Array(bytes);
+    };
+
+    const without = build(false);
+    const withScript = build(true);
+
+    // The flag is the last byte of the no-script frame, and it is scalar-XOR masked. Asserting
+    // the *delta* keeps this independent of the mask.
+    const flagWithout = without[without.length - 1]!;
+    const flagWith = withScript[without.length - 1]!;
+    expect(flagWith - flagWithout).toBe(1);
+
+    // 1 flag byte + smartstream framing around a 25-byte payload: strictly more than the payload.
+    expect(withScript.length - without.length).toBeGreaterThan(esfn!.length);
+  });
+});

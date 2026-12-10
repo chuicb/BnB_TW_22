@@ -275,7 +275,14 @@ describe('match start', () => {
       expect(r.u8()).toBe(s8);
       r.u8(); r.u8(); r.u8(); r.u8(); r.u32();
     }
-    expect(r.u8()).toBe(0); // no esfn script
+    // Part 4: the ESFN script. `esfn.ssd` is checked into the repo, so the reference sends it
+    // and expects `has_esfn == 1` (emu_server.py:5634). This assertion used to read
+    // `expect(r.u8()).toBe(0); // no esfn script` -- the missing feature had grown a test that
+    // asserted its absence, so adding the script turned the suite red for the right reason.
+    expect(r.u8()).toBe(1);
+    // The smartstream follows; its decoded payload is the script and nothing else remains.
+    const script = r.smartstream();
+    expect(script.length).toBeGreaterThan(0);
     expect(r.remaining).toBe(0);
     chief.end();
     guest.end();

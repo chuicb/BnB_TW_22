@@ -514,6 +514,15 @@ export interface MapLoadInit {
   readonly mapName: string;
   readonly group: number;
   readonly f2002: number;
+  /**
+   * The ESFN script stream, `esfn.ssd` decoded -- `emu_server.py:1140` `esfn_payload`.
+   *
+   * Part 4 of S->C 113: `u8 1` + smartstream when present, `u8 0` alone when absent. This port
+   * always wrote `u8 0`, so the client never received the script at all; the reference's own
+   * wire test asserts `has_esfn == 1` (emu_server.py:5634), which this side had no counterpart
+   * to. `esfn.ssd` is checked into the repo, so "absent" was never the situation.
+   */
+  readonly esfn: Uint8Array | null;
 }
 
 /** Empty-slot sentinel used in the S->C 113 slot table. */
@@ -582,8 +591,18 @@ export function mapLoad(session: Session, init: MapLoadInit, profiles: ReadonlyM
     }
   }
 
-  // 4) ESFN script. Absent script is a single zero byte, not an omitted field.
-  w.u8(0);
+  // 4) ESFN script (esfn.ssd -> sub_5CA65A, emu_server.py:4471-4474).
+  //
+  // A present script is `u8 1` followed by the smartstream; an absent one is a single `u8 0`
+  // and no stream at all. Both are load-bearing: the client reads the flag first and only then
+  // knows whether a stream follows, so writing the flag wrongly desynchronises the frame tail.
+  // This used to be an unconditional `u8(0)` -- the script was never loaded, so the branch that
+  // sends it could not be reached, and the "absent" case was the only one this port had.
+  if (init.esfn === null) {
+    w.u8(0);
+  } else {
+    w.u8(1).smartstream(init.esfn);
+  }
   session.send(w);
 }
 

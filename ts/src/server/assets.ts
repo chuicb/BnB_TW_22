@@ -184,18 +184,29 @@ function readFileSync(path: string): Uint8Array {
  * Adler-32 of the decoded payload, which is what the client compares against its own cached
  * copy -- so it is computed, never stored.
  */
+/**
+ * Decode one SmartStream container to its inner payload, or `null` when the file is missing.
+ *
+ * Exported because S->C 113 part 4 needs the same three-shape decode for `esfn.ssd`, which is a
+ * different kind of resource from the three lobby tables but the identical container format
+ * (`emu_server.py:1140` calls the same `load_local_payload`). Reimplementing the sniff here
+ * would be a second copy of the format, which is exactly the kind of duplication that drifts.
+ */
+export function loadSsiPayload(root: string, name: string): Uint8Array | null {
+  const path = `${root}/${name}`;
+  if (!existsSync(path)) return null;
+  const blob = new Uint8Array(readFileSync(path));
+  if (blob.length >= 4 && blob[0] === 0x73 && blob[1] === 0x73 && blob[2] === 0x69 && blob[3] === 0x31) {
+    return ssi1Decode(blob);
+  }
+  if (blob[0] === 0x18) return smartstreamDecodeInner(blob).payload;
+  return blob;
+}
+
 function loadOneResource(root: string, name: string): LobbyResource {
   const path = `${root}/${name}`;
   if (!existsSync(path)) return { payload: EMPTY_U16_TABLE, version: 0 };
-  const blob = new Uint8Array(readFileSync(path));
-  let payload: Uint8Array;
-  if (blob.length >= 4 && blob[0] === 0x73 && blob[1] === 0x73 && blob[2] === 0x69 && blob[3] === 0x31) {
-    payload = ssi1Decode(blob);
-  } else if (blob[0] === 0x18) {
-    payload = smartstreamDecodeInner(blob).payload;
-  } else {
-    payload = blob;
-  }
+  const payload = loadSsiPayload(root, name)!;
   // The version dword is the Adler-32 of the *decoded* payload (sub_6984C0 caches it at +20).
   // It is NOT the checksum stored at offset 4 of an ssi1 file: that one covers the encoded
   // stream and differs. Measured on stringtable.ini: decoded-payload Adler-32 = 2120240403,

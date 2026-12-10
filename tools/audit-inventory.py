@@ -69,9 +69,39 @@ def section_oracle_attrs() -> list[str]:
     oracle = ORACLE.read_text(encoding="utf-8")
     blob = "\n".join(s for _p, s in ts_sources())
     names = set()
-    for m in re.finditer(r"\bself\.([a-z][a-z0-9_]{3,})\s*(?::[^=]+)?=", oracle):
+    # `(?::[^=]+)?=` used to span newlines: `[^=]+` is greedy and `=` is common, so a plain
+    # *read* like `if not (0 <= inst_id < MAX_INST_ID) or inst_id in self.picked_items:` matched
+    # by running to the `<=` on that same line and then to the next `=`. That reported
+    # `picked_items` and `active_sessions` as state TS never names, when the former is a set
+    # field on the oracle's Box and the latter is assigned on line 1100 with an annotation.
+    # The annotation is bounded to a single line now, and the assignment `=` cannot be part of
+    # `==` or `<=`.
+    for m in re.finditer(
+        r"\bself\.([a-z][a-z0-9_]{3,})\s*(?::[^=\n]+)?=(?!=)", oracle
+    ):
         names.add(m.group(1))
-    return sorted(n for n in names if n not in blob and camel(n) not in blob)
+    # Names whose concept exists under a different spelling, or which have no TS counterpart
+    # because TS solved the same problem structurally. Each entry was traced during §126; the
+    # name-diff alone cannot tell a rename from an absence, and reporting all 14 made the section
+    # unreadable while hiding the one that *was* an absence (`esfn_payload`, implemented §126).
+    resolved = {
+        # same concept, different name
+        "active_sessions": "TcpServer/ChannelDispatcher `sessions` Set",
+        "channel_payload": "LobbyResource.payload for op 1 in ChannelConfig.resources",
+        "load_request_delay": "LOAD_REQUEST_DELAY_MS",
+        "load_timeout": "LOAD_TIMEOUT_MS",
+        "need_prepare_sync": "ChannelDispatcher.prepareSync Map",
+        "prepare_sync_delay": "PREPARE_SYNC_DELAY_MS",
+        "prepare_sync_handle": "the handle returned by deps.schedule in channel.ts",
+        "resource_versions": "StageBResources.versions",
+        "s2c_mode": "S2C_MODE",
+        "udp_transport": "BnbServer.udp (UdpRelayHost | null)",
+        # no counterpart by design
+        "batch_stage": "the oracle's stage-transition bookkeeping; TS dispatches on (role, phase)",
+        "map_table": "GameAssets.mapByName/mapById; the repository object is not modelled",
+        "valid_map_ids": "resolveDefaultMap consults the archive's own name list",
+    }
+    return sorted(n for n in names if n not in blob and camel(n) not in blob and n not in resolved)
 
 
 def section_unsigned_widths() -> dict[str, list[str]]:
@@ -245,10 +275,30 @@ def section_phase_gates() -> list[str]:
     """
     out: list[str] = []
     emu = ROOT / "server" / "emu_server.py"
+    ts_blob = "\n".join(src for _p, src in ts_sources())
     for line in emu.read_text(encoding="utf-8", errors="replace").splitlines():
         m = re.search(r'op == (\d+) and sess\.phase == "([a-z_]+)"', line)
-        if m:
-            out.append(f"emu_server.py op {m.group(1)} gated on phase {m.group(2)!r}")
+        if not m:
+            continue
+        op, phase = m.group(1), m.group(2)
+        # The gate exists in TS if the phase name is compared against at all. Until §126 this
+        # section printed the oracle's gates without looking at TS, so its four "candidates"
+        # were just a list of the oracle's own `sess.phase ==` comparisons -- a report that
+        # could never change no matter what TS did. All four are implemented:
+        #   :1714 op 0  stage_b_normal  -> login.ts:116
+        #   :1568 op 9  select_channel  -> login.ts:229
+        #   :1592 op 5  select_channel  -> login.ts:265
+        #   op 6        channel_auth    -> channel.ts:307/311
+        # A *comparison*, not a mention: the phase is also a member of the `Phase` union type, so
+        # `"select_channel" in the source` is true for any build that merely declares the state.
+        # Verified by injecting a rename in login.ts, which the mention-check let through.
+        compares = re.search(
+            r"(?:phase|phaseName)\s*[!=]==?\s*[\"']" + re.escape(phase) + r"[\"']"
+            r"|[\"']" + re.escape(phase) + r"[\"']\s*[!=]==?\s*(?:session|s|sess)\.phase",
+            ts_blob,
+        )
+        if compares is None:
+            out.append(f"op {op}: oracle gates it on phase {phase!r}, TS never compares that phase")
     return out
 
 

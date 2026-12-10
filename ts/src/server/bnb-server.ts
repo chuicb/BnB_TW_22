@@ -18,7 +18,7 @@ import { sendStageA } from './handshake.ts';
 import { ipToWireU32 } from '../protocol/ip.ts';
 import { UdpRelayHost } from './udp-host.ts';
 import { GameChannels } from './game-channel.ts';
-import { GameAssets } from './assets.ts';
+import { GameAssets, loadSsiPayload } from './assets.ts';
 import type { Session } from './session.ts';
 
 export interface BnbServerConfig {
@@ -364,6 +364,10 @@ export class BnbServer {
       const assets = this.assets;
       this.games = new GameChannels({
         loadMap: (room) => assets.mapByName(room.mapName) ?? assets.mapById(room.mapId),
+        // `esfn.ssd` for S->C 113 part 4 (`emu_server.py:1140`). Loaded once here rather than
+        // per round: the script is immutable, and the reference loads it at startup for the same
+        // reason. `assetRoot` is the same root the lobby resources come from.
+        esfn: cfg.assetRoot === undefined ? null : loadSsiPayload(cfg.assetRoot, 'esfn.ssd'),
         catalog: assets.items,
         bombers: assets.bombers,
         relay: () => (this.udp === null ? null : { ip: ipToWireU32(cfg.redirectIp), port: this.udp.port ?? 0 }),

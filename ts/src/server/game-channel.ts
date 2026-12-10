@@ -165,6 +165,14 @@ export const ROUND_END_LOCKED_OPS: ReadonlySet<number> = new Set([107, 109, 110,
 export interface GameDeps {
   /** Resolve a room's map by id/name, or null when the map cannot be loaded. */
   loadMap(room: Room): MapData | null;
+  /**
+   * The decoded `esfn.ssd` script, for S->C 113 part 4. `null` when the file is missing.
+   *
+   * Optional so the many hand-built `GameDeps` in tests keep compiling; omitting it means the
+   * "no script" branch, which is exactly what every test exercised before because the port
+   * could not produce the other branch at all.
+   */
+  readonly esfn?: Uint8Array | null;
   catalog: ItemCatalog;
   bombers: BomberCatalog;
   /** Relay endpoint advertised in S->C 135, or null to tell clients to go peer-to-peer. */
@@ -459,6 +467,7 @@ export class GameChannels {
         mapName: room.mapName,
         group: room.group,
         f2002: room.f2002,
+        esfn: this.deps.esfn ?? null,
       }, profiles);
       m.session.phase = 'game_loading';
     }
