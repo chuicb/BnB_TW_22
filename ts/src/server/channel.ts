@@ -209,6 +209,22 @@ export class ChannelDispatcher implements Dispatcher {
     return `${account}\u0000${uid}`;
   }
 
+  /**
+   * Count of authenticated, connected sessions in `(world, channel)`.
+   *
+   * The reference computes exactly this before each channel-list rebuild and clamps it to the
+   * channel's capacity (emu_server.py:1205-1215). `lobbyReady` is the gateway's equivalent of
+   * `logged_in`: a session that has not passed C->S 6 has not chosen a world/channel yet and
+   * would otherwise be counted against channel 0 of world 1.
+   */
+  populationOf(world: number, channel: number): number {
+    let n = 0;
+    for (const s of this.sessions) {
+      if (!s.closed && s.lobbyReady && s.world === world && s.channel === channel) n += 1;
+    }
+    return n;
+  }
+
   onOpen(session: Session): void {
     this.sessions.add(session);
     // Stage A is sent by the shared handshake path; the channel role starts in

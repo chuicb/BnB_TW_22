@@ -56,12 +56,29 @@ export interface LoginConfig {
    * path happens to create it first -- the dialog reports success and then login fails.
    */
   readonly ensureAccount?: (account: string) => void;
+  /**
+   * Live count of logged-in, connected sessions in `(world, channel)`.
+   *
+   * Injected rather than computed here because the session roster lives on the server, not on the
+   * login dispatcher, and the reference computes exactly this before each channel-list rebuild.
+   * Omitted means "not tracked"; the roster's static `population` is used unchanged.
+   */
+  readonly populationOf?: (world: number, channel: number) => number;
 }
 
 export interface ChannelEntry {
   readonly name: string;
   readonly world: number;
   readonly capacity: number;
+  /**
+   * Live population, or 0 when the owner does not track it.
+   *
+   * The reference recomputes this on every channel-list rebuild from logged-in, non-closed
+   * sessions bucketed by `(world, channel)` and clamped to `capacity`
+   * (emu_server.py:1205-1215). The number reaches the client in S->C 10 and is what makes the
+   * server-select screen show a channel as busy rather than empty, so a constant 0 is a visible
+   * defect rather than a harmless placeholder.
+   */
   readonly population: number;
 }
 
@@ -258,8 +275,16 @@ export class LoginDispatcher implements Dispatcher {
 
   private sendChannelStatuses(session: Session): void {
     const w = new PacketWriter(10, S2C_MODE).u8(0).u16(this.cfg.channels.length);
+    // `channel` here is the index *within its world* -- the reference derives it with a
+    // per-world counter (`world_seen`), not from the flat roster index, because a channel's
+    // identity in the protocol is `(world, index-within-world)`.
+    const seenInWorld = new Map<number, number>();
     for (const ch of this.cfg.channels) {
-      w.string(ch.name).u8(ch.world).u16(ch.capacity).u16(ch.population);
+      const idx = seenInWorld.get(ch.world) ?? 0;
+      seenInWorld.set(ch.world, idx + 1);
+      const live = this.cfg.populationOf?.(ch.world, idx);
+      const pop = live === undefined ? ch.population : Math.min(ch.capacity, live);
+      w.string(ch.name).u8(ch.world).u16(ch.capacity).u16(pop);
     }
     session.send(w);
 

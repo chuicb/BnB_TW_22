@@ -16,7 +16,7 @@ const ROOT = new URL('../../', import.meta.url).pathname;
 const clients: Client[] = [];
 const servers: BnbServer[] = [];
 
-async function start(): Promise<{ ports: { loginPort: number; channelPort: number } }> {
+async function start(): Promise<{ ports: { loginPort: number; channelPort: number }; server: BnbServer }> {
   const server = new BnbServer({
     host: '127.0.0.1',
     loginPort: 0,
@@ -28,7 +28,7 @@ async function start(): Promise<{ ports: { loginPort: number; channelPort: numbe
     log: () => {},
   });
   servers.push(server);
-  return { ports: await server.start() };
+  return { ports: await server.start(), server };
 }
 
 afterEach(async () => {
@@ -85,4 +85,64 @@ describe('S->C 78 occupant vector', () => {
     expect(count).toBeLessThanOrEqual(12);
     expect(entries.every((e) => e.pageSlot < 12)).toBe(true);
   });
+});
+
+
+describe('S->C 10 channel roster', () => {
+  test('population is live, bucketed per world, and clamped to capacity', async () => {
+    // The reference recomputes population on every channel-list rebuild from logged-in,
+    // non-closed sessions grouped by `(world, channel)` and clamped to the channel's capacity
+    // (emu_server.py:1205-1215). This port hard-coded 0, so the server-select screen showed every
+    // channel as empty however many players were in it -- and, because the admission check is
+    // `population < capacity`, a channel could never actually fill.
+    const { ports, server } = await start();
+
+    // The roster lives on the channel dispatcher, which owns the session set. Query it directly:
+    // the wire form is covered by the packet-shape tests, and driving a second login handshake
+    // just to observe a number the dispatcher already exposes would make this test about the
+    // handshake rather than about the count.
+    const lobby = server.channelDispatcher;
+    expect(lobby.populationOf(1, 0)).toBe(0); // nobody yet -- positive control below
+
+    // `loginToChannel` picks world 1 / channel 0.
+    const first = await loginToChannel(ports, 'popA');
+    clients.push(first);
+    // `lobbyReady` is set by C->S 64, the gateway's equivalent of the reference's `logged_in`:
+    // a session that authenticated but has not entered the lobby is not counted against a
+    // channel.
+    first.send(new PacketWriter(64, 2).u16(0));
+    await first.until(78, 2000).catch(() => null); // S->C 78 is the room page for C->S 64
+
+    expect(lobby.populationOf(1, 0)).toBe(1);
+    // Bucketing, not a global count: a channel nobody joined stays at 0.
+    expect(lobby.populationOf(1, 1)).toBe(0);
+    expect(lobby.populationOf(2, 0)).toBe(0);
+
+    // A second client on the same channel moves the number to 2 ...
+    const second = await loginToChannel(ports, 'popB');
+    clients.push(second);
+    second.send(new PacketWriter(64, 2).u16(0));
+    await second.until(78, 2000).catch(() => null);
+    expect(lobby.populationOf(1, 0)).toBe(2);
+
+    // ... and leaving drops it back, so the count is of *live* sessions rather than of logins.
+    first.end();
+    await Bun.sleep(300);
+    expect(lobby.populationOf(1, 0)).toBe(1);
+  }, 20_000);
+
+  test('the roster advertises capacity 300, the reference default, not 12', async () => {
+    // "12" in this area is the S->C 78 page size (12 rows x 28 bytes), an unrelated concept. The
+    // channel capacity comes from `channel2_*.ssd`, absent here, so both implementations
+    // synthesise it; the reference's synthetic default is 300 (DEFAULT_CHANNEL_CAPACITY).
+    const { ports, server } = await start();
+    const ch = await loginToChannel(ports, 'capProbe');
+    clients.push(ch);
+    // The dispatcher holds the same array it serialises into S->C 10.
+    const roster = (server.channelDispatcher as unknown as {
+      cfg: { channels: readonly { capacity: number }[] };
+    }).cfg.channels;
+    expect(roster.length).toBeGreaterThan(0);
+    for (const c of roster) expect(c.capacity).toBe(300);
+  }, 20_000);
 });

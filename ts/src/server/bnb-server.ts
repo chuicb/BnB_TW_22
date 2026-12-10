@@ -55,11 +55,26 @@ export interface BnbServerConfig {
   readonly log?: (msg: string) => void;
 }
 
+/**
+ * The channel roster's `capacity` is NOT a protocol constant.
+ *
+ * It comes from `channel2_*.ssd`, a file absent from this build, so both implementations
+ * synthesise it. The reference exposes it as `--channel-capacity` with a default of 300
+ * (emu_server.py:352 `DEFAULT_CHANNEL_CAPACITY = 300`), which is what this mirrors -- the value
+ * only gates the admission check in `login.ts:221` (`population < capacity`) and the field in
+ * S->C 4 (`login.ts:262`). S->C 12 carries status words, not capacities.
+ *
+ * An earlier version used 12 here, which silently capped each channel at a dozen concurrent
+ * players: the sixth... twelfth player got in and the thirteenth was refused as "channel full"
+ * with no way for an operator to know why. Nothing in the spec supports 12; the only "12" in
+ * this area is the S->C 78 *page size* (12 rows of 28 bytes), an unrelated concept.
+ */
+const DEFAULT_CHANNEL_CAPACITY = 300;
 const DEFAULT_CHANNELS = [
-  { name: '新手頻道 1', world: 1, capacity: 12 },
-  { name: '新手頻道 2', world: 1, capacity: 12 },
-  { name: '自由頻道 1', world: 2, capacity: 12 },
-  { name: '自由頻道 2', world: 2, capacity: 12 },
+  { name: '新手頻道 1', world: 1, capacity: DEFAULT_CHANNEL_CAPACITY },
+  { name: '新手頻道 2', world: 1, capacity: DEFAULT_CHANNEL_CAPACITY },
+  { name: '自由頻道 1', world: 2, capacity: DEFAULT_CHANNEL_CAPACITY },
+  { name: '自由頻道 2', world: 2, capacity: DEFAULT_CHANNEL_CAPACITY },
 ] as const;
 
 /**
@@ -107,6 +122,10 @@ export class BnbServer {
       // must be read back from the listener rather than assumed from the config.
       redirectPort: cfg.channelPort,
       channels: channels.map((c) => ({ name: c.name, world: c.world, capacity: c.capacity, population: 0 })),
+      // Population is computed live from the channel side's session roster, exactly as the
+      // reference does before every channel-list rebuild (emu_server.py:1205-1215). The static
+      // `population: 0` above is only the fallback when the dispatcher is not reachable.
+      populationOf: (world, channel) => this.channelDispatcher.populationOf(world, channel),
       log: this.log,
       // Registration reserves the row so the id keeps one uid from the moment it is created.
       ensureAccount: (account) => {
