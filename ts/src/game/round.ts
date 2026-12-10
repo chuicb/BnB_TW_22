@@ -29,7 +29,7 @@ import {
   PlayerLoadout, applyPickup, consumeActive, expireStatus, USE_ACTION_REMOTE_BOMB,
   USE_ACTION_DRILL, TYPE_ID_DRILL, type PickupItem, type ShipTable,
 } from './loadout.ts';
-import { planMapDrops, type DropPlan, type ItemCatalog, type PreAssignedItem } from './items.ts';
+import { DIR_NAMES, dirName, planMapDrops, type DropPlan, type ItemCatalog, type PreAssignedItem } from './items.ts';
 import {
   blastDirs as tileBlastDirs,
   directional as tileDirectional,
@@ -560,7 +560,16 @@ export class Round {
       if (!player.loadout.punch && !player.loadout.hasStatus('superman', now)) {
         throw new RoundError('throw needs punch glove or superman');
       }
-      if (throwTo.dir < 0 || throwTo.dir > 3) throw new RoundError('throw direction out of range');
+      if (throwTo.dir < 0 || throwTo.dir > 3) {
+        // Name the value and the legal set. `dirName` is the reader DIR_NAMES never had:
+        // without it the table was a declaration nothing consulted, and this message said only
+        // "out of range" without saying of what -- the client's 3-byte extension is the one
+        // place a direction arrives from outside, so it is the one place worth naming it.
+        throw new RoundError(
+          `throw direction out of range: got ${throwTo.dir} (${dirName(throwTo.dir)}), ` +
+            `legal ${DIR_NAMES.map((n, i) => `${i}=${n}`).join(', ')}`,
+        );
+      }
       if (throwTo.row < 0 || throwTo.row >= this.height ||
           throwTo.col < 0 || throwTo.col >= this.width) {
         throw new RoundError('throw target out of bounds');

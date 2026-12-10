@@ -40,6 +40,40 @@ import { CDAT_XOR_CONST, CRC32_POLY as CDAT_CRC32_POLY } from '../src/game/cdata
 import { smartstreamDecodeInner, smartstreamEncodeInner } from '../src/wire/smartstream.ts';
 import { C2S_MODE, S2C_MODE } from '../src/server/session.ts';
 import { KILL_REACH_PX } from '../src/game/round.ts';
+import { OPCODES, OPCODE_COUNT } from '../src/protocol/opcodes.ts';
+import { DIR_NAMES, dirName } from '../src/game/items.ts';
+import {
+  ITEM_TYPE_IDS,
+  STATUS_FRAME_MS,
+  STATUS_FRAME_SEC,
+  framesToSecondsLabel,
+  TYPE_ID_CP_NIDDLE,
+  TYPE_ID_DART,
+  TYPE_ID_DRILL,
+  TYPE_ID_HOLLOW_BOMB,
+  TYPE_ID_NIDDLE,
+  TYPE_ID_POTION,
+  TYPE_ID_QUESTION_MARK,
+  TYPE_ID_REMOTE_BOMB,
+  TYPE_ID_RESCUE_COIN,
+  TYPE_ID_SHIELD,
+  TYPE_ID_SPRING,
+  USE_ACTION_COUPLE_NEEDLE,
+  USE_ACTION_DART,
+  USE_ACTION_DRILL,
+  USE_ACTION_GROUND_TRAP,
+  USE_ACTION_HOLLOW_BOMB,
+  USE_ACTION_POTION,
+  USE_ACTION_REMOTE_BOMB,
+  USE_ACTION_RESCUE_COIN,
+  USE_ACTION_SELF_NEEDLE,
+  USE_ACTION_SHIELD,
+  USE_ACTION_SKIN_NEEDLE,
+  USE_ACTION_SPRING,
+  USE_ACTIONS,
+  itemTypeName,
+  useActionName,
+} from '../src/game/loadout.ts';
 import { MAX_UDP_PAYLOAD, RELAY_PREFIX_BYTES, udpEncodeFrame } from '../src/wire/udp.ts';
 
 describe('wire constants are the dump literal, not a self-consistent pair', () => {
@@ -136,6 +170,125 @@ describe('format constants, pinned to the spec rather than to a round trip', () 
     expect(() => udpEncodeFrame(new Uint8Array(MAX_UDP_PAYLOAD + 1))).toThrow();
     // The prefix is its own 8 bytes and must be split off before any of the above applies.
     expect(MAX_UDP_PAYLOAD + RELAY_PREFIX_BYTES).toBe(262); // deliberately > 256: different budgets
+  });
+});
+
+describe('the id tables are total, injective, and actually read', () => {
+  /**
+   * The reference's `test_bnb_sim.py:56-80`, ported. Its docstring says why it exists:
+   * "These maps are what make the constant declarations load-bearing: without them the values
+   * were written down and never consulted, so a wrong one changed no behaviour."
+   *
+   * That is exactly the state ts/ was in. Sixteen constants -- seven USE_ACTION_*, six
+   * TYPE_ID_*, DIR_NAMES, OPCODE_COUNT, STATUS_FRAME_SEC -- appeared once in the whole tree,
+   * on their own definition line. `tsc` does not flag an exported constant nobody imports, so
+   * nothing did. A transposed digit in `TYPE_ID_SPRING` would have been invisible forever.
+   */
+  const TYPE_IDS: ReadonlyArray<[string, number]> = [
+    ['DART', TYPE_ID_DART],
+    ['NIDDLE', TYPE_ID_NIDDLE],
+    ['POTION', TYPE_ID_POTION],
+    ['SHIELD', TYPE_ID_SHIELD],
+    ['CP_NIDDLE', TYPE_ID_CP_NIDDLE],
+    ['RESCUE_COIN', TYPE_ID_RESCUE_COIN],
+    ['HOLLOW_BOMB', TYPE_ID_HOLLOW_BOMB],
+    ['SPRING', TYPE_ID_SPRING],
+    ['DRILL', TYPE_ID_DRILL],
+    ['REMOTE_BOMB', TYPE_ID_REMOTE_BOMB],
+    ['QUESTION_MARK', TYPE_ID_QUESTION_MARK],
+  ];
+  const USE_ACTIONS_LIST: ReadonlyArray<[string, number]> = [
+    ['GROUND_TRAP', USE_ACTION_GROUND_TRAP],
+    ['DART', USE_ACTION_DART],
+    ['SELF_NEEDLE', USE_ACTION_SELF_NEEDLE],
+    ['POTION', USE_ACTION_POTION],
+    ['SPRING', USE_ACTION_SPRING],
+    ['DRILL', USE_ACTION_DRILL],
+    ['REMOTE_BOMB', USE_ACTION_REMOTE_BOMB],
+    ['SHIELD', USE_ACTION_SHIELD],
+    ['HOLLOW_BOMB', USE_ACTION_HOLLOW_BOMB],
+    ['COUPLE_NEEDLE', USE_ACTION_COUPLE_NEEDLE],
+    ['SKIN_NEEDLE', USE_ACTION_SKIN_NEEDLE],
+    ['RESCUE_COIN', USE_ACTION_RESCUE_COIN],
+  ];
+
+  test('every TYPE_ID_* constant is in ITEM_TYPE_IDS, under its own name', () => {
+    // The map is keyed by the constant, so a wrong constant carries the map along with it and
+    // the "is it in the table" check stays green -- a sabotage of TYPE_ID_SPRING from 117 to
+    // 171 passed the first version of this test. The literal values have to be pinned
+    // separately; that is the whole point of §130.
+    const EXPECTED: Readonly<Record<string, number>> = {
+      DART: 84, NIDDLE: 86, POTION: 88, SHIELD: 91, CP_NIDDLE: 94, RESCUE_COIN: 106,
+      HOLLOW_BOMB: 114, SPRING: 117, DRILL: 118, REMOTE_BOMB: 119, QUESTION_MARK: 129,
+    };
+    for (const [name, value] of TYPE_IDS) {
+      expect(value).toBe(EXPECTED[name]!);
+    }
+    expect(ITEM_TYPE_IDS.size).toBe(TYPE_IDS.length);
+    expect(new Set(ITEM_TYPE_IDS.values()).size).toBe(TYPE_IDS.length); // injective names
+    for (const [name, value] of TYPE_IDS) {
+      expect(ITEM_TYPE_IDS.get(value)).toBe(name);
+      expect(itemTypeName(value)).toBe(name);
+    }
+    expect(itemTypeName(4242)).toBe('TYPE_4242');
+  });
+
+  test('every USE_ACTION_* constant is in USE_ACTIONS, under its own name', () => {
+    // Pinned by value for the same reason as the TYPE_ID table above.
+    const EXPECTED: Readonly<Record<string, number>> = {
+      GROUND_TRAP: 11, DART: 21, SELF_NEEDLE: 23, POTION: 25, SPRING: 26, DRILL: 27,
+      REMOTE_BOMB: 28, SHIELD: 29, HOLLOW_BOMB: 33, COUPLE_NEEDLE: 45, SKIN_NEEDLE: 46,
+      RESCUE_COIN: 47,
+    };
+    for (const [name, value] of USE_ACTIONS_LIST) {
+      expect(value).toBe(EXPECTED[name]!);
+    }
+    expect(USE_ACTIONS.size).toBe(USE_ACTIONS_LIST.length);
+    expect(new Set(USE_ACTIONS.values()).size).toBe(USE_ACTIONS_LIST.length);
+    for (const [name, value] of USE_ACTIONS_LIST) {
+      expect(USE_ACTIONS.get(value)).toBe(name);
+      expect(useActionName(value)).toBe(name);
+    }
+    expect(useActionName(999)).toBe('ACT_999');
+  });
+
+  test('the two namespaces collide numerically and must never be compared', () => {
+    // The reference calls this out explicitly (test_bnb_sim.py:107): 21 is DART as a use
+    // action and QUESTION_MARK-ish as a pickup effect, and TYPE/ACTION tables share numbers
+    // too. A joined map would silently answer the wrong question.
+    expect(useActionName(21)).toBe('DART');
+    expect(itemTypeName(21)).toBe('TYPE_21'); // not a type id at all
+    // And the same number means different things, so the maps must stay separate.
+    expect(USE_ACTIONS.has(84)).toBe(false); // 84 is a *type* id, not an action
+    expect(ITEM_TYPE_IDS.has(11)).toBe(false); // 11 is an *action* (ground trap)
+  });
+
+  test('the three former orphans are derived or read, not merely declared', () => {
+    // All three used to appear exactly once in the tree, on their own definition line.
+    // OPCODE_COUNT is now derived from the table it counts, so it cannot drift from it.
+    expect(OPCODE_COUNT).toBe(OPCODES.length);
+    expect(OPCODE_COUNT).toBe(299);
+    // STATUS_FRAME_SEC is a read-only view with one reader (framesToSecondsLabel, for logs).
+    // It must never feed the millisecond arithmetic: `60 / 1000 * 1000` is 59.99999999999999,
+    // and routing setStatus through it moved a 244-frame deadline to 15639.999999999998 ms.
+    // Found by round.test.ts:1055 during §131 and reverted, so this test pins the trap.
+    expect(STATUS_FRAME_SEC).toBe(STATUS_FRAME_MS / 1000);
+    // The trap is precise, and it is *not* in `SEC * 1000` -- 0.06 * 1000 is exactly 60. It is
+    // in `frames * SEC * 1000`, where the multiplication order decides the rounding:
+    // 244 * 0.06 * 1000 = 14639.999999999998 while 244 * 60 = 14640.
+    expect(STATUS_FRAME_SEC * 1000).toBe(STATUS_FRAME_MS);
+    expect(244 * STATUS_FRAME_SEC * 1000).not.toBe(244 * STATUS_FRAME_MS);
+    expect(244 * STATUS_FRAME_SEC * 1000).toBe(14639.999999999998);
+    // Which is why setStatus keeps the integer form, and this view stays logging-only.
+    expect(framesToSecondsLabel(244)).toBe(14.639999999999999); // exact observed value
+    expect(framesToSecondsLabel(244)).toBeCloseTo(14.64, 10);   // and the intent
+    // DIR_NAMES has a reader: dirName(). Pin both the table and the accessor's fallback.
+    expect(DIR_NAMES.length).toBe(4);
+    expect(DIR_NAMES[0]).toBe('Left');
+    expect(DIR_NAMES[3]).toBe('Down');
+    for (let i = 0; i < 4; i++) expect(dirName(i)).toBe(DIR_NAMES[i]!);
+    expect(dirName(4)).toBe('DIR_4');
+    expect(dirName(-1)).toBe('DIR_-1'); // out of range is named, not silently clamped
   });
 });
 

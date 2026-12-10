@@ -636,6 +636,44 @@ def section_phantom_test_refs() -> list[str]:
     return out
 
 
+def section_dead_constants() -> list[str]:
+    """Module-level constants in ts/src that nothing in ts/src ever reads.
+
+    `audit_constants.py` does this for `server/*.py` and has printed "0 constants defined but
+    never read" for many rounds. It sets `SERVER = ROOT/server` and never looks at `ts/`, so
+    that zero said nothing about the port. §131 measured it: sixteen of 155 constants in
+    `ts/src` appear exactly once in the tree, on their own definition line.
+
+    Why it matters more than an unused local: `tsc` does not flag an exported constant nobody
+    imports, so a transposed digit in `TYPE_ID_SPRING` changes nothing observable and fails
+    nothing. Six of the sixteen were `TYPE_ID_*` and seven `USE_ACTION_*` -- the item id
+    tables, where a wrong number is a gameplay bug that no round-trip can see.
+
+    Counting rule: an occurrence only counts if it is not on a `const NAME` definition line and
+    not inside a comment. Comments are stripped first, because the pattern this project keeps
+    hitting is a name that is *mentioned* in prose and never read in code.
+    """
+    bodies: list[tuple[str, str]] = []
+    for f in sorted((ROOT / "ts/src").rglob("*.ts")):
+        raw = f.read_text(encoding="utf-8")
+        code = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+        code = re.sub(r"//[^\n]*", "", code)
+        bodies.append((str(f.relative_to(ROOT)), code))
+
+    defs: list[tuple[str, str]] = []
+    for path, code in bodies:
+        for m in re.finditer(r"^(?:export )?const ([A-Z][A-Z0-9_]+)\s*(?::[^=]+)?=", code, re.M):
+            defs.append((m.group(1), path))
+
+    whole = "\n".join(code for _, code in bodies)
+    out: list[str] = []
+    for name, path in defs:
+        # One occurrence is the definition itself; anything above that is a read.
+        if len(re.findall(r"\b" + re.escape(name) + r"\b", whole)) <= 1:
+            out.append(f"{path}: {name} is defined and never read anywhere in ts/src")
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -650,6 +688,7 @@ SECTIONS = {
     "c2s-dispatch-parity": section_c2s_dispatch_parity,
     "s2c-emit-parity": section_s2c_emit_parity,
     "phantom-test-refs": section_phantom_test_refs,
+    "dead-constants": section_dead_constants,
 }
 
 

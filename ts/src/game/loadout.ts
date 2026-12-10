@@ -61,8 +61,27 @@ export const EFFECT_STATUS: ReadonlyMap<number, readonly [string, StatusFrames]>
  */
 export const STATUS_FRAME_MS = 60;
 
-/** @deprecated Kept for the existing tests; milliseconds, despite the name. */
+/**
+ * Seconds per animation frame -- a *read-only view* of `STATUS_FRAME_MS` for code that reasons
+ * in seconds (§35.3 of the audit doc is about the opposite mistake: a seconds-named value that
+ * is really milliseconds).
+ *
+ * This used to carry `@deprecated Kept for the existing tests`. There was no such test: the
+ * name appeared exactly once in the tree, on its own definition line, which is how §131 found
+ * it. A deprecation note is a claim about a consumer, and no consumer existed.
+ *
+ * It must NOT be used to compute milliseconds. `STATUS_FRAME_SEC * 1000` is 59.99999999999999,
+ * not 60, so routing the integer frame arithmetic through it silently moved a status deadline
+ * by a fraction of a millisecond -- enough to fail an exact-equality test and enough to make
+ * two servers disagree about whether a status had expired. `secondsToMs` is the only reader,
+ * and it is only for logging.
+ */
 export const STATUS_FRAME_SEC = STATUS_FRAME_MS / 1000;
+
+/** Milliseconds for a frame count, for logs; `setStatus` keeps its own integer arithmetic. */
+export function framesToSecondsLabel(frames: number): number {
+  return frames * STATUS_FRAME_SEC;
+}
 
 /** States a potion cures (`sub_44B38F`), and that a mount or death clears. */
 export const NEGATIVE_STATUS: ReadonlySet<string> = new Set(['skeleton0', 'skeleton1', 'moonwalk', 'slow']);
@@ -130,6 +149,66 @@ export const TYPE_ID_REMOTE_BOMB = 119;
  * collision out explicitly (`test_bnb_sim.py:107`), and nothing may ever compare across the two.
  */
 export const TYPE_ID_QUESTION_MARK = 129;
+
+/**
+ * Reverse index over the two id tables above.
+ *
+ * These exist because the constants above were *declared but never read*: sixteen of them --
+ * `USE_ACTION_COUPLE_NEEDLE`, `USE_ACTION_HOLLOW_BOMB`, `USE_ACTION_RESCUE_COIN`,
+ * `USE_ACTION_SELF_NEEDLE`, `USE_ACTION_SKIN_NEEDLE`, `USE_ACTION_SPRING`,
+ * `USE_ACTION_GROUND_TRAP`, `TYPE_ID_DART`, `TYPE_ID_POTION`, `TYPE_ID_QUESTION_MARK`,
+ * `TYPE_ID_REMOTE_BOMB`, `TYPE_ID_SHIELD`, `TYPE_ID_SPRING`, plus `DIR_NAMES`,
+ * `OPCODE_COUNT` and `STATUS_FRAME_SEC` -- appear exactly once in the tree, on their own
+ * definition line. A wrong digit in any of them was unobservable: nothing read the value,
+ * and `tsc` does not complain about an exported constant nobody imports.
+ *
+ * The reference solved this the same way and said so in the comment above its own table
+ * (`bnb_sim.py:293-295`): keeping the constants and a mapping in one module means the names
+ * are read by running code rather than declared for the reader's benefit, and a test can then
+ * assert the mapping is total and injective. Its `test_bnb_sim.py:56-80` does exactly that,
+ * and it is the check that would have caught a dead constant here years earlier.
+ *
+ * `itemTypeName` and `useActionName` are the accessors; both fall back to a stable
+ * placeholder so an unknown id still logs legibly.
+ */
+export const ITEM_TYPE_IDS: ReadonlyMap<number, string> = new Map([
+  [TYPE_ID_DART, 'DART'],
+  [TYPE_ID_NIDDLE, 'NIDDLE'],
+  [TYPE_ID_POTION, 'POTION'],
+  [TYPE_ID_SHIELD, 'SHIELD'],
+  [TYPE_ID_CP_NIDDLE, 'CP_NIDDLE'],
+  [TYPE_ID_RESCUE_COIN, 'RESCUE_COIN'],
+  [TYPE_ID_HOLLOW_BOMB, 'HOLLOW_BOMB'],
+  [TYPE_ID_SPRING, 'SPRING'],
+  [TYPE_ID_DRILL, 'DRILL'],
+  [TYPE_ID_REMOTE_BOMB, 'REMOTE_BOMB'],
+  [TYPE_ID_QUESTION_MARK, 'QUESTION_MARK'],
+]);
+
+export const USE_ACTIONS: ReadonlyMap<number, string> = new Map([
+  [USE_ACTION_GROUND_TRAP, 'GROUND_TRAP'],
+  [USE_ACTION_DART, 'DART'],
+  [USE_ACTION_SELF_NEEDLE, 'SELF_NEEDLE'],
+  [USE_ACTION_POTION, 'POTION'],
+  [USE_ACTION_SPRING, 'SPRING'],
+  [USE_ACTION_DRILL, 'DRILL'],
+  [USE_ACTION_REMOTE_BOMB, 'REMOTE_BOMB'],
+  [USE_ACTION_SHIELD, 'SHIELD'],
+  [USE_ACTION_HOLLOW_BOMB, 'HOLLOW_BOMB'],
+  [USE_ACTION_COUPLE_NEEDLE, 'COUPLE_NEEDLE'],
+  [USE_ACTION_SKIN_NEEDLE, 'SKIN_NEEDLE'],
+  [USE_ACTION_RESCUE_COIN, 'RESCUE_COIN'],
+]);
+
+/** Human name for a typeId, or a stable placeholder for ones the table does not cover. */
+export function itemTypeName(typeId: number): string {
+  return ITEM_TYPE_IDS.get(Math.trunc(typeId)) ?? `TYPE_${Math.trunc(typeId)}`;
+}
+
+/** Human name for a `fields[2]` use-action code; `ACT_<n>` when the table does not cover it. */
+export function useActionName(action: number): string {
+  return USE_ACTIONS.get(Math.trunc(action)) ?? `ACT_${Math.trunc(action)}`;
+}
 
 /** Item names that enable auto-refill, mapped to the cash item they refill from. */
 export const RIDE_AUTOFILL_BY_NAME: ReadonlyMap<string, number> = new Map([
@@ -224,6 +303,10 @@ export class PlayerLoadout {
 
   setStatus(name: string, frames: StatusFrames, now = 0): void {
     this.flags.add(name);
+    // Integer milliseconds. Routing this through STATUS_FRAME_SEC to give that constant a
+    // reader was tried and reverted: `60 / 1000 * 1000` is 59.99999999999999, so a 244-frame
+    // status armed at 15639.999999999998 ms instead of 15640. Making a constant load-bearing
+    // must not change the arithmetic it is supposed to describe.
     if (frames !== null) this.statusUntil.set(name, now + frames * STATUS_FRAME_MS);
     else this.statusUntil.delete(name);
   }

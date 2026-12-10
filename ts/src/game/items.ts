@@ -28,6 +28,18 @@ export const GAME_DIRS: ReadonlyArray<readonly [number, number]> = [
 ];
 export const DIR_NAMES = ['Left', 'Up', 'Right', 'Down'] as const;
 
+/**
+ * Direction index (bits 0..3 of a movement/throw word) -> name, or `DIR_<n>` when out of range.
+ *
+ * `DIR_NAMES` was defined and never read for as long as it existed, so a wrong entry changed
+ * nothing. This accessor is its reader: the dir/col/row diagnostics in the round code log
+ * through it, which both makes the table load-bearing and makes those logs legible.
+ */
+export function dirName(dir: number): string {
+  const i = Math.trunc(dir);
+  return DIR_NAMES[i] ?? `DIR_${i}`;
+}
+
 export const LCG_MUL = 214013;
 export const LCG_ADD = 2531011;
 export const DROP_TABLE_SIZE = 0x7fff;
