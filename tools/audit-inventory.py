@@ -129,8 +129,31 @@ def section_declared_scripts() -> list[str]:
     return problems
 
 
+def section_per_world_index() -> list[str]:
+    """Places that use a channel index against the flat roster.
+
+    `channel` in the protocol is an index *within a world* (`emu_server.py:1593`
+    `u32 channelIndexInWorld`). `cfg.channels` is a flat list with a `world` field, so
+    `channels[i]` is only the right entry for world 1. Every such site needs a per-world walk
+    (`channel_entry` / `channelTitle`).
+
+    §117 found three: the C->S 5 admission check (made every world-2 channel unjoinable), S->C 16
+    (`:2201`, told a 自由頻道 player they were in a 新手頻道), and the whisper target title
+    (`:555`). A grep, not a proof: an entry is a hypothesis to read.
+    """
+    out: list[str] = []
+    for path, src in ts_sources():
+        if "wire/" in str(path):
+            continue
+        for m in re.finditer(r"cfg\.channels\[([^\]]{1,40})\]", src):
+            line = src[: m.start()].count("\n") + 1
+            out.append(f"{path.relative_to(ROOT)}:{line} cfg.channels[{m.group(1)}]")
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
+    "per-world-index": section_per_world_index,
     "oracle-constants": section_oracle_constants,
     "oracle-attrs": section_oracle_attrs,
     "unsigned-widths": section_unsigned_widths,

@@ -552,7 +552,10 @@ export class ChannelDispatcher implements Dispatcher {
         whereIs(session, {
           nick: target.nick,
           world: target.world,
-          channelTitle: this.cfg.channels[target.channel]?.name ?? '',
+          // Per-world, like `channelTitle` below: `target.channel` is an index within
+          // `target.world`, so indexing the flat roster names the wrong channel for every
+          // world but the first.
+          channelTitle: this.channelTitle(target.world, target.channel),
           where,
         });
         return;
@@ -2198,10 +2201,12 @@ export class ChannelDispatcher implements Dispatcher {
   }
 
   private sendLobbyEnterInfo(session: Session): void {
-    const channel = this.cfg.channels[session.channel];
+    // `session.channel` is an index *within* `session.world` (C->S 5's `channelIndexInWorld`),
+    // so this must go through the per-world walk. Indexing the flat roster told a player who
+    // had just entered 自由頻道 2 that they were in 新手頻道 2 -- a channel on the other world.
     lobbyEnterInfo(session, {
       world: session.world,
-      channelTitle: channel?.name ?? '',
+      channelTitle: this.channelTitle(session.world, session.channel),
       fxVersion: this.cfg.lobbyResources?.fxstock.version ?? 0,
       stringTableVersion: this.cfg.lobbyResources?.stringtable.version ?? 0,
       packageMapVersion: this.cfg.lobbyResources?.packagemap.version ?? 0,

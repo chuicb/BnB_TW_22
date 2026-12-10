@@ -32,7 +32,7 @@ async function start(extra: { allowSolo?: boolean } = {}): Promise<{ loginPort: 
     loginPort: 0,
     channelPort: 0,
     redirectIp: '127.0.0.1',
-    defaultMapId: 0,
+    defaultMapId: 298,
     defaultMapName: 'Village00',
     // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
     // for that, so they opt in explicitly (see ChannelConfig.autoStart).
@@ -143,7 +143,11 @@ describe('match start', () => {
     // payload with a DataView silently yields ciphertext that still looks like plausible
     // numbers -- 0x5A69 instead of 0, in this case.
     const r109 = new PacketReader(p109.payload, 3);
-    expect(r109.u16()).toBe(0);
+    // 298 = Village00. This used to assert 0, because the fixture passed `defaultMapId: 0` with
+    // `defaultMapName: 'Village00'` -- and id 0 is Bonus01. The name was what the simulation
+    // loaded (`loadMap` resolves by name first), so the room ran Village00 while telling the
+    // client map 0. §117 makes the name derive from the id, so the id here is the real one.
+    expect(r109.u16()).toBe(298);
     expect(r109.u32()).toBe(0);
     const { pkt: p113 } = await cli.until(113);
     // Map load carries the item seed and the map name; both must be present or the client
@@ -260,7 +264,9 @@ describe('match start', () => {
     // After the table: u32 itemSeed, u16 mapId, str mapName, u32 group, u8 f2002, u8 f2041,
     // u8 n = 8, then 8 x 9 bytes of spawn tuples, then u8 hasEsfn.
     r.u32();
-    expect(r.u16()).toBe(0); // mapId
+    // The id and the name must name the same map: 298 is Village00. These two fields going to
+    // the client with different answers is precisely the drift §117 fixed.
+    expect(r.u16()).toBe(298); // mapId
     expect(r.string()).toBe('Village00');
     r.u32();
     r.u8(); r.u8();
@@ -301,7 +307,7 @@ describe('match start', () => {
       loginPort: 0,
       channelPort: 0,
       redirectIp: '127.0.0.1',
-      defaultMapId: 0,
+      defaultMapId: 298,
       defaultMapName: 'Village00',
       // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
       // for that, so they opt in explicitly (see ChannelConfig.autoStart).
@@ -1603,7 +1609,7 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
       channelPort: 0,
       udpPort: 0,
       redirectIp: '127.0.0.1',
-      defaultMapId: 0,
+      defaultMapId: 298,
       defaultMapName: 'Village00',
       // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
       // for that, so they opt in explicitly (see ChannelConfig.autoStart).

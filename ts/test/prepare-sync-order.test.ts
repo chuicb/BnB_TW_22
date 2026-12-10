@@ -26,7 +26,7 @@ async function start(): Promise<{ server: BnbServer; ports: { loginPort: number;
     loginPort: 0,
     channelPort: 0,
     redirectIp: '127.0.0.1',
-    defaultMapId: 0,
+    defaultMapId: 298,
     defaultMapName: 'Village00',
     // Existing suites drive the room with C->S 86 alone; the reference needs --auto-start
     // for that, so they opt in explicitly (see ChannelConfig.autoStart).

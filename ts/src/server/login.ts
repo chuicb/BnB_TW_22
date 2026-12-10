@@ -235,8 +235,31 @@ export class LoginDispatcher implements Dispatcher {
         // Pick world/channel: u8 world, u32 channel index within that world.
         const world = r.u8();
         const channel = r.u32();
-        const entry = this.cfg.channels[channel];
-        const ok = entry !== undefined && entry.world === world && entry.population < entry.capacity;
+        // `channel` is the index *within its world*, not into the flat roster
+        // (emu_server.py:1593 "u32 channelIndexInWorld", resolved by `channel_entry` at
+        // :1219-1227).
+        //
+        // Indexing the flat array here made every channel of world 2+ unreachable: with the
+        // default roster (`[w1c0, w1c1, w2c0, w2c1]`), world 2 channel 0 looked up entry 0 --
+        // a world-1 channel -- failed the `world` comparison and was refused with code 0. The
+        // client reported "cannot connect" for the whole 自由頻道 group, so half the roster
+        // could not be joined at all.
+        const entry = this.channelEntry(world, channel);
+        // Gate on the *live* count, not on `entry.population`.
+        //
+        // `entry.population` is the roster's static field and is 0 in every real configuration,
+        // so this check could never fire: with `--channel-capacity 1` two players were both let
+        // into the same channel, and the client was simultaneously shown a live population from
+        // S->C 10 (`populationFor` below). Two different answers to "how full is this channel".
+        //
+        // `emu_server.py:1599-1601` reads `ch["population"]`, but there that field IS the live
+        // count -- `_refresh_channels` recomputes it from `channel_sessions` before every C->S 5
+        // (:1204-1216). This port keeps the static and live values separate, so the gate has to
+        // ask the same question the display asks.
+        const live = entry === undefined
+          ? 0
+          : this.populationFor(world, channel, entry.capacity, entry.population);
+        const ok = entry !== undefined && live < entry.capacity;
         // code 1 = success; anything outside REDIRECT_ERROR_CODES is treated as a success
         // code by the client, so the redirect fields must be appended only when it is one.
         const code = ok ? 1 : 0;
@@ -341,6 +364,23 @@ export class LoginDispatcher implements Dispatcher {
     const s = new PacketWriter(12, S2C_MODE).u16(this.cfg.channels.length);
     for (let i = 0; i < this.cfg.channels.length; i += 1) s.u16(CHANNEL_MODE_NORMAL & 0xff);
     session.send(s);
+  }
+
+  /**
+   * Resolve `(world, index-within-world)` to a roster entry.
+   *
+   * Mirrors `emu_server.py:1219-1227` (`channel_entry`). Deliberately the same walk as
+   * `ChannelDispatcher.channelTitle`, because a roster where the two disagree would name a
+   * channel one thing in S->C 16 and admit a different one in S->C 7.
+   */
+  private channelEntry(world: number, channel: number): ChannelEntry | undefined {
+    let seen = 0;
+    for (const entry of this.cfg.channels) {
+      if (entry.world !== world) continue;
+      if (seen === channel) return entry;
+      seen += 1;
+    }
+    return undefined;
   }
 
   /**

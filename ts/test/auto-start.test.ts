@@ -34,7 +34,7 @@ function make(extra: { autoStart?: boolean } = {}): Promise<{ loginPort: number;
     loginPort: 0,
     channelPort: 0,
     redirectIp: '127.0.0.1',
-    defaultMapId: 0,
+    defaultMapId: 298,
     defaultMapName: 'Village00',
     assetRoot: ROOT,
     allowSolo: true,

@@ -37,6 +37,21 @@ export interface BnbServerConfig {
    */
   readonly channelStatuses?: readonly number[];
   readonly defaultMapId?: number;
+  /**
+   * The default map's name. **Derived from `defaultMapId`, never independent of it.**
+   *
+   * The reference has no `--map-name`: `:1139` is
+   * `self.default_map_name = valid_ids.get(self.default_map_id, "")`, i.e. the name is a lookup
+   * of the id. Every later assignment likewise writes the pair together from the table
+   * (`:1386-1387`, `:2221-2222`).
+   *
+   * This port used to accept the two as *independent* config fields, so a caller could pass
+   * `defaultMapId: 0, defaultMapName: 'Village00'` and every room would carry id 0 (`Bonus01`)
+   * while the simulation ran Village00 -- and S->C 113 writes both fields, so the client was told
+   * two different maps. 28 test files did exactly that. The name is now always taken from the
+   * resolved id; a caller-supplied name that disagrees is reported rather than silently used, so
+   * the drift cannot come back.
+   */
   readonly defaultMapName?: string;
   /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
   readonly udpPort?: number;
@@ -262,7 +277,19 @@ export class BnbServer {
       channels,
       autoStart: cfg.autoStart ?? false,
       defaultMapId: defaultMap.id,
-      defaultMapName: cfg.defaultMapName ?? defaultMap.name,
+      // Always the table's name for the id that was actually resolved. A caller-supplied name is
+      // checked, not obeyed: see `defaultMapName`'s doc for the drift this prevents.
+      defaultMapName: (() => {
+        const derived = defaultMap.name;
+        const given = cfg.defaultMapName;
+        if (given !== undefined && given !== derived) {
+          this.log(
+            `[config] defaultMapName ${JSON.stringify(given)} disagrees with defaultMapId ${defaultMap.id} ` +
+              `(which is ${JSON.stringify(derived)}); using the table's name`,
+          );
+        }
+        return derived;
+      })(),
       // S->C 50 publishes one entry per map; without the real count the chief's map-select
       // dialog offers a single choice.
       mapCount: this.assets?.mapCount ?? 1,

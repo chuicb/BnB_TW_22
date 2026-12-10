@@ -297,8 +297,12 @@ describe('channel selection', () => {
     client.send(new PacketWriter(0, 2).u32(0).u32(0).u32(0).u32(0));
     for (let i = 0; i < 4; i++) await client.next(3, false);
 
-    // channel 0 is world 1, so asking for it under world 2 must not redirect.
-    client.send(new PacketWriter(5, 2).u8(2).u32(0));
+    // The channel index is per-world (`emu_server.py:1593` "u32 channelIndexInWorld"), so
+    // "world 2, channel 0" is a real channel -- the first 自由頻道 -- not a mismatch. This test
+    // used to assert it was refused, which was true only because the handler indexed the flat
+    // roster; that made every world-2 channel unjoinable. A genuine mismatch is an index past
+    // the end of *that* world's list.
+    client.send(new PacketWriter(5, 2).u8(2).u32(9));
     const pkt = await client.next(3, false);
     expect(new PacketReader(pkt.payload, 3).u8()).toBe(0);
     client.end();
