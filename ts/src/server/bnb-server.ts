@@ -374,6 +374,13 @@ export class BnbServer {
         now: () => Date.now(),
         schedule: (fn, ms) => {
           const handle = setTimeout(fn, ms);
+          // `unref`, exactly like the lobby scroller's `schedule` above. This one is the *round*
+          // scheduler, and its longest delay is `ROUND_END_DELAY_MS` (4 s), so a `stop()` during a
+          // decided round left the process alive for up to four seconds afterwards: measured with
+          // a probe that armed the timer, called stop() and then simply returned -- stop() finished
+          // at 132 ms, the process exited at 4132 ms. A CLI that ends a match and shuts down hangs
+          // on its own result animation.
+          handle.unref?.();
           return { cancel: () => clearTimeout(handle) };
         },
         // A finished round has to hand the client back to the prepare stage. Both of these live on

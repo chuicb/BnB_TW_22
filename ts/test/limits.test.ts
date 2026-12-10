@@ -151,3 +151,50 @@ describe('chat token bucket', () => {
     expect(allowed).toBe(5);
   });
 });
+
+
+/**
+ * A pending timer must not keep the process alive after `stop()`.
+ *
+ * This can only be observed from *outside* the test process -- inside it, Bun's `hasRef()` on a
+ * scheduled timeout does not change when `unref` is removed, so an in-process assertion passes
+ * either way (verified by reverting the fix: still green). What is observable is how long a real
+ * child process takes to exit after calling `stop()`.
+ *
+ * The defect: the round scheduler's longest delay is `ROUND_END_DELAY_MS` (4 s), and unlike the
+ * lobby scheduler's it did not `unref`. A `stop()` during a decided round left the process alive
+ * for the remainder of that animation -- stop() at 132 ms, exit at 4132 ms. A CLI that ends a
+ * match and shuts down hung on its own result delay.
+ */
+describe('a pending timer does not outlive stop()', () => {
+  test('the process exits promptly after stop() with a 4 s round timer armed', async () => {
+    const script = `
+      import { BnbServer } from ${JSON.stringify(
+        new URL('../src/server/bnb-server.ts', import.meta.url).pathname,
+      )};
+      const server = new BnbServer({
+        host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
+        defaultMapId: 298, defaultMapName: 'Village00', allowSolo: true,
+        assetRoot: ${JSON.stringify(new URL('../../', import.meta.url).pathname)}, log: () => {},
+      });
+      await server.start();
+      // The round scheduler, with its real maximum delay, armed and never cancelled.
+      server.games.deps.schedule(() => {}, 4000);
+      await server.stop();
+      console.log('STOPPED');
+      // No process.exit(): the runtime must be able to leave on its own.
+    `;
+    const started = Date.now();
+    const proc = Bun.spawn(['bun', 'run', '-'], {
+      stdin: new TextEncoder().encode(script),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const exitCode = await proc.exited;
+    const elapsed = Date.now() - started;
+    expect(exitCode).toBe(0);
+    // Four seconds is the timer; a process held open by it takes >4000 ms. The bound is loose
+    // enough for spawn cost (a bare `bun run` of this script is ~250 ms) and far below 4000.
+    expect(elapsed).toBeLessThan(3000);
+  }, 30_000);
+});
