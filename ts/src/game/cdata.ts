@@ -129,12 +129,4 @@ export class LEReader {
   rawStr(): Uint8Array {
     return this.take(this.u32());
   }
-
-  /** Length-prefixed string, truncated at the first NUL. */
-  cpStr(): string {
-    const b = this.rawStr();
-    const nul = b.indexOf(0);
-    const body = nul < 0 ? b : b.subarray(0, nul);
-    return new TextDecoder('big5', { fatal: false }).decode(body);
-  }
 }

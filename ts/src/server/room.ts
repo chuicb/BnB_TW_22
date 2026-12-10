@@ -203,10 +203,6 @@ export class Room {
   }
 
   /** Members in a team, for the end-of-round survivor check. */
-  teamOf(slot: number): number {
-    const member = this.members.get(slot);
-    return member === undefined ? -1 : member.team;
-  }
 }
 
 /**

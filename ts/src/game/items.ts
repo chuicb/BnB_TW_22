@@ -220,9 +220,6 @@ export class BomberCatalog {
     return this.rows.length;
   }
 
-  byNameLookup(name: string): BomberAttr | undefined {
-    return this.byName.get(name.toLowerCase());
-  }
 
   isValidCharId(charId: number): boolean {
     return charId >= 0 && charId < this.rows.length;
