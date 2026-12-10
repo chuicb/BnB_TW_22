@@ -82,6 +82,39 @@ const DEFAULT_CHANNELS = [
  * against the client's 30 Hz simulation but enough for the two things the server owns: bomb fuses
  * and bubble timeouts. Events are broadcast when they happen, so no cadence is imposed on them.
  */
+/**
+ * The default map, resolved the way the reference resolves it (emu_server.py:1128-1141).
+ *
+ * An explicit `--map-id` wins if that id exists. Otherwise the reference falls back to
+ * `DEFAULT_MAP_ID` (298, Village00 -- the FFA map the spec's worked examples and the self-test
+ * harness assume), then to the lowest loaded id, then to 0 when nothing loaded. TS used to
+ * hardcode `?? 0`, which silently picked map 0 (`Bonus01`, a bonus-round map) for every default
+ * room. The name is always derived from the table for the id actually chosen, never a second
+ * literal, so id and name cannot drift apart -- the reference says this explicitly.
+ *
+ * Exported so the fallback chain is testable without opening a socket.
+ */
+export function resolveDefaultMap(
+  requested: number | undefined,
+  assets: { names(): readonly string[] } | null | undefined,
+): { id: number; name: string } {
+  const names = assets === null || assets === undefined ? [] : assets.names();
+  const exists = (id: number): boolean => id >= 0 && id < names.length;
+  let id: number;
+  if (requested !== undefined && exists(requested)) id = requested;
+  else if (exists(DEFAULT_MAP_ID)) id = DEFAULT_MAP_ID;
+  else if (names.length > 0) id = 0;
+  else id = requested ?? 0;
+  return { id, name: names[id] ?? '' };
+}
+
+/**
+ * The reference's `DEFAULT_MAP_ID` (emu_server.py:347): 298 == `Village00`, the FFA map the
+ * spec's worked examples and the self-test harness assume. Kept as a named constant rather
+ * than an inline literal so the fallback chain reads the way the reference does.
+ */
+export const DEFAULT_MAP_ID = 298;
+
 export const WORLD_TICK_MS = 50;
 
 export class BnbServer {
@@ -174,6 +207,7 @@ export class BnbServer {
     const mapNameById = assets === null || assets === undefined
       ? undefined
       : (mapId: number): string | undefined => assets.names()[mapId];
+    const defaultMap = resolveDefaultMap(cfg.defaultMapId, assets);
     const mapIdByName = assets === null || assets === undefined
       ? undefined
       // The archive's `Map/` entries are in id order, so the index is the id. Strip the `.i16`
@@ -187,8 +221,8 @@ export class BnbServer {
       redirectIp: cfg.redirectIp,
       redirectPort: cfg.channelPort,
       channels,
-      defaultMapId: cfg.defaultMapId ?? 0,
-      defaultMapName: cfg.defaultMapName ?? '',
+      defaultMapId: defaultMap.id,
+      defaultMapName: cfg.defaultMapName ?? defaultMap.name,
       // S->C 50 publishes one entry per map; without the real count the chief's map-select
       // dialog offers a single choice.
       mapCount: this.assets?.mapCount ?? 1,

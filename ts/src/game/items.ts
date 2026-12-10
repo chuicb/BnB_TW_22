@@ -209,11 +209,9 @@ export interface BomberAttr {
 
 export class BomberCatalog {
   readonly rows: readonly BomberAttr[];
-  private readonly byName = new Map<string, BomberAttr>();
 
   constructor(rows: readonly BomberAttr[]) {
     this.rows = rows;
-    for (const r of rows) this.byName.set(r.name.toLowerCase(), r);
   }
 
   get size(): number {
