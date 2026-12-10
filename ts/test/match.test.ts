@@ -1794,9 +1794,15 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
     guest.end();
   });
 
-  test('146 is acknowledged without ever emitting S->C 146', async () => {
-    // S->C 146 is Game_MapObjectState, not a timebomb ack. Sending it back would move a map
-    // object to a nonsense cell.
+  test('146 is logged and dropped, with no reply of any kind', async () => {
+    // S->C 146 is Game_MapObjectState (`u8 slot|flags, u8 row, u8 col`), not a timebomb ack:
+    // sending it back would move a map object to a nonsense cell. There is no other reply
+    // either -- the reference answers nothing (emu_server.py:1903-1910).
+    //
+    // The title used to say "is acknowledged", which is the opposite of what it asserts and of
+    // what the handler does; combined with a comment in `channel.ts` promising "C->S 146's own
+    // 2-byte form" as the reply, the pair read as if an acknowledgement existed and was simply
+    // not implemented here. §128 fixed both.
     const { chief, guest } = await startedPair('f146');
     guest.send(new PacketWriter(146, 2).u8(3));
     for (const cli of [chief, guest]) {

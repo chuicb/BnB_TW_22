@@ -1093,12 +1093,22 @@ export class ChannelDispatcher implements Dispatcher {
         return;
       }
       case 146: {
-        // Timebomb event command. This server does not host the event, so nothing is applied --
-        // but the client stays in a waiting state until it is answered. S->C 146 is
-        // Game_MapObjectState (u8 slot|flags, u8 row, u8 col), a different packet entirely and
-        // NOT a valid acknowledgement, so the reply is C->S 146's own 2-byte form.
+        // C->S 146 PTimebombClient (`u8 cmd, ...`, six variants in the spec's layout table).
+        //
+        // Nothing is applied and **nothing is sent back**, because there is no reply to send:
+        // S->C 146 is `Game_MapObjectState` (`u8 slot|flags, u8 row, u8 col`) -- a completely
+        // different packet, and the reference does not answer this opcode either.
+        //
+        // The comment here used to end "...so the reply is C->S 146's own 2-byte form", which
+        // described an acknowledgement that no code path emits. That is worse than no comment:
+        // the two neighbouring unhosted events (C->S 329 marketplace, C->S 320/333 challenges)
+        // each say in as many words that no reply exists and inventing one would fake a success,
+        // so a reader comparing the three would reasonably conclude 146 *does* reply and go
+        // looking for the missing packet -- or add one.
+        //
+        // §128 kept the behaviour identical to the reference and corrected the claim.
         const cmd = r.remaining > 0 ? r.u8() : 0;
-        this.log(`[${session.peer}] C->S 146 timebomb cmd=${cmd} (event not hosted)`);
+        this.log(`[${session.peer}] C->S 146 timebomb cmd=${cmd} (event not hosted, no reply)`);
         return;
       }
       case 145:

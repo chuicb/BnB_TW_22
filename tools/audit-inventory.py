@@ -414,6 +414,53 @@ def section_chat_throttle_wiring() -> list[str]:
     return out
 
 
+def section_comment_claims() -> list[str]:
+    """Handler comments that promise a reply the handler never emits.
+
+    §128's finding: `case 146`'s comment ended "...so the reply is C->S 146's own 2-byte form",
+    describing an acknowledgement no code path sends. It read as complete because the claim was
+    specific, and the two neighbouring unhosted events (C->S 329, C->S 320/333) each said in as
+    many words that no reply exists -- so the trio looked like "146 replies, those two do not"
+    when in fact none of the three replies.
+
+    A comment is a claim like any other. This checks the one shape that is mechanically visible:
+    a handler body that says `the reply is` / `replies with` / `is answered by`, contains no
+    send at all, and does not also say `no reply`. Delegation to an emit helper counts as a
+    send, because the claim is about the handler's effect, not about where the write happens.
+
+    Comments that explicitly state the absence (`no reply`, `nothing is sent`) are skipped --
+    those are the correct way to write it down, and flagging them would train people to be
+    vague instead.
+
+    The negation skip is deliberately blunt, and that is its known limitation: a comment that
+    says `the reply is S->C 21` in one paragraph and `no reply` anywhere else in the same case
+    is treated as clean. That is not hypothetical -- §128's rewrite of `case 146` states the
+    absence three times, so injecting the old false claim back into that block does not trip
+    this check. Verifying the check therefore needs a *clean* block, not the one just fixed;
+    the synthetic matrix in the §128 doc entry is what proves it discriminates. Prefer one
+    sentence per handler, with the absence stated where the claim would otherwise go.
+    """
+    SEND = re.compile(
+        r"\.send\(|PacketWriter\(|chatLine\(|whereIs\(|roomInviteNotify\(|memberFlags\("
+        r"|playerAction\(|playerDeath\(|roundEnd\(|loadRequest\(|mapSelected\("
+        r"|roomCreateError\(|roomJoinResult\("
+    )
+    NEG = re.compile(r"\bno reply\b|\bnothing is sent\b|\bemits nothing\b|\bno S->C\b", re.I)
+    CLAIM = re.compile(
+        r"\b(the reply is|replies with|responds with|answers with|is answered by|reply is S->C)\b",
+        re.I,
+    )
+    out: list[str] = []
+    for path, src in ts_sources():
+        for m in re.finditer(r"\n      case (\d+): \{(.*?)\n      \}", src, re.S):
+            op, body = m.group(1), m.group(2)
+            if NEG.search(body) or not CLAIM.search(body) or SEND.search(body):
+                continue
+            line = next((l.strip() for l in body.split("\n") if CLAIM.search(l)), "")
+            out.append(f"{path.relative_to(ROOT)} case {op}: claims a reply, emits none -- {line[:100]}")
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -424,6 +471,7 @@ SECTIONS = {
     "declared-scripts": section_declared_scripts,
     "dead-ternaries": section_dead_ternaries,
     "chat-throttle-wiring": section_chat_throttle_wiring,
+    "comment-claims": section_comment_claims,
 }
 
 
