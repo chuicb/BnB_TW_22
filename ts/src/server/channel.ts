@@ -399,6 +399,7 @@ export class ChannelDispatcher implements Dispatcher {
     session.channel = ticket.channel;
     session.phase = 'lobby';
     session.lobbyReady = false;
+    session.welcomeSent = false;
     this.log(`[${session.peer}] C->S 6 accepted account=${row.account} uid=${row.uid} flag=${flag}`);
     this.dropStaleSessions(session);
     this.sendLobbyEnterInfo(session);
@@ -1793,6 +1794,16 @@ export class ChannelDispatcher implements Dispatcher {
 
   private leaveRoom(session: Session): void {
     this.cancelPrepareSync(session);
+    // Cleared FIRST and unconditionally, matching `emu_server.py:4730` at the top of
+    // `leave_room`. The reference's comment says why it must be first: leaving can synchronously
+    // end a round and broadcast lobby state, and this session is no longer inside the lobby stage
+    // until it sends C->S 40/64/80 again.
+    //
+    // This used to be missing entirely. It is NOT what makes the player reappear in the lobby --
+    // that is `roomId`, which `lobby.leave` clears -- but `lobbyReady` is the flag the reference
+    // clears here and the next C->S 64/80 restores. `welcomeSent` is deliberately untouched
+    // (`:2066` changes only `lobby_ready`), so backing out of a room does not re-greet the player.
+    session.lobbyReady = false;
     // Capture these before `lobby.leave` repacks slots: the match layer needs the room the
     // player was *in* and the slot they *held*, both of which are gone afterwards.
     const leavingRoom = this.roomOf(session);
@@ -2162,14 +2173,18 @@ export class ChannelDispatcher implements Dispatcher {
     // cosmetic: a member who walks back out of a prepare room is in stage 11 again but still
     // holds a slot, and marking them ready there would put them in the lobby user list twice.
     if (session.closed || session.roomId !== null) return;
-    if (session.lobbyReady) return;
     session.lobbyReady = true;
     session.phase = session.phase === 'channel_auth' ? 'lobby' : session.phase;
-    // One gold system line per entry into the lobby, naming the channel. This is the only
-    // feedback the client gets that its channel select took effect -- everything else in stage 11
-    // is a silent list refresh -- so a session that never receives it sits on an empty-looking
-    // lobby. Guarded by `lobbyReady` above, which is the reference's `welcome_sent`: sending it
-    // on every C->S 64/80/296/301 would spam the chat pane on each room-list page.
+    // The greeting is gated by `welcomeSent`, NOT by `lobbyReady`. The reference keeps them
+    // apart (`:3964-3971`): `lobby_ready` goes false again whenever a prepare room is left
+    // (`:2066`), so a guard on it would greet the player every time they back out of a room.
+    // `welcome_sent` stays true for the whole channel stay, which is what "once per channel
+    // entry" means. One flag doing both jobs could only ever be right for one of the two.
+    if (session.welcomeSent) return;
+    session.welcomeSent = true;
+    // This is the only feedback the client gets that its channel select took effect --
+    // everything else in stage 11 is a silent list refresh -- so a session that never receives it
+    // sits on an empty-looking lobby.
     chatLine(session, '//System', `歡迎來到 ${this.channelTitle(session.world, session.channel)}，${session.nick}！`, true);
   }
 

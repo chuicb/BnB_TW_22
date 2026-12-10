@@ -46,6 +46,17 @@ export type Role = 'login' | 'channel';
 export type Phase =
   | 'stage_a_connect'
   | 'stage_b_normal'
+  /**
+   * The login leg is ready to take a world/channel choice (`emu_server.py:1714`).
+   *
+   * This is the reference's name for the window between Stage B and C->S 5, and it exists as its
+   * own phase because two opcodes are gated on it: C->S 9 (`:1568`) and C->S 5 (`:1592`). TS used
+   * to call this window `lobby`, which is a *channel-server* concept, and gated neither -- so an
+   * unauthenticated socket could send C->S 5 and receive a redirect plus a redeemable ticket.
+   */
+  | 'select_channel'
+  /** A world/channel was chosen and the redirect issued; this login leg is finished. */
+  | 'channel_selected'
   | 'channel_auth'
   | 'lobby'
   | 'prepare'
@@ -174,7 +185,28 @@ export class Session {
   channel = 0;
   roomId: number | null = null;
   slot = -1;
+  /**
+   * Lobby-ready: `emu_server.py:238`. Set by C->S 64/80/296/301 and cleared on channel auth
+   * (`:1780`) *and* on leaving a prepare room (`:2066`).
+   *
+   * Note this is **not** the same flag as `welcomeSent` below, even though one field used to do
+   * both jobs here. They have different lifetimes: `lobby_ready` is about being present in the
+   * lobby *right now* (it gates `_channel_users`, the S->C 82/85 broadcasts and the population
+   * count), while `welcome_sent` is about having greeted this session on this channel *ever*.
+   * Leaving a room clears the first and deliberately keeps the second.
+   */
   lobbyReady = false;
+
+  /**
+   * Whether the stage-11 welcome line has been sent: `emu_server.py:262`.
+   *
+   * Separate from `lobbyReady` because the reference's `_mark_lobby_ready` (`:3964-3971`) tests
+   * it independently: `lobby_ready` is cleared when a room is left, so the player re-enters the
+   * lobby, but they must not be greeted a second time on the same channel. Using one flag for
+   * both meant the greeting could never repeat *and* meant `lobbyReady` never went false again
+   * after the first entry.
+   */
+  welcomeSent = false;
   udpAddr: { address: string; port: number } | null = null;
 
   /**

@@ -151,8 +151,29 @@ def section_per_world_index() -> list[str]:
     return out
 
 
+def section_phase_gates() -> list[str]:
+    """Opcodes the oracle gates on `sess.phase`, and whether the TS handler gates at all.
+
+    `emu_server.py` has six `sess.phase ==` comparisons. The two that matter as *gates* are
+    `:1568` (C->S 9) and `:1592` (C->S 5), both `phase == "select_channel"`. §118 found TS had
+    neither -- an unauthenticated socket could send C->S 5 and receive a redirect plus a
+    redeemable ticket, and a session could choose a channel twice.
+
+    A grep for the *absence* of a thing, so treat each entry as a hypothesis: a guard may be
+    expressed structurally instead (a dispatch table that never routes the opcode).
+    """
+    out: list[str] = []
+    emu = ROOT / "server" / "emu_server.py"
+    for line in emu.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = re.search(r'op == (\d+) and sess\.phase == "([a-z_]+)"', line)
+        if m:
+            out.append(f"emu_server.py op {m.group(1)} gated on phase {m.group(2)!r}")
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
+    "phase-gates": section_phase_gates,
     "per-world-index": section_per_world_index,
     "oracle-constants": section_oracle_constants,
     "oracle-attrs": section_oracle_attrs,

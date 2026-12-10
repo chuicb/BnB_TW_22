@@ -117,7 +117,13 @@ export class LoginDispatcher implements Dispatcher {
           const versions = [r.u32(), r.u32(), r.u32(), r.u32()];
           this.log(`[${session.peer}] Stage B versions=${versions.map((v) => `0x${v.toString(16)}`).join(',')}`);
           replyStageB(session, versions, this.cfg.resources, this.cfg.forceResourceSync);
-          session.phase = 'lobby';
+          // `emu_server.py:1714` calls this window `select_channel`, not `lobby`: the login leg is
+          // only ready to take a world/channel choice here, and it leaves the phase as soon as
+          // one is made. Naming it `lobby` conflated "may choose a channel" with "is in the
+          // lobby", which is a channel-server concept -- and it left C->S 5/9 with no gate at
+          // all, so an unauthenticated socket could obtain a redirect and a second choice could
+          // silently move an already-redirected session to another channel.
+          session.phase = 'select_channel';
           return;
         }
         return;
@@ -201,6 +207,13 @@ export class LoginDispatcher implements Dispatcher {
       }
 
       case 9: {
+        // Gated on the phase, exactly as `emu_server.py:1568` (`if op == 9 and
+        // sess.phase == "select_channel"`). Accepting it at any time lets a client ask for the
+        // resource table before it has authenticated.
+        if (session.phase !== 'select_channel') {
+          this.log(`[${session.peer}] C->S 9 ignored: phase=${session.phase}, not select_channel`);
+          return;
+        }
         // Channel2 hash echo. S->C 76 must return the client's own hash verbatim; +48140 is
         // only recomputed by sub_5D3BFC, not by S->C 10.
         const clientHash = r.u32();
@@ -232,6 +245,18 @@ export class LoginDispatcher implements Dispatcher {
       }
 
       case 5: {
+        // Gated on the phase, exactly as `emu_server.py:1592` (`if op == 5 and
+        // sess.phase == "select_channel"`).
+        //
+        // Without the gate two things were possible that the reference forbids: a socket that had
+        // never authenticated could send C->S 5 and receive a redirect *plus a redeemable ticket*
+        // (the handler issues the ticket on the success path), and a session that had already
+        // chosen a channel could choose again, silently moving to a second channel while holding
+        // a ticket for the first.
+        if (session.phase !== 'select_channel') {
+          this.log(`[${session.peer}] C->S 5 ignored: phase=${session.phase}, not select_channel`);
+          return;
+        }
         // Pick world/channel: u8 world, u32 channel index within that world.
         const world = r.u8();
         const channel = r.u32();
@@ -268,6 +293,9 @@ export class LoginDispatcher implements Dispatcher {
           w.u8(world).u32(channel).u32(ipToWireU32(this.cfg.redirectIp)).u16(this.redirectPort);
           session.world = world;
           session.channel = channel;
+          // The choice is made: the redirect is issued and this leg of the login is over, so the
+          // phase moves on and a second C->S 5 is refused (`:1779` sets `lobby` here).
+          session.phase = 'channel_selected';
           // Only issue the ticket once the redirect is actually being sent: a refused
           // channel must not leave a redeemable ticket behind.
           this.cfg.issueTicket?.(
