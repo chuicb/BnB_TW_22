@@ -2134,9 +2134,37 @@ export class ChannelDispatcher implements Dispatcher {
   }
 
   private markLobbyReady(session: Session): void {
+    // The reference refuses to mark a session lobby-ready unless it is authenticated, still
+    // connected, and *not already in a room* (emu_server.py:3963-3965). The room test is not
+    // cosmetic: a member who walks back out of a prepare room is in stage 11 again but still
+    // holds a slot, and marking them ready there would put them in the lobby user list twice.
+    if (session.closed || session.roomId !== null) return;
     if (session.lobbyReady) return;
     session.lobbyReady = true;
     session.phase = session.phase === 'channel_auth' ? 'lobby' : session.phase;
+    // One gold system line per entry into the lobby, naming the channel. This is the only
+    // feedback the client gets that its channel select took effect -- everything else in stage 11
+    // is a silent list refresh -- so a session that never receives it sits on an empty-looking
+    // lobby. Guarded by `lobbyReady` above, which is the reference's `welcome_sent`: sending it
+    // on every C->S 64/80/296/301 would spam the chat pane on each room-list page.
+    chatLine(session, '//System', `歡迎來到 ${this.channelTitle(session.world, session.channel)}，${session.nick}！`, true);
+  }
+
+  /**
+   * Channel display name for the welcome line.
+   *
+   * `channel` is the index *within its world* -- the same identity S->C 10 uses -- so the lookup
+   * walks the roster counting matches rather than indexing it flat. Falling back to a stable
+   * label keeps the line well-formed for a world/channel pair the roster does not describe.
+   */
+  private channelTitle(world: number, channel: number): string {
+    let seen = 0;
+    for (const entry of this.cfg.channels) {
+      if (entry.world !== world) continue;
+      if (seen === channel) return entry.name;
+      seen += 1;
+    }
+    return `World ${world} Ch ${channel}`;
   }
 
   /** The payload for one of C->S 276/278/281, or a well-formed empty table. */
