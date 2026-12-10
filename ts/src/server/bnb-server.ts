@@ -148,7 +148,7 @@ export class BnbServer {
 
     // Opened before the channel dispatcher because the prepare-room handlers need it; the
     // field is assigned here and only read later.
-    this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot);
+    this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot, this.log);
     const assets = this.assets;
     // The prepare-room edits (C->S 88/89) need two facts the channel cannot derive on its own:
     // the character table, to resolve the "random character" sentinel to one concrete row, and

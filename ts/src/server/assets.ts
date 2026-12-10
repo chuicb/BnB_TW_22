@@ -11,7 +11,7 @@
  */
 import { Archive } from '../game/archive.ts';
 import { BomberCatalog, ItemCatalog } from '../game/items.ts';
-import { buildTemplates, parseI16, type MapData } from '../game/map.ts';
+import { buildTemplates, parseI16, type MapData, type ObjectTemplate } from '../game/map.ts';
 import { parseMapGroups, type MapGroup } from '../game/mapgroup.ts';
 import {
   adler32Bnb, smartstreamDecodeInner, ssi1Decode,
@@ -50,14 +50,38 @@ export class GameAssets {
   private readonly templates;
   private readonly cache = new Map<string, MapData>();
 
-  private constructor(private readonly archive: Archive) {
-    this.items = ItemCatalog.fromCdata(archive.readCdata('Attr/ItemAttr'));
-    this.bombers = BomberCatalog.fromCdata(archive.readCdata('Attr/BomberAttr'));
-    this.mapGroups = parseMapGroups(archive.readCdata('Attr/MapGroup'));
-    this.templates = buildTemplates(
-      archive.readCdata('ObjectTable/ObjectTable'),
-      archive.readCdata('TileInfo/TileInfoList'),
-    );
+  private constructor(private readonly archive: Archive, log: (msg: string) => void = () => {}) {
+    // Each table is loaded independently and degrades to an empty one when absent, matching the
+    // reference (`_load_item_catalog` / `_load_bomber_catalog` log a warning and return None;
+    // `emu_server.py:1399-1417`). This used to be four unconditional reads in a constructor, so
+    // a single missing `Attr/*` entry threw ResourceFormatError out of `GameAssets.open` and the
+    // *server failed to start* -- while the reference would have run with drop pre-allocation
+    // disabled. A partially populated server is strictly better than none: the lobby, chat and
+    // room flow do not depend on any of these tables.
+    const optional = <T>(name: string, build: (payload: Uint8Array) => T, fallback: T): T => {
+      try {
+        return build(archive.readCdata(name));
+      } catch (err) {
+        log(`[assets] ${name} unavailable (${(err as Error).message}); using an empty table`);
+        return fallback;
+      }
+    };
+    this.items = optional('Attr/ItemAttr', (p) => ItemCatalog.fromCdata(p), new ItemCatalog([]));
+    this.bombers = optional('Attr/BomberAttr', (p) => BomberCatalog.fromCdata(p), new BomberCatalog([]));
+    this.mapGroups = optional('Attr/MapGroup', (p) => parseMapGroups(p), [] as readonly MapGroup[]);
+    // `buildTemplates` decodes both blobs, so it is wrapped as a whole: a missing *or*
+    // malformed table must yield an empty template list, not an exception from the constructor.
+    this.templates = (() => {
+      try {
+        return buildTemplates(
+          archive.readCdata('ObjectTable/ObjectTable'),
+          archive.readCdata('TileInfo/TileInfoList'),
+        );
+      } catch (err) {
+        log(`[assets] object templates unavailable (${(err as Error).message}); maps load without them`);
+        return [] as ObjectTemplate[];
+      }
+    })();
     this.mapNames = archive.mapEntryNames();
   }
 
@@ -67,10 +91,10 @@ export class GameAssets {
    * Synchronous by design: the caller is a server bootstrap, and a partially constructed
    * asset set would be worse than a slow start.
    */
-  static open(root: string): GameAssets {
+  static open(root: string, log?: (msg: string) => void): GameAssets {
     const idx = readFileSync(`${root}/Fx.idx`);
     const idd = readFileSync(`${root}/Fx.idd`);
-    const assets = new GameAssets(Archive.fromBytes('Fx', idx, idd));
+    const assets = new GameAssets(Archive.fromBytes('Fx', idx, idd), log);
     assets.lobbyResources = loadLobbyResources(root);
     return assets;
   }
@@ -92,8 +116,8 @@ export class GameAssets {
       packagemap: { payload: EMPTY_U16_TABLE, version: 0 },
     };
 
-  static fromArchive(archive: Archive): GameAssets {
-    return new GameAssets(archive);
+  static fromArchive(archive: Archive, log?: (msg: string) => void): GameAssets {
+    return new GameAssets(archive, log);
   }
 
   get mapCount(): number {
