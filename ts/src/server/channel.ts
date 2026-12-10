@@ -72,6 +72,17 @@ export const TICKET_TTL_SEC = 60;
 export const LOBBY_ROOM_PAGE_SIZE = 50;
 
 /**
+ * C->S opcodes that can only be sent from the prepare room.
+ *
+ * Every one of them is proof the client has finished switching to stage 12, which is exactly the
+ * condition under which a deferred 93/102/104 baseline must be flushed before the action applies.
+ * The set is the reference's own list (emu_server.py:2129) -- it matters that it is these ten and
+ * not "everything": flushing on a heartbeat is harmless, but flushing on a *lobby* action would
+ * deliver prepare packets to a session that is not in a prepare room.
+ */
+const PREPARE_SYNC_TRIGGER_OPS: ReadonlySet<number> = new Set([75, 81, 86, 87, 88, 89, 90, 93, 94, 96]);
+
+/**
  * Chat flood guard: `CHAT_BURST` messages may be sent back to back, after which one token is
  * replenished every `CHAT_REFILL_SEC`.
  *
@@ -397,6 +408,15 @@ export class ChannelDispatcher implements Dispatcher {
         this.log(`[${session.peer}] C->S ${opcode} ignored: round already decided`);
         return;
       }
+    }
+    // Any prepare-stage action proves the client has already switched into stage 12, so the
+    // deferred 93/102/104 baseline must be delivered *before* that action is applied
+    // (emu_server.py:2128-2130). Relying on C->S 14 alone was not enough: a client that enters
+    // the prepare room and immediately presses a button can act before its next heartbeat, and
+    // the action then applies against state the client was never told about -- the deferred
+    // rebuild lands afterwards and silently overwrites what the user just saw happen.
+    if (this.prepareSync.has(session) && PREPARE_SYNC_TRIGGER_OPS.has(opcode)) {
+      this.flushPrepareSync(session);
     }
     switch (opcode) {
       case 9: {

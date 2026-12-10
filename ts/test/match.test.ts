@@ -1399,8 +1399,26 @@ describe('room settings 79 / 93 / 94 / 97', () => {
     const guest = await joinRoom(ports, `s94b${Date.now() % 100000}`, roomNo);
     chief.send(new PacketWriter(94, 2).string('renamed'));
     // S->C 93 Room_InfoChanged: str title, str pwd, u8 mode, u8 f2002.
+    //
+    // C->S 94 is one of the prepare-stage opcodes that flushes a deferred baseline before
+    // applying itself (emu_server.py:2129), so the first S->C 93 delivered here is the
+    // *pre-rename* room info. That ordering is the guarantee, not a defect, so scan the 93s for
+    // the one carrying the new title instead of assuming the first is it.
+    const titleOf = (payload: Uint8Array): string => new PacketReader(payload, 3).string();
+
     for (const cli of [chief, guest]) {
-      const r = new PacketReader((await cli.until(93)).pkt.payload, 3);
+      let found: Uint8Array | null = null;
+      for (let i = 0; i < 6 && found === null; i += 1) {
+        let payload: Uint8Array;
+        try {
+          payload = await cli.nthOpcode(93, i, i === 0 ? 2000 : 200);
+        } catch {
+          break;
+        }
+        if (titleOf(payload) === 'renamed') found = payload;
+      }
+      expect(found).not.toBeNull();
+      const r = new PacketReader(found!, 3);
       expect(r.string()).toBe('renamed');
       r.string();
       r.u8();
