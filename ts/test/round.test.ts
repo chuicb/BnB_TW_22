@@ -1895,3 +1895,49 @@ describe('canScatterTo bounds by the fixed 13x15 grid', () => {
     expect(anyInside).toBe(true);
   });
 });
+
+/**
+ * The two bounds are not interchangeable, and this pins that they stay separate.
+ *
+ * `is_hard_blocked` (emu_server.py:633-638) tests `GRID_ROWS`/`GRID_COLS` first and treats
+ * anything outside as blocked; `slide_destination` is handed the map's own `width`/`height`
+ * (:3093-3094). On every shipped 15x13 map the two coincide, which is why merging them looks
+ * safe. This test uses a 5x5 map where they do not: the grid says col 4 is in bounds, the map
+ * says col 4 is the last column. A merged bound sends the bomb to col 14.
+ */
+describe('the grid bound and the map bound are separate', () => {
+  test('sliding stops at the 5x5 map edge, not at the 15-wide grid edge', () => {
+    const synth = {
+      ...map,
+      width: 5,
+      height: 5,
+      staticCells: new Set<string>(),
+      objectStaticCells: new Set<string>(),
+      boxes: new Map(),
+      movableBoxes: new Map(),
+      passableCells: new Map(),
+      passableTiles: new Map(),
+      burnableCells: new Set<string>(),
+      conveyorCells: new Map(),
+      itemSpots: [],
+      itemWeights: [],
+    } as unknown as typeof map;
+    const r = new Round({
+      map: synth,
+      itemSeed: 1,
+      players: [
+        { slot: 0, uid: 1000, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) },
+        { slot: 1, uid: 1001, charId: 0, team: 1, loadout: makeLoadout(bombers, 0) },
+      ],
+      catalog,
+    });
+    const p = r.players.get(0)!;
+    p.loadout.shoe = true;
+    p.row = 2;
+    p.col = 1;
+    const b = r.placeBomb({ bombKey: 1, ownerSlot: 0, row: 2, col: 1, power: 1 }, 0);
+    // The map ends at col 4. The fixed grid would allow col 14 -- five columns of difference.
+    expect(synth.width).toBeLessThan(GRID_COLS);
+    expect(r.slideDestination(b, 2).col).toBe(4);
+  });
+});

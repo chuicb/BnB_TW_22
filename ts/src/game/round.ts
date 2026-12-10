@@ -1667,7 +1667,19 @@ export class Round {
    * `cellKey` would happily produce a key that no map cell ever equals. The bomb would slide
    * off the grid instead of stopping at the wall.
    */
+  /**
+   * Blocks movement, placement and sliding: a static wall, an unbroken box, or *outside the
+   * fixed grid*.
+   *
+   * The reference's `is_hard_blocked` (emu_server.py:633-638) tests the grid constants FIRST
+   * and returns True (blocked) outside them, then consults the loaded map -- so the grid is a
+   * hard outer bound and the map an additional inner one. Deliberately *not* folded into
+   * `inBounds`: `slide_destination` is handed the map's own `width`/`height` (:3093-3094) and
+   * must travel to the map edge, which on a synthetic 5x5 fixture is col 4, not col 14. Two
+   * bounds, two callers, two meanings.
+   */
   private isSolid(row: number, col: number): boolean {
+    if (row < 0 || row >= GRID_ROWS || col < 0 || col >= GRID_COLS) return true;
     if (!this.inBounds(row, col)) return true;
     const key = cellKey(row, col);
     return this.map.staticCells.has(key) || this.objectBlockers().has(key);
