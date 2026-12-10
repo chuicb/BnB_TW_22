@@ -90,3 +90,62 @@ describe('S->C 4 Login_Result', () => {
     expect(r.remaining).toBe(0);
   }, 20_000);
 });
+
+describe('S->C 10 Channel_ListPush', () => {
+  test('the push is hasUpdate=1 plus a little-endian channel2 payload', async () => {
+    // Spec L3659-3668: `u8 hasUpdate`, and when it is 1 a smartstream the client reads as
+    // `channel2_%03d%s.ssd`. This server used to write a flat big-endian per-channel list into
+    // op 10 with a leading 0 -- "no update" -- in front of it, so a client that believed the
+    // flag kept its stale cache and one that read past it misparsed the payload.
+    const { loginPort } = await start();
+    const cli = await stageAandB(loginPort);
+    clients.push(cli);
+
+    cli.send(new PacketWriter(9, 2).u32(0)); // Channel_HashQuery -> S->C 76 then S->C 10
+    const payload = await cli.nthOpcode(10, 0, 3000);
+    const r = new PacketReader(payload, 3);
+
+    expect(r.u8()).toBe(1); // hasUpdate: the payload follows
+    const blob = r.smartstream();
+    expect(r.remaining).toBe(0); // nothing after the smartstream
+
+    // Decode the channel2 image: u16 LE count, then fixed-size records.
+    const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+    let off = 0;
+    const count = dv.getUint16(off, true);
+    off += 2;
+    expect(count).toBeGreaterThan(0);
+
+    const first = () => {
+      const start = off;
+      const nameLen = dv.getUint16(off, true);
+      off += 2;
+      const name = new TextDecoder('big5').decode(blob.subarray(off, off + nameLen));
+      off += nameLen;
+      off += 2; // f37900
+      off += 4; // f41996
+      const capacity = dv.getUint32(off, true);
+      off += 4;
+      const world = dv.getUint16(off, true);
+      off += 2;
+      off += 4; // f46092
+      const population = dv.getUint32(off, true);
+      off += 4;
+      off += 1 + 1 + 2 + 2; // f48144, f52240, f56336, f60432
+      return { name, capacity, world, population, size: off - start };
+    };
+
+    const a = first();
+    expect(a.name.length).toBeGreaterThan(0);
+    // §97's capacity default and the world the roster assigns -- both read little-endian here,
+    // which is the point: big-endian would give 0x2c010000 for 300.
+    expect(a.capacity).toBe(300);
+    expect([1, 2]).toContain(a.world);
+
+    // Every record is the same stride; a variable one would make the rest unreadable.
+    if (count > 1) {
+      const b = first();
+      expect(b.size).toBe(a.size);
+    }
+  }, 20_000);
+});

@@ -17,6 +17,7 @@
  * `session.phase`, not on the opcode alone.
  */
 import { PacketReader, PacketWriter } from '../wire/packet.ts';
+import { encodeChannelList } from '../wire/channel-list.ts';
 import { replyStageB, sendStageA } from './handshake.ts';
 import type { StageBResources } from './handshake.ts';
 import { S2C_MODE } from './session.ts';
@@ -302,19 +303,31 @@ export class LoginDispatcher implements Dispatcher {
   }
 
   private sendChannelStatuses(session: Session): void {
-    const w = new PacketWriter(10, S2C_MODE).u8(0).u16(this.cfg.channels.length);
-    // `channel` here is the index *within its world* -- the reference derives it with a
-    // per-world counter (`world_seen`), not from the flat roster index, because a channel's
-    // identity in the protocol is `(world, index-within-world)`.
+    // S->C 10 `Channel_ListPush` (sub_5D42CF -> sub_5D3E91): `u8 hasUpdate`, then, when it is 1,
+    // a smartstream carrying the *channel2 payload* -- the client reads it as
+    // `channel2_%03d%s.ssd` and replaces its local cache with it.
+    //
+    // This used to write a flat per-channel list into op 10 (`u8 0, u16 count, then
+    // {str name, u8 world, u16 capacity, u16 population} * n`) -- three separate mistakes:
+    // the leading byte was 0 ("no update") while also carrying data, the record layout matched
+    // neither `channel2` (eleven fields, see bnb_resources.py:228-243) nor anything else, and
+    // the fields were big-endian while the payload is little-endian. A client that trusted the
+    // leading 0 would keep its stale cache forever; one that read past it would misparse there.
+    // `channel` is the index *within its world* -- the reference derives it with a per-world
+    // counter (`world_seen`), not from the flat roster index, because a channel's identity in
+    // the protocol is `(world, index-within-world)`.
     const seenInWorld = new Map<number, number>();
-    for (const ch of this.cfg.channels) {
-      const idx = seenInWorld.get(ch.world) ?? 0;
-      seenInWorld.set(ch.world, idx + 1);
-      const live = this.cfg.populationOf?.(ch.world, idx);
-      const pop = live === undefined ? ch.population : Math.min(ch.capacity, live);
-      w.string(ch.name).u8(ch.world).u16(ch.capacity).u16(pop);
-    }
+    const payload = encodeChannelList(
+      this.cfg.channels.map((ch) => {
+        const idx = seenInWorld.get(ch.world) ?? 0;
+        seenInWorld.set(ch.world, idx + 1);
+        return { ...ch, population: this.populationFor(ch.world, idx, ch.capacity, ch.population) };
+      }),
+    );
+    const w = new PacketWriter(10, S2C_MODE).u8(1);
+    w.smartstream(payload);
     session.send(w);
+    session.channelPushed = true;
 
     // S->C 12 (sub_5D4139 -> sub_5D4025): `u16 count` + `count * u16 mode`.
     //
@@ -328,6 +341,17 @@ export class LoginDispatcher implements Dispatcher {
     const s = new PacketWriter(12, S2C_MODE).u16(this.cfg.channels.length);
     for (let i = 0; i < this.cfg.channels.length; i += 1) s.u16(CHANNEL_MODE_NORMAL & 0xff);
     session.send(s);
+  }
+
+  /**
+   * Live population for one roster entry, or its static value when the owner does not track it.
+   *
+   * `population` is the *only* channel field whose value changes at runtime; the rest are
+   * configuration. Clamped to capacity because the client renders `population/capacity`.
+   */
+  private populationFor(world: number, channel: number, capacity: number, fallback: number): number {
+    const live = this.cfg.populationOf?.(world, channel);
+    return live === undefined ? fallback : Math.min(capacity, live);
   }
 }
 
