@@ -54,6 +54,30 @@ export interface BnbServerConfig {
    * C->S 93. See `ChannelConfig.autoStart`.
    */
   readonly autoStart?: boolean;
+  /**
+   * Server-side fuse fallback in ms (the reference's `--fuse-fallback`, default 3500, `0`
+   * disables). Only used when a bomb's owner never reports its detonation.
+   */
+  readonly fuseFallbackMs?: number;
+  /**
+   * Server-side bubble backstop in ms (the reference's `--bubble-timeout`, default 7500, `0`
+   * disables). Distinct from the client's own 200-tick rule; see `BUBBLE_BACKSTOP_MS`.
+   */
+  readonly bubbleBackstopMs?: number;
+  /**
+   * Capacity written into the synthetic channel roster (the reference's `--channel-capacity`).
+   * Not a protocol constant -- see `DEFAULT_CHANNEL_CAPACITY`.
+   */
+  readonly channelCapacity?: number;
+  /**
+   * Title of the first channel (the reference's `--channel-name`, default `新手頻道 1`).
+   *
+   * The oracle's roster is a single synthetic channel, so the flag renames *the* channel there.
+   * This port's default roster is four, so the flag renames the first and leaves the other three
+   * -- the alternative (collapsing to one channel) would change the lobby the client sees.
+   * Ignored when `channels` is given explicitly.
+   */
+  readonly channelName?: string;
   /** Directory holding Fx.idd / Fx.idx. Omitted disables match starts (rooms stay in prepare). */
   readonly assetRoot?: string;
   readonly resources?: StageBResources;
@@ -147,7 +171,16 @@ export class BnbServer {
     this.log = cfg.log ?? (() => {});
     this.db = openDatabase(cfg.databasePaths ?? ':memory:');
     this.accounts = new AccountStore(this.db);
-    const channels = cfg.channels ?? DEFAULT_CHANNELS;
+    // `--channel-capacity` only reshapes the *synthetic* roster. An explicit `channels` array
+    // carries its own capacities and must not be silently overwritten, exactly as the reference
+    // only uses the flag when its roster is synthetic (`channel_plan_is_synthetic`).
+    const cap = cfg.channelCapacity;
+    const named = cfg.channelName === undefined
+      ? undefined
+      : DEFAULT_CHANNELS.map((c, i) => (i === 0 ? { ...c, name: cfg.channelName as string } : c));
+    const base = named ?? DEFAULT_CHANNELS;
+    const channels = cfg.channels
+      ?? (cap === undefined ? base : base.map((c) => ({ ...c, capacity: cap })));
     const hostname = cfg.host ?? '0.0.0.0';
     // One shared instance: both listeners answer C->S 9 from it, and two copies would let them
     // disagree about whether the client's cached channel blob is current.
@@ -308,6 +341,8 @@ export class BnbServer {
         bombers: assets.bombers,
         relay: () => (this.udp === null ? null : { ip: ipToWireU32(cfg.redirectIp), port: this.udp.port ?? 0 }),
         allowSolo: cfg.allowSolo === true,
+        fuseFallbackMs: cfg.fuseFallbackMs,
+        bubbleBackstopMs: cfg.bubbleBackstopMs,
         log: this.log,
         now: () => Date.now(),
         schedule: (fn, ms) => {

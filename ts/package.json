@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "start": "bun run src/index.ts",
-    "self-test": "bun run src/selftest.ts",
+    "self-test": "bun run src/index.ts --self-test",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "oracle": "python3 ../tools/gen_oracle_vectors.py",

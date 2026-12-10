@@ -178,6 +178,19 @@ export interface GameDeps {
    * makes the two-player and team paths actually exercised.
    */
   readonly allowSolo?: boolean;
+
+  /**
+   * Server-side fuse fallback in ms (`--fuse-fallback`; default 3500, `0` disables the timer).
+   * See `Round.fuseFallbackMs`.
+   */
+  readonly fuseFallbackMs?: number;
+
+  /**
+   * Server-side bubble backstop in ms (`--bubble-timeout`; default 7500, `0` disables it).
+   * See `Round.bubbleBackstopMs`.
+   */
+  readonly bubbleBackstopMs?: number;
+
   log: (msg: string) => void;
   now: () => number;
   /** Schedule `fn` after `ms`; returns a handle for cancellation. */
@@ -559,7 +572,13 @@ export class GameChannels {
     });
     let round: Round;
     try {
-      round = new Round({ map, itemSeed: g.itemSeed, players, catalog: this.deps.catalog });
+      round = new Round({
+        map, itemSeed: g.itemSeed, players, catalog: this.deps.catalog,
+        // `undefined` falls back to the module default inside Round; an explicit 0 is passed
+        // through and means "disable", exactly like `--fuse-fallback 0` / `--bubble-timeout 0`.
+        fuseFallbackMs: this.deps.fuseFallbackMs,
+        bubbleBackstopMs: this.deps.bubbleBackstopMs,
+      });
     } catch (err) {
       this.deps.log(`[room ${room.roomId}] round construction failed: ${(err as Error).message}`);
       room.started = false;

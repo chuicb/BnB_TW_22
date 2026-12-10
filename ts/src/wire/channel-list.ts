@@ -25,7 +25,7 @@
  * The `f*` fields are named after the client-side offsets they land on; this server has no
  * meaning for them and writes zero, which is what the reference does for an absent value.
  */
-import { toCp950Bytes } from './packet.ts';
+import { decodeCp950, toCp950Bytes } from './packet.ts';
 
 export interface ChannelRecord {
   readonly name: string;
@@ -121,4 +121,50 @@ export function encodeChannelList(channels: readonly ChannelRecord[]): Uint8Arra
     w.u16(0); // f60432
   }
   return w.bytes();
+}
+
+/**
+ * Decode the `channel2` payload back into records.
+ *
+ * Written for the CLI tests, where the question is not "did a packet go out" but "did the
+ * operator's flag reach the field the client actually reads". It lives here rather than in the
+ * test so the encoder and decoder stay in one file: a field added to one and not the other is
+ * the defect this pair is meant to make visible.
+ */
+export function decodeChannelList(payload: Uint8Array): ChannelRecord[] {
+  let o = 0;
+  const u8 = (): number => payload[o++]!;
+  const u16 = (): number => {
+    const v = payload[o]! | (payload[o + 1]! << 8);
+    o += 2;
+    return v;
+  };
+  const u32 = (): number => {
+    const v = (payload[o]! | (payload[o + 1]! << 8) | (payload[o + 2]! << 16)) + payload[o + 3]! * 2 ** 24;
+    o += 4;
+    return v >>> 0;
+  };
+  const str = (): string => {
+    const n = u16();
+    const b = payload.slice(o, o + n);
+    o += n;
+    return decodeCp950(b);
+  };
+  const count = u16();
+  const out: ChannelRecord[] = [];
+  for (let i = 0; i < count; i++) {
+    const name = str();
+    u16(); // f37900
+    u32(); // f41996
+    const capacity = u32();
+    const world = u16();
+    u32(); // f46092
+    const population = u32();
+    u8(); // f48144
+    u8(); // f52240
+    u16(); // f56336
+    u16(); // f60432
+    out.push({ name, world, capacity, population });
+  }
+  return out;
 }

@@ -90,11 +90,51 @@ def section_unsigned_widths() -> dict[str, list[str]]:
     return out
 
 
+def section_declared_scripts() -> list[str]:
+    """Everything `ts/package.json` points at must exist on disk.
+
+    This is the section that would have caught §115: `"module": "src/index.ts"`,
+    `"start": "bun run src/index.ts"` and `"self-test": "bun run src/selftest.ts"` all named
+    files that did not exist, and every test built `BnbServer` by hand so nothing ever noticed.
+    A script whose target is missing is a promise the repo cannot keep.
+
+    Only `bun run <file>` / `python3 <file>` targets inside the repo are checked; anything with a
+    flag (`bun run src/index.ts --self-test`) is reduced to its path first.
+    """
+    import json
+    pkg_path = ROOT / "ts" / "package.json"
+    if not pkg_path.exists():
+        return ["ts/package.json is missing"]
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    problems: list[str] = []
+
+    for field in ("main", "module", "types"):
+        rel = pkg.get(field)
+        if rel and not (ROOT / "ts" / rel).exists():
+            problems.append(f'"{field}": {rel} does not exist')
+
+    for name, cmd in (pkg.get("scripts") or {}).items():
+        # Take the first token that looks like a repo-relative file path.
+        for tok in cmd.split():
+            if not re.search(r"\.(ts|js|py|mjs)$", tok):
+                continue
+            for base in (ROOT / "ts", ROOT):
+                if (base / tok).exists():
+                    break
+                # `../tools/x.py` style escapes ts/ but stays in the repo.
+                if (base / tok).resolve().exists():
+                    break
+            else:
+                problems.append(f'script "{name}": {tok} does not exist')
+    return problems
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "oracle-constants": section_oracle_constants,
     "oracle-attrs": section_oracle_attrs,
     "unsigned-widths": section_unsigned_widths,
+    "declared-scripts": section_declared_scripts,
 }
 
 

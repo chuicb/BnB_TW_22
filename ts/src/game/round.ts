@@ -108,14 +108,22 @@ export const CLIENT_TICK_HZ = 30;
 export const BUBBLE_TIMEOUT_MS = Math.round((200 / CLIENT_TICK_HZ) * 1000);
 
 /**
- * The reference server's `--bubble-timeout` default, kept for comparison only.
+ * The reference server's `--bubble-timeout` default (emu_server.py:1112, spec L1135).
  *
- * It is NOT used for anything. The reference needs a second, later timer because its
- * authoritative pop is triggered by the client's `act=4` report: if that report never arrives
- * the player would stay bubbled forever, so it arms a 7.5 s backstop. This port has no such
- * gap -- `expireBubbles` already reaps on the client-timeout value, and a player who reports
- * earlier simply clears `trapped` before that clock fires. Keeping the number here records what
- * the reference does without wiring a second timer that could disagree with the first.
+ * This is the *server-side* backstop, and it is a different thing from `BUBBLE_TIMEOUT_MS`
+ * even though both end a bubble. `BUBBLE_TIMEOUT_MS` is the client's own `>=200 tick` rule,
+ * which the server mirrors so its authoritative pop lands when the client expects it.
+ * `BUBBLE_BACKSTOP_MS` is the reference's timer, armed when the bubble *starts*, for the case
+ * the client never gets to report: AFK, or a socket that died between the trap and `act=4`
+ * (`:3354-3371`, spec L1135 says exactly this).
+ *
+ * Earlier this port carried the number but wired nothing, on the theory that `expireBubbles`
+ * already covered the AFK case. It does not: `expireBubbles` only runs while the *world tick*
+ * is alive for that room, and the tick stops the moment the room is torn down -- so a player
+ * whose socket dies mid-bubble stays trapped as far as every other peer is concerned. The
+ * backstop is now available as `Round.bubbleBackstopMs` so both clocks can be compared.
+ *
+ * `0` disables it, matching `--bubble-timeout 0`.
  */
 export const BUBBLE_BACKSTOP_MS = 7500;
 
@@ -411,12 +419,31 @@ export class Round {
   /** Items, needed by the action handlers to resolve `fields[2]` use actions. */
   private readonly catalog: ItemCatalog;
 
+  /**
+   * Server-side fuse fallback, in ms (`--fuse-fallback`, default 3.5 s, `0` disables).
+   *
+   * Distinct from the client's own fuse: this is only what the server does when a bomb's owner
+   * goes silent. See `FUSE_FALLBACK_MS`.
+   */
+  readonly fuseFallbackMs: number;
+
+  /**
+   * Server-side bubble backstop, in ms (`--bubble-timeout`, default 7.5 s, `0` disables).
+   *
+   * See `BUBBLE_BACKSTOP_MS` for why this is not the same clock as `BUBBLE_TIMEOUT_MS`.
+   */
+  readonly bubbleBackstopMs: number;
+
   constructor(init: {
     map: MapData;
     itemSeed: number;
     players: ReadonlyArray<{ slot: number; uid: number; charId: number; team: number; loadout: PlayerLoadout }>;
     catalog: ItemCatalog;
+    fuseFallbackMs?: number;
+    bubbleBackstopMs?: number;
   }) {
+    this.fuseFallbackMs = init.fuseFallbackMs ?? FUSE_FALLBACK_MS;
+    this.bubbleBackstopMs = init.bubbleBackstopMs ?? BUBBLE_BACKSTOP_MS;
     this.map = init.map;
     this.catalog = init.catalog;
     this.itemSeed = init.itemSeed >>> 0;
@@ -571,7 +598,11 @@ export class Round {
       solidSquare: p.solidSquare ?? false,
       ringPower: p.ringPower ?? 0,
       remote: p.remote === true,
-      explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : FUSE_FALLBACK_MS),
+      // `--fuse-fallback 0` (and `FUSE_FALLBACK_MS` set to 0) means "never fire on a timer", not
+      // "fire on the next tick": `now + 0` made every silent bomb detonate the instant it was
+      // placed, which is the opposite of disabling the fallback. `Infinity` is the value that
+      // actually never comes due; a thrown bomb keeps its own arm delay.
+      explodeAt: now + (p.thrown === true ? THROWN_FUSE_MS : (this.fuseFallbackMs > 0 ? this.fuseFallbackMs : Infinity)),
       exploded: false,
       explodedAt: 0,
       thrown: p.thrown === true,
@@ -1048,10 +1079,25 @@ export class Round {
   expireBubbles(now: number): number[] {
     this.clockMs = now;
     const expired: number[] = [];
+    // Two clocks, and they are not interchangeable.
+    //
+    // `BUBBLE_TIMEOUT_MS` is the client's `>=200 tick` rule: pop at the moment the client would.
+    // `bubbleBackstopMs` is the reference's server-side timer for a player who never reports
+    // (`--bubble-timeout`, :3354-3371, spec L1135). Whichever elapses first ends the bubble.
+    //
+    // The backstop cannot be shorter than the client rule in practice (7.5 s vs 6.667 s) but it
+    // is NOT dead code: an operator who raises `--bubble-timeout` past 6.667 s still relies on
+    // the client rule, and one who sets it *below* that gets a server pop the client has not
+    // reached yet. Both are the operator's choice and both are honoured here. `0` disables the
+    // backstop, leaving only the client rule.
+    const backstop = this.bubbleBackstopMs;
     for (const [slot, p] of [...this.players].sort((a, b) => a[0] - b[0])) {
       if (!p.alive || !p.trapped) continue;
       if (!p.trappedSince) continue; // never stamped: not a real bubble
-      if (now - p.trappedAt < BUBBLE_TIMEOUT_MS) continue;
+      const age = now - p.trappedAt;
+      const byClient = age >= BUBBLE_TIMEOUT_MS;
+      const byBackstop = backstop > 0 && age >= backstop;
+      if (!byClient && !byBackstop) continue;
       expired.push(slot);
       this.popTrapped(slot, null, now);
     }
@@ -1696,7 +1742,7 @@ export class Round {
     if (rest.row !== from.row || rest.col !== from.col) {
       // A bomb that actually slides gets a fresh fuse, which is why a kicked bomb cannot be
       // used to blow a hole immediately.
-      bomb.explodeAt = now + FUSE_FALLBACK_MS;
+      bomb.explodeAt = now + (this.fuseFallbackMs > 0 ? this.fuseFallbackMs : Infinity);
     }
     bomb.row = rest.row;
     bomb.col = rest.col;
