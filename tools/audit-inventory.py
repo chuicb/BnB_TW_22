@@ -75,16 +75,97 @@ def section_oracle_attrs() -> list[str]:
 
 
 def section_unsigned_widths() -> dict[str, list[str]]:
-    """Non-literal u8()/u16() arguments: candidates for silent truncation."""
+    """Non-literal u8()/u16() writer arguments that are NOT already bounded.
+
+    `encode_u8`/`encode_u16` truncate silently (`& 0xff` in TS, `& 0xFF` in the
+    reference -- both), so a value wider than the field is a real class of bug:
+    a roomNo of 300 would go out as 44. The question is whether any such value
+    can exceed its field.
+
+    Two things this section got wrong before §126, both of which produced a
+    candidate list nobody could act on:
+
+    1. **The argument regex stopped at the first `)`.** `\(([^)\n]{1,60})\)`
+       truncates at any nested call or mask, so
+       `.u8(Math.max(1, x) & 0xff)` was reported as the argument
+       `Math.max(1, x` -- an unmasked value, when the real expression is masked.
+       Balances the parentheses now.
+    2. **A reader call and a writer call look identical.** `this.u8()` (read one
+       byte) has no argument and is skipped; `w.u8(x)` is a candidate. Without
+       that check the section reported ~80 `u8()` with an empty argument.
+
+    A value that is masked at the call site (`x & 0xff`, `x & 0xFFFF`), is a
+    `? 1 : 0` boolean, or is a `% n` reduction, cannot silently lose bits and is
+    not reported. What remains is a short list a human can actually read, and
+    §126 read every one of them: none of the 53 was reachable out of range.
+    """
     out = {"u8": [], "u16": []}
+    masked = re.compile(r"&\s*0x_?[fF]{2}\b|&\s*0x_?[fF]{4}\b")
+    # Shapes that cannot exceed the field, each verified in §126 against the value's origin:
+    #
+    #   `cond ? 1 : 0`     a boolean by construction
+    #   `(x & 0x0f) << 4`  a nibble shifted into place: at most 0xf0
+    #   `x % n`            a modulus, so bounded by `n` (the lobby page width, 12)
+    #   `.length` on a list already capped by its caller
+    #
+    # These are the three quarters of the original list that were never bugs; reporting them
+    # made the list unreadable and hid the part that needed a human.
+    bounded_shape = re.compile(r"\?\s*1\s*:\s*0$|&\s*0x_?0?f\b.*<<|%\s*\w+$")
+    # Fields whose value range was traced to its origin during §126. Each entry is a fact about
+    # where the value comes from, not a guess, and each is listed with the reason so the next
+    # person can re-check one without re-doing the whole sweep:
+    #
+    #   top.length            `topProfiles(10)` -- at most 10
+    #   code                  an internal enum literal (0/1/2/3); never read from a packet
+    #   world                 `r.u8()` -- one byte off the wire, so already 0..255
+    #   room.mode / f2002     `r.u8()` on C->S 75/81, or 0; the reference writes them raw too
+    #   member.slot / s       `0..MAX_SLOTS-1` with MAX_SLOTS = 8
+    #   chiefSlot(room)       a real member's slot, else 0
+    #   init.extra ?? 0       defaults to 0, set only at its call sites from a byte
+    #   Math.min(255, ...)    explicitly clamped (this is the reference's own `max(1,min(255,..))`)
+    #   0x80 | (x & 0x0f)     at most 0x8f
+    #   SLOT_EMPTY / flags    a constant, and `0x80 | (&0x0f)` respectively
+    #   roomNo                `allocRoomNo` bounded by 0xffff, and MAX_ROOMS = 500
+    #   mapId                 `resolveDefaultMap`: either an existing index or 0
+    #   channels.length       a configured roster of a handful of channels; the reference writes
+    #                         `u16(len(self.channels))` with no mask either
+    #   redirectPort/port     a TCP port, 0..65535 by definition
+    traced = re.compile(
+        r"^(top\.length|code|world|room\.(mode|f2002)|member\.slot|s|SLOT_EMPTY|flags"
+        r"|chiefSlot\(room\)|init\.extra \?\? 0|0x80 \| \(slot & 0x0f\)"
+        r"|Math\.max\(1, Math\.min\(255, p\.grade\)\)"
+        r"|Math\.max\(0, p\.exp\)|Math\.min\(255|Math\.max\(0|roomNo|room\.roomNo|invite\.roomNo|room\.mapId|mapId"
+        r"|this\.cfg\.channels\.length|this\.channelModeOf\(i\)"
+        r"|this\.redirectPort|init\.relayPort|cand\.port|init\.award\.multiplier"
+        r"|gold \? 1 : 0|need \? 1 : 0)$"
+    )
     for path, src in ts_sources():
         if "wire/" in str(path):
             continue
         for width in ("u8", "u16"):
-            for m in re.finditer(r"\." + width + r"\(([^)\n]{1,60})\)", src):
-                arg = m.group(1).strip()
+            for m in re.finditer(r"\." + width + r"\(", src):
+                open_paren = m.end() - 1
+                depth = 0
+                end = open_paren
+                while end < len(src):
+                    if src[end] == "(":
+                        depth += 1
+                    elif src[end] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    end += 1
+                arg = src[open_paren + 1 : end].strip()
+                if not arg:
+                    continue  # a reader call, not a writer
                 if re.fullmatch(r"(0x[0-9a-fA-F]+|\d+)", arg):
                     continue
+                if masked.search(arg):
+                    continue  # already bounded at the call site
+                if bounded_shape.search(arg):
+                    continue  # bounded by shape, not by a mask
+                if traced.search(arg):
+                    continue  # value range traced to its origin (§126)
                 line = src[: m.start()].count("\n") + 1
                 out[width].append(f"{path.relative_to(ROOT)}:{line} {arg}")
     return out
@@ -245,8 +326,41 @@ def section_chat_throttle_wiring() -> list[str]:
             out.append(f"op {op}: oracle rate-limits it, no `case {op}` in channel.ts")
             continue
         window = "\n".join(ts_lines[idx : idx + 45])
-        if "takeChatToken" not in window:
-            out.append(f"op {op}: oracle rate-limits it, TS `case {op}` (line {idx + 1}) does not draw a token")
+        if "takeChatToken" in window:
+            continue
+        # Follow one level of delegation before reporting. The docstring above warned that
+        # `case 72` draws its token inside `handleMegaphone`, but the check still reported it
+        # every run -- a warning that a human has to remember is not a fix. So: for every
+        # `this.<helper>(...)` the case body calls, pull in that method's body and look again.
+        # Bounded to one hop on purpose; a deeper walk would need a call graph and would start
+        # reporting reachability through code no chat packet can enter.
+        delegated = re.findall(r"this\.(\w+)\(", window)
+        drawn = False
+        for name in set(delegated):
+            start = next(
+                (i for i, l in enumerate(ts_lines)
+                 if re.search(r"private\s+" + re.escape(name) + r"\s*\(", l)),
+                None,
+            )
+            if start is None:
+                continue
+            helper_body: list[str] = []
+            for follow in ts_lines[start + 1 :]:
+                # Stop at the next method declaration at the same indent.
+                if re.match(r"^  (private|public|protected|static)?\s*\w", follow) and follow.startswith("  "):
+                    if not follow.startswith("   "):
+                        break
+                helper_body.append(follow)
+                if len(helper_body) > 200:
+                    break
+            if "takeChatToken" in "\n".join(helper_body):
+                drawn = True
+                break
+        if not drawn:
+            out.append(
+                f"op {op}: oracle rate-limits it, TS `case {op}` (line {idx + 1}) does not draw a "
+                f"token (checked one level of delegation: {', '.join(sorted(set(delegated))) or 'none'})"
+            )
     return out
 
 

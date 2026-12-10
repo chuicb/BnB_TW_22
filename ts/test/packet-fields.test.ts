@@ -243,3 +243,88 @@ describe('lobby occupant paging', () => {
     for (const s of slots2) expect(s).toBeLessThan(LOBBY_USER_PAGE_SIZE);
   });
 });
+
+/**
+ * Every `u8()`/`u16()` writer argument is either a literal or explicitly bounded.
+ *
+ * `encodeU8`/`encodeU16` truncate silently (`& 0xff`, and the reference does the same with
+ * `& 0xFF`), so a value wider than its field goes out wrong with no error anywhere: a roomNo of
+ * 300 becomes 44 and the client joins a different room. §126 swept all 287 non-literal writer
+ * arguments and found no reachable case, but the sweep was a one-off, and the tool that listed
+ * them (114 at the time) was unusable because of two false-positive classes:
+ *
+ *   - a reader call (`this.u8()`) has no argument and was counted as a writer;
+ *   - the argument regex stopped at the first `)`, so `Math.max(1, x) & 0xff` was reported as
+ *     the unmasked `Math.max(1, x`.
+ *
+ * This test is the durable half: it parses with balanced parentheses, skips reader calls, and
+ * requires each remaining argument to be bounded by a mask, by shape (`? 1 : 0`, a nibble shift,
+ * a modulus), or to be on the traced list below -- each entry of which was checked against where
+ * the value is actually produced (a byte off the wire, a slot in 0..7, a port, an enum literal).
+ *
+ * A new unbounded argument turns this red, which is the point: it makes the decision "this value
+ * cannot exceed its field" something the author has to write down.
+ */
+describe('unsigned writer widths', () => {
+  /**
+   * Arguments whose range was traced to its origin in §126. Each is a *fact about the value*,
+   * not a promise: they come off the wire as one byte, or out of a bounded allocator, or are
+   * internal enum literals.
+   */
+  const TRACED = new Set([
+    // one byte off the wire, so already 0..255
+    'world', 'room.mode', 'room.f2002',
+    // internal enum literals / constants
+    'code', 'flags', 'SLOT_EMPTY', 's', 'member.slot', 'chiefSlot(room)',
+    // bounded by its producer
+    'top.length', 'roomNo', 'room.roomNo', 'invite.roomNo', 'room.mapId', 'mapId',
+    'init.mapId', 'this.cfg.channels.length', 'this.channelModeOf(i)', 'this.redirectPort',
+    'init.relayPort', 'cand.port', 'init.award.multiplier', 'init.extra ?? 0',
+    '0x80 | (slot & 0x0f)', 'Math.max(1, Math.min(255, p.grade))',
+  ]);
+
+  test('no writer argument is left unbounded', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { Glob } = await import('bun');
+    const root = new URL('../../', import.meta.url).pathname;
+    const masked = /&\s*0x_?[fF]{2}\b|&\s*0x_?[fF]{4}\b/;
+    const boundedShape = /\?\s*1\s*:\s*0$|&\s*0x_?0?f\b.*<<|%\s*\w+$/;
+    const odd: string[] = [];
+    let writerCalls = 0; // positive control: the scan must actually see writers
+
+    for (const rel of new Glob('ts/src/**/*.ts').scanSync({ cwd: root })) {
+      if (rel.includes('/wire/')) continue; // the codec itself
+      const src = readFileSync(`${root}${rel}`, 'utf8');
+      for (const width of ['u8', 'u16'] as const) {
+        const re = new RegExp(`\\.${width}\\(`, 'g');
+        for (let m = re.exec(src); m !== null; m = re.exec(src)) {
+          // Balanced-paren read of the argument, so a nested call is not truncated.
+          const open = m.index + m[0].length - 1;
+          let depth = 0;
+          let end = open;
+          for (; end < src.length; end += 1) {
+            if (src[end] === '(') depth += 1;
+            else if (src[end] === ')') {
+              depth -= 1;
+              if (depth === 0) break;
+            }
+          }
+          const arg = src.slice(open + 1, end).trim().replace(/\n/g, ' ');
+          if (arg === '') continue;                       // reader call
+          writerCalls += 1;
+          if (/^(0x[0-9a-fA-F]+|\d+)$/.test(arg)) continue; // literal
+          if (masked.test(arg) || boundedShape.test(arg)) continue;
+          if (TRACED.has(arg)) continue;
+          const line = src.slice(0, m.index).split('\n').length;
+          odd.push(`${rel}:${line} ${width}(${arg})`);
+        }
+      }
+    }
+
+    // The control the comment used to claim but not assert: if the glob matched nothing, or the
+    // paren walk broke and every argument came back empty, `odd` would be empty for the wrong
+    // reason. ~290 writer calls exist; anything in the hundreds means the scan is live.
+    expect(writerCalls).toBeGreaterThan(200);
+    expect(odd).toEqual([]);
+  });
+});
