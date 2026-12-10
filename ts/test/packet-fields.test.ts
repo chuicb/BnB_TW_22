@@ -188,3 +188,58 @@ describe('S->C 135 round start', () => {
     expect(r.remaining).toBe(0);
   });
 });
+
+/**
+ * The lobby occupant page is 12 wide, and all three of its uses are the same number.
+ *
+ * `emu_server.py:165` names it `LOBBY_USER_PAGE_SIZE = 12`; the port had it as three bare
+ * `12`s -- the default page size, the `count` clamp and the `pageSlot` modulus. All three must
+ * agree, because the client allocates a fixed 12-entry vector: a `pageSlot` of 12 or more writes
+ * past its array, and so does a `count` above 12. Three literals that happen to match are not the
+ * same as one constant.
+ */
+describe('lobby occupant paging', () => {
+  test('the page width is one named constant, and both of its bounds are enforced', async () => {
+    const { LOBBY_USER_PAGE_SIZE, writeLobbyUserList } = await import('../src/server/packets.ts');
+    const { LOBBY_ROOM_PAGE_SIZE } = await import('../src/server/channel.ts');
+    const { PacketWriter, PacketReader } = await import('../src/wire/packet.ts');
+
+    expect(LOBBY_USER_PAGE_SIZE).toBe(12); // emu_server.py:165
+    // The room directory is a different vector in the client and has its own size; conflating
+    // them would make one of the two packets wrong.
+    expect(LOBBY_ROOM_PAGE_SIZE).toBe(50);
+    expect(LOBBY_USER_PAGE_SIZE).not.toBe(LOBBY_ROOM_PAGE_SIZE);
+
+    // 20 occupants, so a page has to be truncated rather than happening to fit.
+    const users = Array.from({ length: 20 }, (_, i) => ({
+      uid: 1000 + i, nick: `u${i}`, grade: 1, exp: 0, lucci: 500, wins: 0,
+    }));
+    const w = new PacketWriter(78, 3);
+    writeLobbyUserList(w, users, 0);
+    const r = new PacketReader(w.body().subarray(2), 3);
+    const count = r.u32();
+    expect(count).toBe(LOBBY_USER_PAGE_SIZE);
+    const slots: number[] = [];
+    for (let i = 0; i < count; i += 1) {
+      slots.push(r.u8());
+      r.u32();
+      r.string();
+    }
+    // pageSlot must stay inside the client's vector, not merely equal the loop index.
+    expect(Math.max(...slots)).toBe(LOBBY_USER_PAGE_SIZE - 1);
+
+    // A second page starting past the vector's width still must not produce out-of-range slots.
+    const w2 = new PacketWriter(78, 3);
+    writeLobbyUserList(w2, users, 18);
+    const r2 = new PacketReader(w2.body().subarray(2), 3);
+    const count2 = r2.u32();
+    const slots2: number[] = [];
+    for (let i = 0; i < count2; i += 1) {
+      slots2.push(r2.u8());
+      r2.u32();
+      r2.string();
+    }
+    expect(count2).toBeLessThanOrEqual(LOBBY_USER_PAGE_SIZE);
+    for (const s of slots2) expect(s).toBeLessThan(LOBBY_USER_PAGE_SIZE);
+  });
+});

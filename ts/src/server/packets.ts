@@ -336,12 +336,34 @@ export interface LobbyUser {
  * Sorted by uid so every viewer sees the same order -- sorting per receiver made the
  * reference O(N^2 log N).
  */
-export function writeLobbyUserList(w: PacketWriter, users: LobbyUser[], startIdx = 0, pageSize = 12): void {
+/**
+ * The lobby occupant page width: `emu_server.py:165` `LOBBY_USER_PAGE_SIZE = 12`
+ * (`sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector`).
+ *
+ * It was three bare `12`s here -- the default `pageSize`, the `count` clamp and the `pageSlot`
+ * modulus -- so the packet's three separate uses of one protocol number had no shared name. They
+ * must agree: the client's vector is 12 entries, so a `pageSlot` of 12+ writes past its array,
+ * and a `count` above 12 does the same. Naming it is what makes "these three numbers are the
+ * same number" a fact the compiler holds rather than something a reader has to notice.
+ *
+ * Not to be confused with `LOBBY_ROOM_PAGE_SIZE` (50) in `channel.ts`: the room directory and
+ * the occupant list are separately sized vectors in the client, and the reference has a
+ * different constant for each.
+ */
+export const LOBBY_USER_PAGE_SIZE = 12;
+
+export function writeLobbyUserList(
+  w: PacketWriter,
+  users: LobbyUser[],
+  startIdx = 0,
+  pageSize = LOBBY_USER_PAGE_SIZE,
+): void {
   // Wire format (spec L3305, matched by the reference's _write_lobby_page):
   //   u32 count, count * { u8 pageSlot, u32 uid, str nick }
   //
-  // The client allocates a fixed 12-entry x 28B vector, so pageSlot must stay in 0..11 and
-  // count must stay <= 12 -- beyond either the client writes past its own array.
+  // The client allocates a fixed LOBBY_USER_PAGE_SIZE-entry x 28B vector, so pageSlot must stay
+  // in 0..LOBBY_USER_PAGE_SIZE-1 and count must stay <= LOBBY_USER_PAGE_SIZE -- beyond either the
+  // client writes past its own array.
   //
   // An earlier version of this port wrote a different shape entirely (u16 startIdx, u8 count,
   // then uid/nick/grade/exp/lucci/wins per entry). It was self-consistent, and the reference's
@@ -350,11 +372,11 @@ export function writeLobbyUserList(w: PacketWriter, users: LobbyUser[], startIdx
   const sorted = [...users].sort((a, b) => a.uid - b.uid);
   const start = Math.max(0, startIdx);
   const page = start < sorted.length ? sorted.slice(start, start + pageSize) : [];
-  const count = Math.min(page.length, 12);
+  const count = Math.min(page.length, LOBBY_USER_PAGE_SIZE);
   w.u32(count);
   for (let i = 0; i < count; i += 1) {
     const u = page[i]!;
-    w.u8(i % 12);
+    w.u8(i % LOBBY_USER_PAGE_SIZE);
     w.u32(u.uid >>> 0);
     w.string(sanitizeText(u.nick, 32));
   }
