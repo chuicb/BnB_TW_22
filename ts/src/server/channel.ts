@@ -781,8 +781,7 @@ export class ChannelDispatcher implements Dispatcher {
         );
         const label = opcode === 91 ? 'BanVoteStarted' : 'BanVoteCast';
         const body = `${label} target=${targetUid} verdict=${verdict}`;
-        const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
-        for (const peer of audience) {
+        for (const peer of this.chatAudience(session)) {
           chatLine(peer, `//${sanitizeText(session.nick, 32)}`, body);
         }
         return;
@@ -867,8 +866,7 @@ export class ChannelDispatcher implements Dispatcher {
           this.log(`[${session.peer}] C->S 97 chat#2 dropped: sender over ${CHAT_BURST} burst`);
           return;
         }
-        const room = this.roomOf(session);
-        const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
+        const audience = this.chatAudience(session);
         for (const peer of audience) chatLine(peer, text);
         this.log(`[${session.peer}] C->S 97 chat#2 (${text.length} chars -> ${audience.length})`);
         return;
@@ -1779,8 +1777,7 @@ export class ChannelDispatcher implements Dispatcher {
     // body alone made every public message anonymous: the client renders S->C 21 verbatim, so
     // there is no sender field for it to fill in from anywhere else.
     const line = `${sanitizeText(session.nick, 32)} : ${text}`;
-    const room = this.roomOf(session);
-    const audience = room !== null ? room.all().map((m) => m.session) : this.channelPeers(session);
+    const audience = this.chatAudience(session);
     for (const peer of audience) chatLine(peer, line);
     this.log(`[${session.peer}] C->S 16 chat (${text.length} chars -> ${audience.length})`);
   }
@@ -1807,7 +1804,7 @@ export class ChannelDispatcher implements Dispatcher {
       this.log(`[${session.peer}] C->S 72 megaphone dropped: sender over ${CHAT_BURST} burst`);
       return;
     }
-    for (const peer of this.channelPeers(session)) chatLine(peer, clean, undefined, true);
+    for (const peer of this.chatAudience(session)) chatLine(peer, clean, undefined, true);
   }
 
   // ------------------------------------------------------------------
@@ -1927,10 +1924,34 @@ export class ChannelDispatcher implements Dispatcher {
     return null;
   }
 
-  private channelPeers(session: Session): Session[] {
+  /**
+   * Who hears a chat line: the reference's `_chat_audience` (`emu_server.py:4839-4845`).
+   *
+   * Two branches, and both were wrong here:
+   *
+   * - **In a room**, the audience is `room.members.values()` -- and the reference does *not*
+   *   filter the sender out. Sending the line back to the sender is deliberate: the client
+   *   echoes nothing locally, so without the round trip the sender's own chat pane stays empty.
+   *   This used to filter `s !== session` (a sensible-looking guard that made the speaker's own
+   *   line invisible in the lobby and in every room) and, worse, the megaphone and ban-vote
+   *   paths never consulted the room at all -- they always used this channel-wide list, so a
+   *   megaphone sent from inside a room went to the whole channel *except* the room's other
+   *   members, who should have been the only recipients.
+   * - **In the lobby**, the list is filtered on `s.room_id is None and s.lobby_ready` -- a
+   *   player who has authenticated to the channel but has not entered the lobby stage (C->S 64)
+   *   must not receive lobby chat. `lobbyReady` is the port's name for that flag
+   *   (`session.ts:198`, `emu_server.py:238`).
+   *
+   * Callers must not re-filter. Every chat fan-out in the reference -- 16, 20's success line is
+   * separate, 72, 91/92, 97 -- goes through this one function.
+   */
+  private chatAudience(session: Session): Session[] {
+    const room = this.roomOf(session);
+    if (room !== null) return room.all().map((m) => m.session);
     return [...this.sessions].filter(
       (s) =>
-        s !== session &&
+        s.roomId === null &&
+        s.lobbyReady &&
         !s.closed &&
         s.phase !== 'channel_auth' &&
         s.world === session.world &&

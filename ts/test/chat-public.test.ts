@@ -111,6 +111,114 @@ describe('C->S 16 public chat', () => {
   }, 20_000);
 });
 
+/**
+ * Audience scope: who hears a chat line.
+ *
+ * `_chat_audience` (emu_server.py:4839-4845) is one function with two branches, and the port
+ * had neither of them right:
+ *
+ *   room  -> `list(room.members.values())`           (no filtering of the sender)
+ *   lobby -> `s.room_id is None and s.lobby_ready`   (not "same channel" alone)
+ *
+ * The practical consequences were: the speaker never saw their own line, a player who had
+ * authenticated to the channel but not entered the lobby stage received lobby chat, and the
+ * megaphone/ban-vote paths -- which used a channel-wide list unconditionally -- went to the
+ * wrong people when used from inside a room.
+ */
+describe('chat audience scope', () => {
+  /** Drain every frame the server has already sent; returns the opcodes in order. */
+  async function drain(cli: Client, quietMs = 200): Promise<number[]> {
+    const out: number[] = [];
+    for (;;) {
+      try {
+        out.push((await cli.next(3, false, quietMs)).opcode);
+      } catch {
+        return out;
+      }
+    }
+  }
+
+  test('the speaker sees their own line in the lobby', async () => {
+    const ports = await start();
+    const talker = await enterLobby(ports, 'echoA');
+    const listener = await enterLobby(ports, 'echoB');
+    await drain(talker);
+    await drain(listener);
+
+    talker.send(new PacketWriter(16, 2).string('my own line'));
+    await Bun.sleep(300);
+    const own = await drain(talker);
+    const theirs = await drain(listener);
+
+    // The client echoes nothing locally, so a server that filters the sender leaves the
+    // speaker's own chat pane permanently empty.
+    expect(own.filter((o) => o === 21).length).toBe(1);
+    // Positive control: the listener got it too, so the line was broadcast, not just mirrored.
+    expect(theirs.filter((o) => o === 21).length).toBe(1);
+  }, 20_000);
+
+  test('a channel session that has not entered the lobby receives no lobby chat', async () => {
+    const ports = await start();
+    const talker = await enterLobby(ports, 'scopeA');
+    // Channel auth done (so it is in `sessions`) but C->S 64 never sent, so `lobbyReady` is
+    // still false -- the reference's `s.lobby_ready` term.
+    const raw = await loginToChannel(ports, 'scopeB');
+    clients.push(raw);
+    await Bun.sleep(250);
+    await drain(talker);
+    await drain(raw);
+
+    talker.send(new PacketWriter(16, 2).string('lobby only'));
+    await Bun.sleep(350);
+    expect((await drain(raw)).filter((o) => o === 21).length).toBe(0);
+
+    // Positive control: after C->S 64 the same session does receive it. Without this the
+    // assertion above would also pass if chat were simply broken for everyone.
+    raw.send(new PacketWriter(64, 2).u16(0));
+    await raw.nthOpcode(21, 0, 3000); // the stage-11 welcome line means lobbyReady took effect
+    await drain(talker);
+    await drain(raw);
+    talker.send(new PacketWriter(16, 2).string('now you see it'));
+    await Bun.sleep(350);
+    expect((await drain(raw)).filter((o) => o === 21).length).toBe(1);
+  }, 20_000);
+
+  test('a megaphone sent from inside a room reaches the room, not the channel', async () => {
+    const ports = await start();
+    const chief = await enterLobby(ports, 'megA');
+    const mate = await enterLobby(ports, 'megB');
+    const outsider = await enterLobby(ports, 'megC');
+    await drain(chief);
+    await drain(mate);
+    await drain(outsider);
+
+    chief.send(new PacketWriter(75, 2).string('meg').string('').u8(0).u8(1).u8(0).u8(14).u32(0));
+    const p79 = await chief.until(79);
+    const r79 = new PacketReader(p79.pkt.payload, 3);
+    r79.u8();
+    const roomNo = r79.u16();
+    mate.send(new PacketWriter(76, 2).u16(roomNo).u32(0).string('').u8(0));
+    await mate.until(80);
+    await Bun.sleep(300);
+    await drain(chief);
+    await drain(mate);
+    await drain(outsider);
+
+    // C->S 72: u8 speakerKind, u8 itemType, str msg.
+    chief.send(new PacketWriter(72, 2).u8(1).u8(15).string('gold shout'));
+    await Bun.sleep(400);
+    const inRoom = (await drain(mate)).filter((o) => o === 21).length;
+    const inLobby = (await drain(outsider)).filter((o) => o === 21).length;
+    const self = (await drain(chief)).filter((o) => o === 21).length;
+
+    // `_chat_audience` with a room is room.members.values() -- so the room hears it, the
+    // lobby does not, and the sender is included because the reference does not filter them.
+    expect(inRoom).toBe(1);
+    expect(self).toBe(1);
+    expect(inLobby).toBe(0);
+  }, 25_000);
+});
+
 describe('S->C 21 prefix injection', () => {
   /**
    * S->C 21 (`chatLine`) writes a SECOND string when the first starts with `//` -- that is how
