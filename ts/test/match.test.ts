@@ -159,6 +159,32 @@ describe('match start', () => {
     cli.end();
   });
 
+  test('a load ack before S->C 182 is refused and cannot start the round', async () => {
+    // C->S 145 is a *reply* to S->C 182. The reference refuses one that arrives first
+    // (emu_server.py:2360-2362), and the refusal is load-bearing rather than pedantic: an early
+    // ack puts the slot into `loadAcked` before the client could possibly have loaded, and
+    // `startRound` fires on `every(...)`. One forged 145 would shorten the wait for everybody
+    // and begin the round with that client still on the loading screen.
+    const ports = await start({ allowSolo: true });
+    const { cli } = await createRoom(ports, 'solo-early');
+    ready(cli, 0);
+
+    // Up to S->C 113 the client has the map but has not been told to load it.
+    await cli.until(113);
+
+    // Ack now, before 182 exists.
+    ackLoad(cli);
+    await Bun.sleep(250);
+    expect(cli.has(135)).toBe(false); // the round must not have started
+
+    // Positive control: the same ack *after* 182 does start it, so the refusal above was about
+    // ordering and not about this fixture being unable to start at all.
+    await cli.until(182);
+    ackLoad(cli);
+    await cli.until(135);
+    cli.end();
+  });
+
   test('two players both have to load before the round starts', async () => {
     const ports = await start();
     const { cli: chief, roomNo } = await createRoom(ports, 'chief');
@@ -987,6 +1013,40 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     expect(r.u16()).toBe(200);
     // The thrower must not receive its own dart: it spawned one locally already.
     expect(chief.has(145)).toBe(false);
+    chief.end();
+    guest.end();
+  });
+
+  test('a bodyless or non-zero-header C->S 120 is refused, credit intact', async () => {
+    // With no credit at all this needs two stages: first show the credit survives a rejected
+    // throw, then show a well-formed throw still works. Without the credit-survives half, a
+    // server that dropped the packet *after* spending the item would pass.
+    const { chief, guest, round } = await twoUp('dart2');
+    round.grantCredit(0, USE_ACTION_DART, Date.now());
+
+    // One byte: the invented "flag == 1" control form. It used to place a dart at (0,0) with no
+    // shape validation at all. C->S 120 is eight bytes, always (spec L2398-2406).
+    chief.send(new PacketWriter(120, 2).u8(1));
+    expect(await guest.until(145, 400).then(() => true, () => false)).toBe(false);
+
+    // A *zero* header with the body cut short. Both layers must reject it, and either would be
+    // enough on its own: the explicit byte-count guard drops it here, and without that guard the
+    // reader throws PacketCodecError on underflow and the dispatcher drops the packet per-packet.
+    // Asserting the outcome rather than the mechanism keeps the test honest about that -- it is
+    // a defence-in-depth case, not the signature of the bug above.
+    chief.send(new PacketWriter(120, 2).u8(0).u16(10));
+    expect(await guest.until(145, 400).then(() => true, () => false)).toBe(false);
+
+    // Eight bytes with a non-zero header: same rejection, and the coordinate must not leak.
+    chief.send(new PacketWriter(120, 2).u8(7).u16(300).u16(300).u8(2).u16(200));
+    expect(await guest.until(145, 400).then(() => true, () => false)).toBe(false);
+
+    // The credit must still be there, or those two rejects silently burned the item.
+    chief.send(new PacketWriter(120, 2).u8(0).u16(120).u16(80).u8(2).u16(200));
+    const { pkt } = await guest.until(145);
+    const r = new PacketReader(pkt.payload, 3);
+    expect(r.u8()).toBe(0);
+    expect(r.u16()).toBe(120);
     chief.end();
     guest.end();
   });

@@ -482,6 +482,15 @@ export class GameChannels {
   acknowledgeLoad(session: Session, room: Room, ack: boolean): void {
     const g = this.games.get(room.roomId);
     if (g === undefined || !room.started || room.roundStarted) return;
+    // The ack is a *reply* to S->C 182, so a slot that was never sent one cannot legitimately be
+    // answering (emu_server.py:2360-2362). Accepting it early is worse than a protocol nit: it
+    // puts the slot into `loadAcked` before the client could have loaded, and `startRound` fires
+    // on `every(...)` -- so a single forged 145 shortens the wait for everyone, and the round
+    // begins while that client is still on the loading screen.
+    if (!g.loadRequested.has(session.slot)) {
+      this.deps.log(`[${session.peer}] C->S 145 before S->C 182 for slot ${session.slot}; ignored`);
+      return;
+    }
     if (!ack) {
       // A client that reports a load failure cannot be carried; drop it and let the rest go.
       this.deps.log(`[${session.peer}] load failed; removing from the match`);
@@ -1362,39 +1371,33 @@ export class GameChannels {
   dartThrow(
     room: Room,
     session: Session,
-    msg: { flag: number; x: number; y: number; dir: number; dist: number },
+    msg: { zero: number; x: number; y: number; dir: number; dist: number },
   ): void {
     const g = this.games.get(room.roomId);
     if (g?.round == null) return;
     const now = this.deps.now();
+    // Every check below runs unconditionally. There is no bodyless variant of C->S 120 to skip
+    // them for: the reference reads eight bytes, rejects `zero != 0`, and only then spends the
+    // Dart credit. Shape first, credit second, so a malformed throw does not burn the item.
+    if (msg.zero !== 0 || msg.dir >= 4) {
+      this.deps.log(`[${session.peer}] op120 rejected: hdr=${msg.zero} dir=${msg.dir}`);
+      return;
+    }
+    // The reference caps this at `13 * 40` because its map was 13 rows; derive it from the
+    // map instead so a larger arena is not silently unthrowable.
+    if (msg.dist > g.round.maxDartDistance()) {
+      this.deps.log(`[${session.peer}] op120 distance out of range: ${msg.dist}`);
+      return;
+    }
     // The dart is only legitimate if this slot spent the item moments ago. Without the credit,
     // any client could spray darts.
-    // Shape first, credit second. The reference checks its header, direction and distance
-    // before consuming the credit, so a malformed throw does not burn the item.
-    if (msg.flag === 0) {
-      if (msg.dir >= 4) {
-        this.deps.log(`[${session.peer}] op120 direction out of range: ${msg.dir}`);
-        return;
-      }
-      // The reference caps this at `13 * 40` because its map was 13 rows; derive it from the
-      // map instead so a larger arena is not silently unthrowable.
-      if (msg.dist > g.round.maxDartDistance()) {
-        this.deps.log(`[${session.peer}] op120 distance out of range: ${msg.dist}`);
-        return;
-      }
-    }
     if (!g.round.consumeCredit(session.slot, USE_ACTION_DART, now)) {
       this.deps.log(`[${session.peer}] op120 without a dart credit; dropped`);
       return;
     }
     for (const m of room.all()) {
       if (m.session === session) continue;
-      dartSpawn(
-        m.session,
-        msg.flag === 0
-          ? { flag: 0, x: msg.x, y: msg.y, dir: msg.dir, dist: msg.dist }
-          : { flag: msg.flag },
-      );
+      dartSpawn(m.session, { flag: 0, x: msg.x, y: msg.y, dir: msg.dir, dist: msg.dist });
     }
   }
 

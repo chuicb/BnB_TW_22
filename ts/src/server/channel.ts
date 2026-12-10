@@ -1208,30 +1208,26 @@ export class ChannelDispatcher implements Dispatcher {
         return;
       }
       case 120: {
-        // Dart throw: u8 flag; flag == 0 is followed by u16 x, u16 y, u8 dir, u16 dist, and
-        // flag == 1 is the bodyless control form. The reference also reads a client duration,
-        // which it does not forward -- it caps the dart's life server-side instead.
-        const flag = r.u8();
-        let x = 0;
-        let y = 0;
-        let dir = 0;
-        let dist = 0;
-        if (flag === 0) {
-          if (r.remaining < 7) return; // truncated body: drop rather than read past the end
-          x = r.u16();
-          y = r.u16();
-          dir = r.u8();
-          dist = r.u16();
-          // No x/y bound here on purpose. The reference (sub_4E8CCC) validates only the header
-          // byte, the direction and `dist`; it never range-checks the coordinate. The old
-          // `x >= 640 || y >= 520` was an invented screen size -- the spec's only 640 is
-          // `g_Game+64032` (localSlot) -- and real maps are 640x560, so every throw into the
-          // bottom row was silently dropped. Direction and distance are bounded in `dartThrow`.
-          if (dir >= 4) return;
-        }
+        // Dart throw: `u8 zero, u16 x, u16 y, u8 dirOrVal, u16 dist` -- always eight bytes
+        // (spec L2398-2406, sub_4E8CCC via sub_4E8A2B; the spec lists exactly one send site and
+        // one variant). This used to accept `u8 flag` with "flag == 1 means bodyless" and, on
+        // that path, skipped every shape check below: one byte was enough to place a dart at
+        // (0,0) and burn a credit. There is no such variant -- the header byte is a constant 0
+        // and the remainder is always present.
+        if (r.remaining < 7) return; // truncated body: drop rather than read past the end
+        const zero = r.u8();
+        const x = r.u16();
+        const y = r.u16();
+        const dir = r.u8();
+        const dist = r.u16();
+        // No x/y bound here on purpose. The reference (sub_4E8CCC) validates only the header,
+        // the direction and `dist`; it never range-checks the coordinate. The old
+        // `x >= 640 || y >= 520` was an invented screen size -- the spec's only 640 is
+        // `g_Game+64032` (localSlot) -- and real maps are 640x560, so every throw into the
+        // bottom row was silently dropped. Direction and distance are bounded in `dartThrow`.
         const room = this.roomOf(session);
         if (room === null || this.games === null) return;
-        this.games.dartThrow(room, session, { flag, x, y, dir, dist });
+        this.games.dartThrow(room, session, { zero, x, y, dir, dist });
         return;
       }
       case 142: {
