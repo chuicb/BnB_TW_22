@@ -2436,3 +2436,81 @@ describe('a title change sends only the title mask', () => {
     viewer.end();
   }, 25_000);
 });
+
+/**
+ * A finished round must cancel every timer it armed.
+ *
+ * The reference has `Room.cancel_round_handles()` (`emu_server.py:513-519`) and calls it from
+ * `end_round`; the port had no such method, so `settleRound` cancelled only the deadline and
+ * `abandon` only the load timeout. The one that matters is the four-second S->C 153 delay armed
+ * by `finishRound`: its closure captures the `Room` object, so if the round settles by another
+ * route and the room starts a *new* match inside that window, the old timer fires mid-match and
+ * calls `settleRound`, which sets `round = null`, `started = false` and returns every member to
+ * the prepare stage. A player who wins and immediately rematches loses the new match to the
+ * previous one's timer.
+ */
+describe('a finished round cancels its timers', () => {
+  /** Two players in a room, both loaded, S->C 135 received. */
+  async function startMatch(chief: Client, guest: Client): Promise<void> {
+    // The chief's C->S 96 is the start gesture; the guest's C->S 86 readies slot 1, and the
+    // server refuses to start while a non-chief slot is unready (code 2).
+    chief.send(new PacketWriter(96, 2).u8(0).u8(0));
+    guest.send(new PacketWriter(86, 2).u8(1).u32(0));
+    await chief.until(113);
+    // 182 is the load request; a 145 sent before it is logged "before S->C 182 ... ignored"
+    // and the round never starts.
+    await chief.until(182);
+    await guest.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+  }
+
+  test('the S->C 153 delay does not tear down the next match', async () => {
+    const ports = await start({ allowSolo: true });
+    const { cli: chief, roomNo } = await createRoom(ports, 'chief-timer');
+    const guest = await joinRoom(ports, 'guest-timer', roomNo);
+
+    await startMatch(chief, guest);
+    // The room id the server actually allocated, read from its own map rather than guessed:
+    // room numbers restart per channel and `?? 1` would silently target the wrong room.
+    const roomIds = [...(server!.games as unknown as { games: Map<number, unknown> }).games.keys()];
+    if (roomIds.length !== 1) throw new Error(`expected one room, saw ${roomIds.length}`);
+    const roomId = roomIds[0]!;
+    expect(gamesOf(roomId).round).not.toBeNull();
+
+    // The internal surface is reached deliberately: this test is about *when* a timer fires,
+    // and there is no wire opcode that ends a round on demand.
+    const channels = server!.games as unknown as {
+      games: Map<number, { roundEnding: { handle: unknown } }>;
+      finishRound(room: unknown, winner: number | null): void;
+      settleRound(room: unknown, winner: number | null): void;
+    };
+    const room = (
+      server!.channelDispatcher as unknown as { lobby: { rooms: Map<number, unknown> } }
+    ).lobby.rooms.get(roomId)!;
+
+    channels.finishRound(room, 0);
+    await Bun.sleep(80);
+    // Deciding the round arms the four-second delay. This is the handle that used to leak.
+    expect(channels.games.get(roomId)!.roundEnding.handle).not.toBeNull();
+
+    // Settle now, then start match two inside the old delay's window. Before the fix the
+    // handle survived both of these and fired 4 s later.
+    channels.settleRound(room, 0);
+    await Bun.sleep(50);
+    expect(channels.games.get(roomId)!.roundEnding.handle).toBeNull();
+
+    await startMatch(chief, guest);
+    expect(gamesOf(roomId).round).not.toBeNull();
+
+    // Wait out the old delay's 4 s. This is the actual assertion: match two is still running.
+    await Bun.sleep(4500);
+    expect(gamesOf(roomId).round).not.toBeNull();
+    expect((room as { started: boolean }).started).toBe(true);
+    expect((room as { roundStarted: boolean }).roundStarted).toBe(true);
+
+    chief.end();
+    guest.end();
+  }, 40_000);
+});

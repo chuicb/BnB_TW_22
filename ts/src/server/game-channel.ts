@@ -803,10 +803,10 @@ export class GameChannels {
     // end_round(players_left) path does too -- it never reaches the profile loop. A *decided*
     // round was already recorded by `finishRound` at decision time, before the delay; recording
     // again here would double-count every match.
-    if (g.deadline !== null) {
-      g.deadline.cancel();
-      g.deadline = null;
-    }
+    // Every handle, not just the deadline: this is the reference's `end_round` ->
+    // `cancel_round_handles()`. In particular the four-second `roundEnding` timer closes over
+    // this room, so leaving it armed lets a previous match's result delay tear down the next one.
+    this.cancelRoundHandles(g);
     room.roundStarted = false;
     room.started = false;
     g.round = null;
@@ -847,9 +847,41 @@ export class GameChannels {
     );
   }
 
+  /**
+   * Cancel every timer this room has armed -- the reference's `Room.cancel_round_handles()`
+   * (`emu_server.py:513-519`), which loops over `round_deadline_handle`, `round_end_handle`,
+   * `load_deadline_handle`, `load_flush_handle` and `tick_handle`.
+   *
+   * This existed in the reference from the start and had **no counterpart here**: `settleRound`
+   * cancelled only `deadline`, and `abandon` only `timeout`. The two that leak are `flush` and
+   * `roundEnding.handle`, and the second one is a live defect rather than untidiness:
+   *
+   * `finishRound` arms the 4 s S->C 153 delay with a closure over the `Room` object. Nothing
+   * cancelled it, so if the round settled by another route and the room started a *new* match
+   * inside those four seconds, the old timer fired during match two and called
+   * `settleRound(room, winner)` -- tearing down a round that had just begun: `round = null`,
+   * `started = false`, every member back to `prepare`. Measured with a two-player room
+   * (probe `/tmp/stale2.ts`): R1 decided -> handle armed -> forced settle -> R2 live ->
+   * four seconds later "round = null, room.started = false". A player who wins and immediately
+   * rematches loses that match to their previous one's timer.
+   *
+   * Called from `settleRound` (the teardown, i.e. the reference's `end_round`) and from
+   * `abandon`, which is where the reference calls it: `end_round` does
+   * `if not room.started: return` first, so every live round reaches `cancel_round_handles()`.
+   */
+  private cancelRoundHandles(g: RoomGame): void {
+    for (const h of [g.timeout, g.deadline, g.flush, g.roundEnding.handle]) {
+      h?.cancel();
+    }
+    g.timeout = null;
+    g.deadline = null;
+    g.flush = null;
+    g.roundEnding.handle = null;
+  }
+
   private abandon(room: Room): void {
     const g = this.games.get(room.roomId);
-    if (g?.timeout != null) g.timeout.cancel();
+    if (g !== undefined) this.cancelRoundHandles(g);
     this.games.delete(room.roomId);
     // The set is keyed by roomId and outlives the Game object; without this a room that is
     // created and destroyed 500 times leaves 500 orphaned sets behind.

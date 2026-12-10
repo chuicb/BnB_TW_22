@@ -25,7 +25,9 @@ import {
   makeLoadout,
   DRAW,
 } from '../src/game/round.ts';
-import { PlayerLoadout, TYPE_ID_DRILL, USE_ACTION_REMOTE_BOMB, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
+import {
+  PlayerLoadout, STATUS_FRAME_MS, TYPE_ID_DRILL, USE_ACTION_REMOTE_BOMB, USE_ACTION_SHIELD,
+} from '../src/game/loadout.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -1345,6 +1347,64 @@ describe('round clock and bubble timeout', () => {
     r2.tickExplosions(b1.explodeAt);
     r2.pruneDeadBombs(b1.explodeAt + 5000);
     expect(r2.bombs.size).toBe(0);
+  });
+
+  test('the status tick expires timed statuses without anyone asking', () => {
+    // `_on_status_tick` calls `expire_status` for every player (emu_server.py:4406-4407). The
+    // port only ever reached `expireStatus` lazily from `hasStatus(name, now)`, so a status that
+    // expired while its owner was never queried stayed in `flags` and `statusUntil` for the rest
+    // of the round -- and the doc comment on `statusTick` claimed the sweep was already happening.
+    const r = new Round({
+      map: bula, itemSeed: 1,
+      players: [{ slot: 0, uid: 1000, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) }],
+      catalog,
+    });
+    const p = r.players.get(0)!;
+    p.loadout.setStatus('superman', 10, 0); // ten frames from clock 0
+    expect(p.loadout.hasStatus('superman')).toBe(true);
+
+    // Just before the deadline the tick must not clear it. The frame length comes from the
+    // module, not from a guess: `STATUS_FRAME_MS` is 60, and a hardcoded 33 would make this test
+    // assert the wrong instant and pass for the wrong reason.
+    const deadline = 10 * STATUS_FRAME_MS;
+    r.statusTick(deadline - 1);
+    expect(p.loadout.hasStatus('superman')).toBe(true);
+
+    // Past it, the sweep removes it -- with no read in between to do the work lazily.
+    r.statusTick(deadline + 1);
+    expect(p.loadout.hasStatus('superman')).toBe(false);
+    // Both the flag and the deadline, not just the flag: a leftover deadline would be re-read
+    // by the next `hasStatus(name, now)` and (worse) would make `setStatus` look already timed.
+    expect(p.loadout.statusUntil.has('superman')).toBe(false);
+  });
+
+  test('a blast past 512 bombs prunes, at the lower threshold the tick does not use', () => {
+    // The reference has TWO prune sites with different thresholds: `len(room.bombs) > 512` right
+    // after a blast (emu_server.py:2887) and `len(room.bombs) > 1024` on the status tick
+    // (:4415). The port had only the 1024 one, so a busy exchange could not reclaim
+    // `bombsByRequest` until the next 20 Hz tick -- the blast path is the one that allocates in
+    // bulk, which is why the reference prunes there at half the threshold.
+    const r = new Round({
+      map: bula, itemSeed: 1,
+      players: [{ slot: 0, uid: 1000, charId: 0, team: 0, loadout: makeLoadout(bombers, 0) }],
+      catalog,
+    });
+    const bombs = (r as unknown as {
+      bombs: Map<number, { bombKey: number; exploded: boolean; explodedAt: number }>;
+    }).bombs;
+    // Seed 513 *already exploded* bombs older than the 5 s grace, which is exactly the state a
+    // long match reaches; then detonate one live bomb to drive `tickExplosions`.
+    const p = r.players.get(0)!;
+    for (let i = 0; i < 513; i++) {
+      bombs.set(10_000 + i, { bombKey: 10_000 + i, exploded: true, explodedAt: 1 });
+    }
+    const live = r.placeBomb({ ownerSlot: 0, bombKey: 7, row: p.row, col: p.col, power: 1 }, 0);
+    expect(bombs.size).toBeGreaterThan(512);
+    r.tickExplosions(live.explodeAt + 6000); // well past BOMB_ACK_GRACE_MS
+
+    // The 513 dead ones are gone; the one that just exploded is inside its own grace window.
+    expect(bombs.size).toBe(1);
+    expect(bombs.has(live.bombKey)).toBe(true);
   });
 
   test('a bubble formed at clock 0 still expires', () => {

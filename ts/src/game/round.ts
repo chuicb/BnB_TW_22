@@ -26,8 +26,8 @@ import {
   type BlastTileDirections,
 } from './blast.ts';
 import {
-  PlayerLoadout, applyPickup, consumeActive, USE_ACTION_REMOTE_BOMB, USE_ACTION_DRILL,
-  TYPE_ID_DRILL, type PickupItem, type ShipTable,
+  PlayerLoadout, applyPickup, consumeActive, expireStatus, USE_ACTION_REMOTE_BOMB,
+  USE_ACTION_DRILL, TYPE_ID_DRILL, type PickupItem, type ShipTable,
 } from './loadout.ts';
 import { planMapDrops, type DropPlan, type ItemCatalog, type PreAssignedItem } from './items.ts';
 import {
@@ -172,6 +172,18 @@ export const DRAW = -1;
  * every 200 ms, so a retransmit can arrive well after the bomb is gone.
  */
 export const BOMB_ACK_GRACE_MS = 5000;
+
+/**
+ * Post-blast prune threshold: `emu_server.py:2887` (`if len(room.bombs) > 512`).
+ *
+ * Deliberately distinct from `STATUS_TICK_PRUNE_THRESHOLD` below -- the reference has both, at
+ * different values and different sites, and collapsing them into one number loses the fact that
+ * the blast path is the one that allocates in bulk.
+ */
+const BLAST_PRUNE_THRESHOLD = 512;
+
+/** Status-tick prune threshold: `emu_server.py:4415` (`if room.bombs and len(room.bombs) > 1024`). */
+const STATUS_TICK_PRUNE_THRESHOLD = 1024;
 
 /**
  * How long a GreenDevil pickup keeps C->S 142 legal, in milliseconds.
@@ -680,6 +692,15 @@ export class Round {
    * passed, which is exactly what the lazy paths do on read.
    */
   statusTick(now: number): void {
+    // The reference sweeps every player's timed statuses here (`expire_status` in the
+    // `_on_status_tick` loop). The comment above used to claim this was already happening on
+    // every tick; it was not -- `expireStatus` existed and was only ever reached lazily from
+    // `hasStatus(name, now)`, so a status that expired while its owner was never queried stayed
+    // in `flags` and `statusUntil` for the rest of the round. That is invisible on the wire
+    // (nothing iterates `flags` to build a packet), so it is a state-hygiene fix, not a
+    // behaviour one -- but the round is the authority for a player's status and it should not
+    // hold a status that has already ended.
+    for (const player of this.players.values()) expireStatus(player.loadout, now);
     for (const key of [...this.credits.keys()]) {
       const until = this.credits.get(key)!;
       if (until <= now) this.credits.delete(key);
@@ -691,7 +712,7 @@ export class Round {
     // The reference prunes its predicted-bomb map only past 1024 live bombs (emu_server.py:4415)
     // because the map exists to answer idempotent retransmits, and dropping entries early would
     // let a retransmit allocate a duplicate. Same threshold, same reason.
-    if (this.bombs.size > 1024) {
+    if (this.bombs.size > STATUS_TICK_PRUNE_THRESHOLD) {
       for (const [key, bomb] of [...this.bombsByRequest]) {
         if (!this.bombs.has(bomb.bombKey)) this.bombsByRequest.delete(key);
       }
@@ -740,6 +761,19 @@ export class Round {
     // mid-expansion would otherwise stop shielding a bomb behind it, which the reference does
     // not do (sub_4E6AB4 handles visited==2 last).
     this.applyFlames(flameCells(result), result, now);
+    // The reference prunes here too, at a *lower* threshold than the status tick
+    // (`len(room.bombs) > 512`, emu_server.py:2887) and only after a blast, because that is the
+    // one path that can push the map past it in a single event. Its tick uses 1024. Two sites,
+    // two thresholds -- the port had neither, so `bombsByRequest` could only be reclaimed on the
+    // 20 Hz tick and never during a busy exchange. Keeping both matters: the blast path is the
+    // one that actually allocates in bulk (a chain detonation allocates every ignited key at
+    // once), and the tick is a backstop for everything else.
+    if (this.bombs.size > BLAST_PRUNE_THRESHOLD) {
+      this.pruneDeadBombs(now);
+      for (const [req, bomb] of [...this.bombsByRequest]) {
+        if (!this.bombs.has(bomb.bombKey)) this.bombsByRequest.delete(req);
+      }
+    }
     return ignited;
   }
 
