@@ -461,6 +461,147 @@ def section_comment_claims() -> list[str]:
     return out
 
 
+def section_c2s_dispatch_parity() -> list[str]:
+    """C->S opcodes the reference dispatches that the TS dispatcher never sees.
+
+    This is the whole-point-of-the-port check, and it took until §129 to write it. Every
+    earlier section compared a *property* of the code (hardcoded constants, unsigned widths,
+    dead ternaries); none compared the two dispatch tables directly. `audit_coverage.py` comes
+    closest but compares the oracle against the *spec*, never against `ts/`.
+
+    Three syntaxes must all be recognised, or the answer is wrong in the dangerous direction
+    (a real handler reported missing):
+
+      1. `case 6: {`                - the switch in channel.ts
+      2. `if (opcode !== 6) { ... }` - dispatchAuth's guard, which *is* the op-6 handler
+      3. `opcode === 8`              - inline comparisons
+
+    §129's first attempt used only syntax 1 and reported C->S 6 and C->S 8 as missing. Op 6 is
+    the channel ticket redemption -- the single most important inbound packet in the port -- and
+    it is handled entirely by a guard (`if (opcode !== 6) { log; return; }`) with no `case`
+    label anywhere. A tool that reads only `case` labels therefore reports the port's centre as
+    a hole while reporting nothing about the edges.
+
+    On the oracle side, `op ==`, `op in (...)` and dict-form `handlers = { N: ... }` are all
+    real dispatch, and `lobby_resources` is checked by membership rather than by a literal.
+    """
+    src = (ROOT / "server/emu_server.py").read_text(encoding="utf-8")
+    lines = src.split("\n")
+
+    def region(pat: str) -> str:
+        i = next(k for k, l in enumerate(lines) if re.match(pat, l))
+        j = next((k for k in range(i + 1, len(lines)) if re.match(r"    (async )?def ", lines[k])), len(lines))
+        return "\n".join(lines[i:j])
+
+    oracle: set[int] = set()
+    for pat in (
+        r"    async def dispatch_login\(",
+        r"    async def dispatch_channel\(",
+        r"    def _dispatch_game_action\(",
+    ):
+        body = region(pat)
+        oracle |= {int(m.group(1)) for m in re.finditer(r"op\s*==\s*(\d+)", body)}
+        for m in re.finditer(r"op\s+in\s*\(([\d,\s]+)\)", body):
+            oracle |= {int(x) for x in re.findall(r"\d+", m.group(1))}
+        for m in re.finditer(r"\{[^{}]*?self\._handle_", body):
+            oracle |= {int(x) for x in re.findall(r"^\s*(\d+):", m.group(0), re.M)}
+    if "if op in self.lobby_resources" in src:
+        oracle |= {276, 278, 281}
+
+    ts: set[int] = set()
+    for f in ("ts/src/server/channel.ts", "ts/src/server/login.ts"):
+        s = (ROOT / f).read_text(encoding="utf-8")
+        ts |= {int(m.group(1)) for m in re.finditer(r"^\s+case (\d+):", s, re.M)}
+        ts |= {int(m.group(1)) for m in re.finditer(r"opcode\s*!==?\s*(\d+)", s)}
+        ts |= {int(m.group(1)) for m in re.finditer(r"opcode\s*===\s*(\d+)", s)}
+
+    out = [
+        f"reference dispatches C->S {op}, ts/ has no branch for it"
+        for op in sorted(oracle - ts)
+    ]
+    # The other direction matters for a different reason: a branch the reference does not have
+    # is either an invention (worse than a gap -- it answers a client that the reference would
+    # have logged and dropped) or a phase split the reference expresses differently. Either way
+    # it needs a human. Ops the reference handles through a membership test rather than a
+    # literal (`lobby_resources`) are already folded into `oracle` above, so they do not appear
+    # here; §129's first pass reported 1/2/15/276/278/281 as TS-only purely because of that.
+    out += [
+        f"ts/ dispatches C->S {op}, reference has no branch for it"
+        for op in sorted(ts - oracle)
+    ]
+    return out
+
+
+def section_s2c_emit_parity() -> list[str]:
+    """S->C opcodes the reference server emits that ts/ never constructs.
+
+    The mirror of `c2s-dispatch-parity`, with a trap that produced a 184-entry false report
+    before it was fixed: the oracle's **test driver** lives in the same file, after
+    `class ProtocolTestClient`, and it constructs packets the server itself never sends. Every
+    `PacketWriter(N, 2)` in that tail is a client-side sample. Cutting the file at that class
+    dropped the candidate list from 22 to 1.
+
+    Two further oracle forms carry the opcode as an *argument*, so a literal scan misses them:
+
+      PacketWriter(N, ...)        direct
+      _room_send(room, N, ...)    broadcast helper
+
+    TS has the mirror problem: most S->C packets come from helpers in `packets.ts` whose opcode
+    is hardcoded in the helper body (`ghostSpawn` -> 156), so literals are found there but not
+    at the call sites. Scanning all of `ts/src/server` covers both.
+
+    A single-direction hit is NOT automatically a defect -- `ts-only` entries are packets this
+    port sends that the reference does not, and §129 adjudicated S->C 156 as exactly that: the
+    reference parses C->S 126 ghost contact but never spawns a ghost, so its ghost pool is
+    always empty. Both directions are reported, and each needs a human.
+    """
+    src = (ROOT / "server/emu_server.py").read_text(encoding="utf-8")
+    cut = src.find("class ProtocolTestClient")
+    if cut < 0:
+        return ["cannot locate ProtocolTestClient; the test-driver cut no longer applies"]
+    server_only = src[:cut]
+
+    oracle: set[int] = set()
+    for m in re.finditer(r"PacketWriter\(\s*(\d+)", server_only):
+        oracle.add(int(m.group(1)))
+    for m in re.finditer(r"_room_send\([^,]+,\s*(\d+)", server_only):
+        oracle.add(int(m.group(1)))
+
+    ts: set[int] = set()
+    for f in sorted((ROOT / "ts/src/server").glob("*.ts")):
+        s = f.read_text(encoding="utf-8")
+        # Strip comments first: §129's first run reported S->C 9 as "emitted by ts/" purely
+        # because a new comment about C->S 8 mentioned `PacketWriter(9, 2)`.
+        s = re.sub(r"/\*.*?\*/", "", s, flags=re.S)
+        s = re.sub(r"//[^\n]*", "", s)
+        for m in re.finditer(r"PacketWriter\(\s*(\d+)", s):
+            ts.add(int(m.group(1)))
+
+    # Adjudicated divergences. An entry here is not "ignore this" -- it is "this was read
+    # against the spec and the difference is deliberate", with the reason carried so the next
+    # person does not have to redo the reading. Same discipline as `oracle-attrs`'s dict (§127).
+    resolved = {
+        156: "ts-only by design: spec S->C 156 Game_GhostSlotSync (spec L5173-5181) is the only "
+             "thing that creates a Game/Ghost object, and the reference parses C->S 126 ghost "
+             "contact without ever spawning one -- so its ghost pool is permanently empty and "
+             "C->S 126 can never fire. ts/ spawns them at round start (game-channel.ts:616) "
+             "and S->C 157 dissolves them; covered by match.test.ts:398.",
+    }
+
+    out = [
+        f"reference emits S->C {op}, ts/ never constructs it"
+        for op in sorted(oracle - ts)
+    ]
+    out += [
+        f"ts/ emits S->C {op}, reference never does -- {resolved[op]}"
+        if op in resolved
+        else f"ts/ emits S->C {op}, reference never does (verify against the spec)"
+        for op in sorted(ts - oracle)
+        if op not in resolved
+    ]
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -472,6 +613,8 @@ SECTIONS = {
     "dead-ternaries": section_dead_ternaries,
     "chat-throttle-wiring": section_chat_throttle_wiring,
     "comment-claims": section_comment_claims,
+    "c2s-dispatch-parity": section_c2s_dispatch_parity,
+    "s2c-emit-parity": section_s2c_emit_parity,
 }
 
 

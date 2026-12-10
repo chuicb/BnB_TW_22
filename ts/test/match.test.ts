@@ -1811,6 +1811,31 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
     chief.end();
     guest.end();
   });
+
+  test('C->S 8 pong is parsed and answered with nothing', async () => {
+    // C->S 8 Channel_PongReply: two variants on one opcode (spec table, both CStage) --
+    //   hasBlob=1 -> u8 hasBlob, u32 len, raw[len]   /   hasBlob=0 -> u8 hasBlob, u32 len
+    // No reply exists (S->C 9 carries a bare u32 nonce and the challenge holds no state here).
+    // This server never initiates S->C 9 -- neither does the reference, whose only
+    // PacketWriter(9, 2) is in its own test driver -- so a pong can only be a client replaying
+    // a probe. Two things must hold anyway: nothing goes back, and a declared blob length
+    // larger than the bytes present is dropped instead of read past the end.
+    const { chief, guest } = await startedPair('fop8');
+    // Variant 2: hasBlob=0, len=0.
+    guest.send(new PacketWriter(8, 2).u8(0).u32(0));
+    // Variant 1: hasBlob=1, len=3, then exactly the 3 bytes.
+    guest.send(new PacketWriter(8, 2).u8(1).u32(3).raw(new Uint8Array([0xaa, 0xbb, 0xcc])));
+    // Malformed: claims 64 bytes, supplies 1. Must not be read as a 64-byte blob.
+    guest.send(new PacketWriter(8, 2).u8(1).u32(64).raw(new Uint8Array([0x01])));
+    for (const cli of [chief, guest]) {
+      await expect(cli.until(8, 400)).rejects.toThrow();
+    }
+    // The session survives all three: a pong must not desync the dispatcher.
+    guest.send(new PacketWriter(14, 2).u32(0).u32(0));
+    await Bun.sleep(120);
+    chief.end();
+    guest.end();
+  });
 });
 
 describe('ban vote 91 / 92', () => {

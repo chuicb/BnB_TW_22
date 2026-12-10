@@ -462,6 +462,36 @@ export class ChannelDispatcher implements Dispatcher {
         session.channelPushed = true;
         return;
       }
+      case 8: {
+        // Channel_PongReply: the client's answer to a server-initiated S->C 9 ping challenge.
+        // Two variants on one opcode (spec table, both attributed to CStage):
+        //   hasBlob=1 -> u8 hasBlob, u32 len, raw[len]
+        //   hasBlob=0 -> u8 hasBlob, u32 len
+        //
+        // Nothing is applied and nothing is sent back: S->C 9 carries a plain u32 nonce and the
+        // challenge has no state on this side, so a pong is evidence of liveness only. This
+        // server never *initiates* S->C 9 either (neither does the reference -- its only
+        // PacketWriter(9, 2) is in its own test driver), so in practice this arrives only from a
+        // client replaying a probe. Parsing it still matters on two counts: the previous
+        // `default:` branch logged the opcode but not the payload, and a length field that
+        // disagrees with the bytes actually present is a desync worth naming rather than
+        // swallowing.
+        const hasBlob = r.remaining > 0 ? r.u8() : 0;
+        const blobLen = r.remaining >= 4 ? r.u32() : 0;
+        if (hasBlob !== 0 && blobLen > 0) {
+          if (r.remaining < blobLen) {
+            this.log(
+              `[${session.peer}] C->S 8 truncated blob: declared ${blobLen}B, have ${r.remaining}B`,
+            );
+            return;
+          }
+          r.raw(blobLen);
+        }
+        this.log(
+          `[${session.peer}] C->S 8 pong hasBlob=${hasBlob} len=${blobLen} (no reply, no state)`,
+        );
+        return;
+      }
       case 14: {
         // Heartbeat. Advances nothing, but it is the reliable flush point for a deferred
         // prepare-room rebuild: the client applies stage changes between recv batches, so this
