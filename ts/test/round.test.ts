@@ -25,7 +25,7 @@ import {
   makeLoadout,
   DRAW,
 } from '../src/game/round.ts';
-import { PlayerLoadout, USE_ACTION_REMOTE_BOMB, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
+import { PlayerLoadout, TYPE_ID_DRILL, USE_ACTION_REMOTE_BOMB, USE_ACTION_SHIELD } from '../src/game/loadout.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -806,6 +806,9 @@ describe('box durability', () => {
   test('the second wave breaks it and only then releases the drop', () => {
     // Two waves on the same cell: the first leaves 1 HP, the second breaks it.
     const r = round([0, 1], 1, camp);
+    // C->S 123 charges the drill, so the actor needs one.
+    r.players.get(0)!.loadout.activeType = TYPE_ID_DRILL;
+    r.players.get(0)!.loadout.activeCount = 9;
     // The drill requires the player to stand next to the target.
     const p0 = r.players.get(0)!;
     p0.row = 0;
@@ -825,6 +828,9 @@ describe('box durability', () => {
     const p0 = r.players.get(0)!;
     p0.row = 5;
     p0.col = 1;
+    // C->S 123 charges the drill (emu_server.py:3166-3182), so five hits need five charges.
+    p0.loadout.activeType = TYPE_ID_DRILL;
+    p0.loadout.activeCount = 5;
     let now = 0;
     for (let hit = 1; hit <= 4; hit++) {
       const res = r.drillBox(0, { row: 5, col: 2, direction: 0 }, now);
@@ -1939,5 +1945,49 @@ describe('the grid bound and the map bound are separate', () => {
     // The map ends at col 4. The fixed grid would allow col 14 -- five columns of difference.
     expect(synth.width).toBeLessThan(GRID_COLS);
     expect(r.slideDestination(b, 2).col).toBe(4);
+  });
+});
+
+/**
+ * C->S 123 charges the drill, and records a pre-deduction so the trailing `act=0` is free.
+ *
+ * The client's order for a drill is 123 then 113 act=0 (sub_44B65D runs inside sub_586205 which
+ * sends 123 immediately; sub_44E498 then sends act=0). The reference therefore charges on 123 and
+ * marks `pre_deducted[(slot, used_type)]` (emu_server.py:3166-3182). TS never wrote that key, so
+ * `alreadyPre` in `spendActive` was always false and the drill cost nothing at all.
+ */
+describe('C->S 123 charges the drill and pre-deducts it', () => {
+  test('a drill with no charge is refused', () => {
+    const r = round([0, 1], 1, camp);
+    const p = r.players.get(0)!;
+    p.row = 5;
+    p.col = 1;
+    expect(p.loadout.activeType).toBe(-1);
+    expect(() => r.drillBox(0, { row: 5, col: 2, direction: 0 }, 0)).toThrow(/no Drill/);
+  });
+
+  test('one drill consumes one charge and makes the trailing act=0 free', () => {
+    const r = round([0, 1], 1, camp);
+    const p = r.players.get(0)!;
+    p.row = 5;
+    p.col = 1;
+    p.loadout.activeType = TYPE_ID_DRILL;
+    p.loadout.activeCount = 3;
+
+    r.drillBox(0, { row: 5, col: 2, direction: 0 }, 0);
+    expect(p.loadout.activeCount).toBe(2);
+
+    // The trailing act=0 for the same type must be a no-op: the charge was already taken by 123.
+    const spent = r.spendActive(0, { activeUsed: 1, typeId: TYPE_ID_DRILL, cashUsed: 0 }, 0);
+    expect(spent.ok).toBe(true);
+    expect(p.loadout.activeCount).toBe(2); // still 2, not 1
+
+    // Positive control: a DIFFERENT item still charges normally, so the no-op above is the
+    // pre-deduction and not "spendActive never charges anything".
+    p.loadout.activeType = TYPE_ID_DRILL;
+    p.loadout.activeCount = 2;
+    const other = r.spendActive(0, { activeUsed: 1, typeId: TYPE_ID_DRILL, cashUsed: 0 }, 5000);
+    expect(other.ok).toBe(true);
+    expect(p.loadout.activeCount).toBe(1);
   });
 });

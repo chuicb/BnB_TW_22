@@ -17,7 +17,7 @@ import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, cellKey, parseI16 } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
-import { USE_ACTION_DART } from '../src/game/loadout.ts';
+import { TYPE_ID_DRILL, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { CREDIT_TTL_MS, FUSE_FALLBACK_MS, Round, makeLoadout } from '../src/game/round.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -385,6 +385,10 @@ describe('C->S 142 carried-item scatter ownership', () => {
       }
     }
     r.setPosition(0, box!.row, box!.col);
+    // C->S 123 charges the drill before the box is damaged (emu_server.py:3166-3182).
+    const actor = r.players.get(0)!;
+    actor.loadout.activeType = TYPE_ID_DRILL;
+    actor.loadout.activeCount = 3;
     const res = r.drillBox(0, { row: box!.row, col: box!.col, direction: 3 }, 0);
     expect(res).not.toBeNull();
     expect(res!.direction).toBe(3);

@@ -26,8 +26,8 @@ import {
   type BlastTileDirections,
 } from './blast.ts';
 import {
-  PlayerLoadout, applyPickup, consumeActive, USE_ACTION_REMOTE_BOMB,
-  type PickupItem, type ShipTable,
+  PlayerLoadout, applyPickup, consumeActive, USE_ACTION_REMOTE_BOMB, USE_ACTION_DRILL,
+  TYPE_ID_DRILL, type PickupItem, type ShipTable,
 } from './loadout.ts';
 import { planMapDrops, type DropPlan, type ItemCatalog } from './items.ts';
 import {
@@ -625,6 +625,39 @@ export class Round {
     }
   }
 
+  /**
+   * The reference's periodic status sweep (`_on_status_tick`, emu_server.py:4400-4424).
+   *
+   * Every 0.25 s the reference drops timed statuses, dead bombs, expired use-credits and expired
+   * pre-deductions, and prunes its predicted-bomb map. TS did the first two on every tick already
+   * and handled the rest *lazily*: a credit or a pre-deduction was only reclaimed when the same
+   * `(slot, key)` was next read, and `bombsByRequest` only when `bombs` exceeded 1024 entries. Lazy
+   * reclamation is fine for correctness -- an expired entry behaves exactly like a missing one --
+   * but it lets the maps grow with anything that is written once and never read again. `act=0`
+   * writes a pre-deduction on every charged item use, so a long round accumulates one per use.
+   *
+   * This is a *sweep*, not a new authority: it deletes only entries whose deadline has already
+   * passed, which is exactly what the lazy paths do on read.
+   */
+  statusTick(now: number): void {
+    for (const key of [...this.credits.keys()]) {
+      const until = this.credits.get(key)!;
+      if (until <= now) this.credits.delete(key);
+    }
+    for (const key of [...this.preDeducted.keys()]) {
+      const until = this.preDeducted.get(key)!;
+      if (until <= now) this.preDeducted.delete(key);
+    }
+    // The reference prunes its predicted-bomb map only past 1024 live bombs (emu_server.py:4415)
+    // because the map exists to answer idempotent retransmits, and dropping entries early would
+    // let a retransmit allocate a duplicate. Same threshold, same reason.
+    if (this.bombs.size > 1024) {
+      for (const [key, bomb] of [...this.bombsByRequest]) {
+        if (!this.bombs.has(bomb.bombKey)) this.bombsByRequest.delete(key);
+      }
+    }
+  }
+
   tickExplosions(now: number): PlacedBomb[] {
     const due = [...this.bombs.values()].filter((b) => !b.exploded && b.explodeAt <= now);
     if (due.length === 0) return [];
@@ -736,6 +769,18 @@ export class Round {
    * to hold a box, the player has to be next to it, and the direction nibble has to agree with
    * where the player actually stands.
    */
+  /**
+   * Every typeId the item table maps to `USE_ACTION_DRILL`, plus the literal 118.
+   *
+   * The reference asks the catalog (`use_action_type_ids(USE_ACTION_DRILL, {TYPE_ID_DRILL})`,
+   * emu_server.py:3166-3167) rather than hardcoding one id, because a build can map the action to
+   * more than one item row. The literal is the fallback when the catalog is absent, same as the
+   * reference's `if catalog is not None else {TYPE_ID_DRILL}`.
+   */
+  private drillTypes(): ReadonlySet<number> {
+    return this.catalog.useActionTypeIds(USE_ACTION_DRILL, [TYPE_ID_DRILL]);
+  }
+
   drillBox(
     slot: number,
     req: { row: number; col: number; direction: number },
@@ -751,6 +796,33 @@ export class Round {
     if (req.direction < 0 || req.direction > 3) throw new RoundError('drill direction out of range');
     const last = this.lastDrillAt.get(slot);
     if (last !== undefined && now - last < DRILL_INTERVAL_MS) throw new RoundError('drilling too fast');
+
+    // Charge the drill BEFORE the box is damaged, and record the pre-deduction.
+    //
+    // The client's own line for a drill is C->S 123 *then* 113 act=0 (sub_44B65D runs inside
+    // sub_586205, which sends 123 immediately; sub_44E498 then sends act=0). So 123 must take the
+    // charge and mark `preDeducted`, or the trailing act=0 charges the same drill a second time.
+    // The reference does exactly this (emu_server.py:3166-3182): look for an existing
+    // `(slot, drillTypeId)` pre-deduction and drop it if found (a retransmitted 123 must not
+    // charge twice), otherwise consume one and record the key so the trailing act=0 is free.
+    //
+    // Without this the drill cost nothing: `preDeducted` was never written anywhere, so
+    // `alreadyPre` in spendActive was always false.
+    let droppedPre: string | null = null;
+    for (const tid of this.drillTypes()) {
+      const k = `${slot}:${tid}`;
+      if ((this.preDeducted.get(k) ?? 0) > now) { droppedPre = k; break; }
+    }
+    if (droppedPre === null) {
+      const before = player.loadout.activeType;
+      if (!consumeActive(player.loadout, this.drillTypes(), 1)) {
+        throw new RoundError('no Drill for this drill request');
+      }
+      // Key by the type actually consumed, so the trailing act=0 (t1 == used_type) matches.
+      this.preDeducted.set(`${slot}:${before}`, now + CREDIT_TTL_MS);
+    } else {
+      this.preDeducted.delete(droppedPre);
+    }
     this.lastDrillAt.set(slot, now);
 
     const key = cellKey(req.row, req.col);

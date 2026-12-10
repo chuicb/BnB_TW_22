@@ -14,7 +14,7 @@ import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { adler32Bnb } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
-import { TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
+import { TYPE_ID_DRILL, TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
 import { DRAW, GRID_COLS } from '../src/game/round.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
@@ -589,6 +589,10 @@ describe('C->S 123 / S->C 154 over the wire', () => {
     const [row, col] = boxKey.split(',').map(Number) as [number, number];
     p.row = row;
     p.col = Math.max(0, col - 1);
+    // C->S 123 charges the drill before the box is damaged (emu_server.py:3166-3182). Without a
+    // charge the request is refused and no S->C 154 follows, so the actor needs one.
+    p.loadout.activeType = TYPE_ID_DRILL;
+    p.loadout.activeCount = 3;
 
     chief.send(new PacketWriter(123, 2).u8(row).u8(col).u8(0 << 4 | 2));
     const { pkt } = await guest.until(154);

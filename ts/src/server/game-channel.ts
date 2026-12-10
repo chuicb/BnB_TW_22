@@ -847,6 +847,10 @@ export class GameChannels {
     // explosion time is what keeps the ack path working: a retransmit arriving a second after
     // the blast still finds its bomb and is re-acked instead of allocating a duplicate.
     g.round.pruneDeadBombs(now);
+    // The reference's own 0.25 s sweep (_on_status_tick, emu_server.py:4400-4424) drops expired
+    // use-credits and pre-deductions here too. TS reclaimed them lazily on read, which is correct
+    // but lets a write-once-never-read entry survive to the end of the round.
+    g.round.statusTick(now);
     // A bubble left alone must still resolve: without this, being trapped is a safe hiding
     // place that also keeps the round from ever being decided.
     const expired = g.round.expireBubbles(now);
