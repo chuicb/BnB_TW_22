@@ -405,3 +405,51 @@ describe('active item consumption', () => {
     expect(new Set(names).size).toBe(names.length);
   });
 });
+
+describe('the id table matches the reference', () => {
+  /**
+   * `test_bnb_sim.py` has three invariants over this table and this port had two of the values
+   * missing entirely (TYPE_ID_QUESTION_MARK and USE_ACTION_GROUND_TRAP). Neither is branched on
+   * -- the code decides on the *effect* byte and on the use-action, never on those ids -- so no
+   * behaviour test ever noticed. The table is still worth holding to the reference: a missing id
+   * is a silent hole for the next rule that needs one.
+   */
+  test('every reference TYPE_ID is present with its own value', async () => {
+    const L = await import('../src/game/loadout.ts');
+    // Values straight from bnb_sim.py:269-279.
+    expect(L.TYPE_ID_DART).toBe(84);
+    expect(L.TYPE_ID_NIDDLE).toBe(86);
+    expect(L.TYPE_ID_POTION).toBe(88);
+    expect(L.TYPE_ID_SHIELD).toBe(91);
+    expect(L.TYPE_ID_CP_NIDDLE).toBe(94);
+    expect(L.TYPE_ID_RESCUE_COIN).toBe(106);
+    expect(L.TYPE_ID_HOLLOW_BOMB).toBe(114);
+    expect(L.TYPE_ID_SPRING).toBe(117);
+    expect(L.TYPE_ID_DRILL).toBe(118);
+    expect(L.TYPE_ID_REMOTE_BOMB).toBe(119);
+    expect(L.TYPE_ID_QUESTION_MARK).toBe(129);
+  });
+
+  test('no two TYPE_IDs share a number, and QuestionMark is not the Dart action', async () => {
+    const L = await import('../src/game/loadout.ts');
+    const ids = [
+      L.TYPE_ID_DART, L.TYPE_ID_NIDDLE, L.TYPE_ID_POTION, L.TYPE_ID_SHIELD,
+      L.TYPE_ID_CP_NIDDLE, L.TYPE_ID_RESCUE_COIN, L.TYPE_ID_HOLLOW_BOMB, L.TYPE_ID_SPRING,
+      L.TYPE_ID_DRILL, L.TYPE_ID_REMOTE_BOMB, L.TYPE_ID_QUESTION_MARK,
+    ];
+    expect(new Set(ids).size).toBe(ids.length);
+    // test_bnb_sim.py:107. Effect 21 and use-action 21 are different tables sharing a number.
+    expect(L.PICKUP_EFFECT_QUESTION_MARK).toBe(21);
+    expect(L.USE_ACTION_DART).toBe(21);
+    expect(L.TYPE_ID_QUESTION_MARK).not.toBe(L.TYPE_ID_DART);
+  });
+
+  test('the remote bomb pool cap is its own constant, not the hollow-bomb id', async () => {
+    const R = await import('../src/game/round.ts');
+    const L = await import('../src/game/loadout.ts');
+    // Both are 114 in the reference (`emu_server.py:2677` vs `bnb_sim.py:275`), by coincidence.
+    // Keeping them as separate names is the point: one is a count, one is an item id.
+    expect(R.REMOTE_BOMB_POOL_CAP).toBe(114);
+    expect(L.TYPE_ID_HOLLOW_BOMB).toBe(114);
+  });
+});

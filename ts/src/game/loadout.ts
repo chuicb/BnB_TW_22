@@ -88,6 +88,12 @@ export const PICKUP_EFFECT_QUESTION_MARK = 21;
  * nothing else, which is why each is named after the table it belongs to. 21 means "dart" here
  * and "question mark" in the pickup table.
  */
+/**
+ * Ground trap (bnb_sim.py:252, `sub_44B89A`). Catalog entry only: the reference names it in
+ * `USE_ACTION_NAMES` and never branches on it, and neither does the port. Kept so the id table
+ * matches the reference's rather than silently omitting a documented value.
+ */
+export const USE_ACTION_GROUND_TRAP = 11;
 export const USE_ACTION_DART = 21;
 export const USE_ACTION_SELF_NEEDLE = 23;
 export const USE_ACTION_POTION = 25;
@@ -114,6 +120,16 @@ export const TYPE_ID_HOLLOW_BOMB = 114;
 export const TYPE_ID_SPRING = 117;
 export const TYPE_ID_DRILL = 118;
 export const TYPE_ID_REMOTE_BOMB = 119;
+/**
+ * The QuestionMark pickup item (bnb_sim.py:279). It grants no item and changes no stat: its
+ * pickup effect (21) only appends to the local QMark log, capped at MAX_QMARK_RECORDS.
+ *
+ * Present for completeness of the id table, not because a rule compares against it: every
+ * decision is made on the *effect* byte, which is why `PICKUP_EFFECT_QUESTION_MARK` below is the
+ * constant that appears in code. 21 is *also* USE_ACTION_DART -- the reference calls that
+ * collision out explicitly (`test_bnb_sim.py:107`), and nothing may ever compare across the two.
+ */
+export const TYPE_ID_QUESTION_MARK = 129;
 
 /** Item names that enable auto-refill, mapped to the cash item they refill from. */
 export const RIDE_AUTOFILL_BY_NAME: ReadonlyMap<string, number> = new Map([

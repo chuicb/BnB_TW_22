@@ -129,6 +129,15 @@ export const BUBBLE_BACKSTOP_MS = 7500;
 
 /** The pool index ceiling for scattered items (0..249). */
 export const MAX_POOL_IDX = 249;
+/**
+ * How many RemoteBombs one player may have in the air at once (`sub_44B7A3` pool cap).
+ *
+ * The reference writes this as a bare `114` at `emu_server.py:2677` with only a `# sub_44B7A3
+ * pool cap` note, and its own log line spells the number out again ("remote pool full (114)").
+ * Naming it here keeps the two apart from `TYPE_ID_HOLLOW_BOMB`, which happens to share the
+ * value: one is a bomb count, the other an item id, and nothing may compare across them.
+ */
+export const REMOTE_BOMB_POOL_CAP = 114;
 
 /**
  * The fixed screen grid the *coordinate translation* uses, 13 rows x 15 cols.
@@ -584,7 +593,7 @@ export class Round {
       throw new RoundError('remote bomb needs an armed credit');
     }
     const live = this.liveBombCount(p.ownerSlot, p.remote === true);
-    const cap = p.remote === true ? 114 : player.loadout.bombs;
+    const cap = p.remote === true ? REMOTE_BOMB_POOL_CAP : player.loadout.bombs;
     if (live >= cap) throw new RoundError(`bomb pool full (${live}/${cap})`);
 
     const bomb: PlacedBomb = {
