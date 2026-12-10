@@ -266,10 +266,38 @@ export class LoginDispatcher implements Dispatcher {
   }
 
   private sendLoginSuccess(session: Session): void {
-    // S->C 4 carries the per-account (uid, v19) pair the client echoes in C->S 6 later.
+    // S->C 4 `Login_Result` (sub_566E08). The layout is fixed by spec L3582-3587; this used to
+    // write `u8(1)` here -- code 1 is *wrong password*, so a web-auth fallback login told the
+    // client its credentials were rejected and then never finished the handshake.
     session.uid = session.uid || 1001;
     const w = new PacketWriter(4, S2C_MODE);
-    w.u8(1).u32(0).u32(session.uid).string(session.account).u8(0);
+    w.u8(0); // success
+    w.u16(1); // loginKeyOrVer
+    w.u8(1); // acctCount, must equal the count C->S 31 sent
+    // One account slot. The tail fields are the TW client's fixed frame (`v26..v39` are unused by
+    // this server, but they are part of the record: the client reads the record by stride, so a
+    // short one makes every following field belong to the wrong account).
+    w.u32(1) // v12
+      .u32(ipToWireU32(this.cfg.redirectIp)) // v14: redirect IP, reading-order u32
+      .u32(this.cfg.redirectPort ?? 0) // v16
+      .u32(session.uid) // v18: real UID, echoed by C->S 6
+      .string(session.account) // v19
+      .u8(0) // v21
+      .u32(1) // v23: MUST be non-zero or sub_5D941A clears the login state
+      .string(session.nick) // v24
+      .u32(0) // v26
+      .u8(0) // v28
+      .u16(0) // v30
+      .u8(0) // v31
+      .u8(0) // v33
+      .u8(0) // v35
+      .u32(0) // v37
+      .u16(0); // v39
+    // Channel-feature tail (`g72..g668`).
+    w.u8(0).u8(0).u8(0).u8(0).u16(0).u8(0);
+    // Feat(9)=T on TW: `u32 n, n * {u32 id, u16 group, u8 f13, str name, u8 f15}`. Zero entries
+    // is the correct minimum -- the list is a promo/cash-shop catalogue, not login state.
+    w.u32(0);
     session.send(w);
   }
 
