@@ -7,7 +7,7 @@
  * before C->S 6. Keeping that boundary explicit is what makes the redirect meaningful:
  * the client's session on :8510 is *finished* once S->C 7 is sent.
  */
-import { AccountStore } from '../db/accounts.ts';
+import { AccountStore, LUCCI_MULTIPLIER_NORMAL } from '../db/accounts.ts';
 import { openDatabase } from '../db/schema.ts';
 import { ChannelDispatcher } from './channel.ts';
 import type { Ticket } from './channel.ts';
@@ -402,10 +402,14 @@ export class BnbServer {
             // `alive[0].team` -- the outfit colour -- so an equality test there credits every
             // player who picked the same colour.
             const won = teamMode ? round.effectiveTeam(m.slot) === winner : alive.has(m.slot);
-            // The Lucci multiplier is a room setting in the reference (S->C 141 byte0). TS sends
-            // the normal value 1 on that packet, and no room option raises it, so 1 is not a
-            // guess here -- it is the same constant the pickup path already sends.
-            const after = this.accounts.applyRound(account, { won, lucciMultiplier: 1 });
+            // The Lucci multiplier is a *room* property in the reference (S->C 141 byte0) that
+            // nothing ever raises, so both send sites use the one shared constant. Keeping it
+            // shared is what stops the reward and the packet from disagreeing -- see
+            // LUCCI_MULTIPLIER_NORMAL's comment.
+            const after = this.accounts.applyRound(account, {
+              won,
+              lucciMultiplier: LUCCI_MULTIPLIER_NORMAL,
+            });
             if (after !== null) {
               // Keep the live session in step so the next S->C 70 reports the new numbers
               // instead of the grade from when the player logged in.

@@ -32,6 +32,22 @@ export interface RoundReward {
   readonly lucciMultiplier: number;
 }
 
+/**
+ * The normal Lucci multiplier: S->C 141 byte 0 *and* the round-reward multiplier.
+ *
+ * The reference keeps this as a *room* property (`Room.lucci_multiplier`, `emu_server.py:446`)
+ * and reads it in two places: the reward (`prof.lucci += 50 * max(1, room.lucci_multiplier)`,
+ * `:2536`) and the authoritative-pickup tail (`:3271`). Nothing in the reference ever sets it to
+ * anything but 1 -- there is no room option that raises it, no PC-room detection -- so the port
+ * sends the constant instead of carrying an unreachable field.
+ *
+ * Both send sites must use *this* constant. They were two separate literal `1`s (one in
+ * `game-channel.ts`, one in `bnb-server.ts`), which is the shape that drifts: raising the
+ * multiplier in one place and not the other would make the reward and the packet disagree, and
+ * only the packet is observable to the client.
+ */
+export const LUCCI_MULTIPLIER_NORMAL = 1;
+
 const STARTING_LUCCI = 500;
 const WIN_EXP = 100;
 const LOSS_EXP = 20;

@@ -15,6 +15,7 @@
  * room on the loading screen forever.
  */
 import { DEFAULT_BOMBER_ATTR, BomberCatalog, ItemCatalog } from '../game/items.ts';
+import { LUCCI_MULTIPLIER_NORMAL } from '../db/accounts.ts';
 import {
   DRAW,
   MAX_POOL_IDX,
@@ -1043,7 +1044,7 @@ export class GameChannels {
     // would shift every following field.
     const f = result.item.fields;
     const award = (f[1] ?? 0) === 0 && ((f[2] ?? 0) === 97 || (f[2] ?? 0) === 99)
-      ? { multiplier: 1, pcroom: 0 }
+      ? { multiplier: LUCCI_MULTIPLIER_NORMAL, pcroom: 0 }
       : undefined;
     for (const m of room.all()) {
       itemPickedUp(m.session, {

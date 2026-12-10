@@ -91,6 +91,22 @@ describe('round rewards', () => {
     expect(row.grade).toBe(1);
   });
 
+  /**
+   * The multiplier reaches the client twice: as S->C 141 byte 0 (the authoritative pickup tail)
+   * and as the reward arithmetic. The reference keeps one room property for both, and nothing
+   * ever raises it. The port sent two independent literal `1`s -- the shape that drifts, because
+   * only the packet is observable, so raising the reward without the packet (or the reverse)
+   * would look correct from inside the server.
+   */
+  test('the normal multiplier is one shared constant, not two literals', async () => {
+    const { LUCCI_MULTIPLIER_NORMAL } = await import('../src/db/accounts.ts');
+    expect(LUCCI_MULTIPLIER_NORMAL).toBe(1);
+    // The reward path is the only writer, and it goes through `applyRound`.
+    store.ensure('shared', 'S', 1);
+    const row = store.applyRound('shared', { won: true, lucciMultiplier: LUCCI_MULTIPLIER_NORMAL })!;
+    expect(row.lucci).toBe(500 + 50);
+  });
+
   test('grade rises exactly at 1000 exp and never falls', () => {
     store.ensure('a', 'A', 1);
     for (let i = 0; i < 10; i++) store.applyRound('a', { won: true, lucciMultiplier: 1 });
