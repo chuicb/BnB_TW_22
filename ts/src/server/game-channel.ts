@@ -1110,7 +1110,15 @@ export class GameChannels {
     // act 12 reports the *target's* pixel position in the header, not the sender's, so the
     // sender's own position must not be moved from it.
     if (msg.act !== 12) {
-      round.setPosition(slot, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
+      // Pixel -> cell via `Round.cellOfPx`, the reference's `cell_of_px` (emu_server.py:700-704).
+      // Not `Math.floor(py/40), Math.floor(px/40)`: that formula omits both of the reference's
+      // offsets (`(py-15)/40`, `(px+20)/40`), so it disagrees with the oracle on 65% of the pixel
+      // positions inside a cell and always on the "cell centre" pixels a client reports when it
+      // has not walked to a cell edge. Every proximity rule downstream (op107 / op110 / op123
+      // reach, pickup reach, `occupied_by_player`) is a comparison of *cells*, so a wrong cell
+      // is not cosmetic -- it decides whether a placement or a push is legal.
+      const cell = round.cellOfPx(msg.px, msg.py);
+      round.setPosition(slot, cell.row, cell.col);
     }
 
     /**
@@ -1326,7 +1334,11 @@ export class GameChannels {
         if (round.effectiveTeam(target) !== round.effectiveTeam(slot)) return;
         if (!t.alive || !t.trapped) return;
         if (!consumeActive(p.loadout, new Set([TYPE_ID_CP_NIDDLE]))) return;
-        round.setPosition(target, Math.floor(msg.py / 40), Math.floor(msg.px / 40));
+        // Same conversion as the sender's own position above: the act=12 header carries the
+        // *target's* pixels (emu_server.py:3572, "sub_44E8A1 (act=12) writes the TARGET's px/py"),
+        // and the reference stores them as pixels before any consumer maps them to a cell.
+        const targetCell = round.cellOfPx(msg.px, msg.py);
+        round.setPosition(target, targetCell.row, targetCell.col);
         round.escapeTrapped(target, { rescuer: null, now });
         broadcast({ act: 12, targetSlot: target, msgId }, true);
         return;

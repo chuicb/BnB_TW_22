@@ -379,26 +379,53 @@ describe('explosions', () => {
     expect(p.loadout.flags.has('shield')).toBe(false); // the shield was spent
   });
 
-  test('an exploded box leaves the blocker set and its drop is consumed', () => {
+  test('an exploded box leaves the blocker set and its drop is spawned on its cell', () => {
     const r = round([0, 1]);
-    const p = r.players.get(0)!;
-    // Find a box adjacent to the player's row that the blast can reach.
+    // Pick a box and stand the player next to it. The previous version searched for a box that
+    // happened to share the player's spawn row and `return`ed when it found none -- which is
+    // exactly what it always did, so the body never ran and the test could not fail.
     const boxKeys = [...r.drops.boxItems.keys()];
     expect(boxKeys.length).toBeGreaterThan(0);
-    const target = boxKeys
-      .map((k) => k.split(',').map(Number) as [number, number])
-      .find(([row, col]) => row === p.row && Math.abs(col - p.col) <= 4);
-    if (target === undefined) return; // this map's row has no reachable box
-    const [, col] = target;
-    // Place the bomb next to the player, in the direction of the box, with enough power.
-    const direction = col > p.col ? 1 : -1;
-    r.placeBomb(
-      { bombKey: 1, ownerSlot: 0, row: p.row, col: p.col + direction, power: Math.abs(col - p.col) + 1 },
-      0,
-    );
+    // Find a box with a free neighbour, so the blast has a straight line to the box. Searching
+    // is fine -- silently skipping is not.
+    const pick = ((): { row: number; col: number; scol: number } | null => {
+      for (const k of boxKeys) {
+        const [br, bc] = k.split(',').map(Number) as [number, number];
+        for (const dc of [-1, 1]) {
+          const c = bc + dc;
+          if (c < 0 || c >= map.width) continue;
+          const cell = cellKey(br, c);
+          if (map.staticCells.has(cell)) continue;
+          if (r.drops.boxItems.has(cell)) continue;
+          if (r.bombsAt(br, c).length > 0) continue;
+          return { row: br, col: bc, scol: c };
+        }
+      }
+      return null;
+    })();
+    expect(pick).not.toBeNull(); // a skipped body proves nothing
+    const { row, col, scol } = pick!;
+    r.setPosition(0, row, scol);
+    const target: [number, number] = [row, col];
+    // The bomb goes under the player's own feet: that is always a legal placement (the reference
+    // only requires the bomb to be on the placer's cell), and the neighbour is one step from the
+    // box, so power 4 has room to reach it along the row.
+    r.placeBomb({ bombKey: 1, ownerSlot: 0, row, col: scol, power: 4 }, 0);
+    expect(r.bombsAt(row, scol).length).toBe(1);
     const before = r.drops.boxItems.size;
+    const pre = r.drops.boxItems.get(`${target[0]},${col}`)!;
+    // `break_box` (emu_server.py:675-683) spawns the pre-assigned entry into `items` before the
+    // box disappears; the drop is not consumed by the break. Asserting only that `boxItems`
+    // shrank let the port delete the entry without ever spawning the item, which made the drop
+    // unpickable for the rest of the round.
+    expect(pre.instId).toBeGreaterThanOrEqual(0);
     r.tickExplosions(FUSE_FALLBACK_MS);
     expect(r.drops.boxItems.size).toBeLessThanOrEqual(before);
+    expect(r.drops.boxItems.has(`${target[0]},${col}`)).toBe(false);
+    expect(r.drops.groundItems.get(`${target[0]},${col}`)).toEqual({
+      instId: pre.instId,
+      typeId: pre.typeId,
+    });
   });
 });
 
@@ -871,6 +898,38 @@ describe('box durability', () => {
   test('a drill on an empty cell is refused', () => {
     const r = round([0, 1], 1, camp);
     expect(() => r.drillBox(0, { row: 6, col: 6, direction: 2 }, 0)).toThrow(RoundError);
+  });
+
+  test("a drilled box's pre-assigned drop lands on its cell and can be picked up", () => {
+    // `break_box` (emu_server.py:675-683) spawns the box's pre-assigned pool entry via
+    // `spawn_item`; the drop is not consumed by the break. The old port deleted the entry
+    // without spawning anything, so the item existed only in the client's mirror of `itemSeed`
+    // and `pickup` -- which looks the cell up in `groundItems` -- could never take it.
+    const r = round([0, 1], 1, camp);
+    const boxKeys = [...r.drops.boxItems.keys()];
+    expect(boxKeys.length).toBeGreaterThan(0);
+    const key = boxKeys[0]!;
+    const pre = r.drops.boxItems.get(key)!;
+    expect(pre.instId).toBeGreaterThanOrEqual(0);
+    const [row, col] = key.split(',').map(Number) as [number, number];
+    const p = r.players.get(0)!;
+    r.setPosition(0, row, col === 0 ? 1 : col - 1);
+    p.loadout.activeType = TYPE_ID_DRILL;
+    p.loadout.activeCount = 3;
+
+    const res = r.drillBox(0, { row, col, direction: col === 0 ? 0 : 2 }, 0);
+    expect(res?.destroyed).toBe(true);
+    expect(r.drops.boxItems.has(key)).toBe(false);
+    // The spawned entry is the pre-assigned one, on the box's own cell.
+    expect(r.drops.groundItems.get(key)).toEqual({ instId: pre.instId, typeId: pre.typeId });
+
+    // Reachability is the point: `pickupAt` looks the player's own cell up in `groundItems`, so a
+    // spawned entry is what makes the drop takeable. Standing on the cell, the lookup must hit.
+    r.setPosition(0, row, col);
+    expect(r.drops.groundItems.get(`${row},${col}`)).toEqual({
+      instId: pre.instId,
+      typeId: pre.typeId,
+    });
   });
 });
 

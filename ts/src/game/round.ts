@@ -29,7 +29,7 @@ import {
   PlayerLoadout, applyPickup, consumeActive, USE_ACTION_REMOTE_BOMB, USE_ACTION_DRILL,
   TYPE_ID_DRILL, type PickupItem, type ShipTable,
 } from './loadout.ts';
-import { planMapDrops, type DropPlan, type ItemCatalog } from './items.ts';
+import { planMapDrops, type DropPlan, type ItemCatalog, type PreAssignedItem } from './items.ts';
 import {
   blastDirs as tileBlastDirs,
   directional as tileDirectional,
@@ -788,9 +788,30 @@ export class Round {
     box.hp = Math.max(0, box.hp - Math.max(1, amount));
     if (box.hp > 0) return false;
     this.liveBoxes.delete(key);
-    // The drop leaves only now, on the breaking hit.
+    // The drop leaves only now, on the breaking hit: `break_box` (emu_server.py:675-683) pops the
+    // box and then calls `spawn_item` with the pre-assigned pool entry. Deleting the entry without
+    // spawning the item loses it -- the cell then holds nothing, `pickup` finds no `groundItems`
+    // record and returns null, so the drop exists on the client (it mirrors it from `itemSeed`
+    // when S->C 154 arrives) but can never be picked up or scattered server-side.
+    const pre = this.drops.boxItems.get(key);
     this.drops.boxItems.delete(key);
+    if (pre !== undefined) this.spawnBoxDrop(pre, key);
     return true;
+  }
+
+  /**
+   * `spawn_item` (emu_server.py:657-667) for a box's pre-assigned drop.
+   *
+   * Both of the reference's rejections are kept, in its order: a pool id outside `0..MAX_INST_ID`
+   * is not a real instance, and a cell that already holds an item keeps the old one -- the fresh
+   * drop is *dropped on the floor*, not swapped in. The second case is unreachable on real data
+   * because a live box makes `isSolid` true so nothing can be scattered onto its cell, but the
+   * reference's order decides which item survives if that ever changes.
+   */
+  private spawnBoxDrop(pre: PreAssignedItem, key: string): void {
+    if (pre.instId < 0 || pre.instId >= MAX_INST_ID) return;
+    if (this.drops.groundItems.has(key)) return;
+    this.drops.groundItems.set(key, { instId: pre.instId, typeId: pre.typeId });
   }
 
   /**
@@ -859,7 +880,11 @@ export class Round {
     const key = cellKey(req.row, req.col);
     const destroyed = this.damageBoxAt(key, 1);
     // A surviving box has any stray ground item cleared: the client plays the "damaged" anim and
-    // would otherwise leave an item floating on a cell it still treats as solid.
+    // would otherwise leave an item floating on a cell it still treats as solid. This is
+    // `emu_server.py:3185-3190` verbatim -- `item_cells.pop` on the `not destroyed` branch only,
+    // because on the breaking hit `break_box` has just spawned the pre-assigned drop and the
+    // client mirrors that same drop from `itemSeed` when S->C 154 arrives (:3186-3187, "never
+    // delete that fresh drop!"). Clearing on the destroying path was the trap, not clearing here.
     if (!destroyed) this.drops.groundItems.delete(key);
     return {
       row: req.row,

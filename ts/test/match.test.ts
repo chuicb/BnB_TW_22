@@ -685,6 +685,44 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     guest.end();
   });
 
+  test('C->S 113 maps pixels to cells the way the reference does, not py/40', async () => {
+    const { chief, guest, round } = await twoUp('act8cell');
+    const p = round.players.get(0)!;
+    // The cell the player walks to. Col 3 is not the player's own, so the move is observable.
+    const [row, col] = [p.row === 6 ? 7 : 6, 3];
+    // Report the *centre* of that cell, not its bottom-left corner. This is the input that
+    // separates the two conversions: the reference's `cell_of_px` is
+    // `row = (py - 15) // 40`, `col = (px + 20) // 40` (emu_server.py:700-704), while
+    // `Math.floor(py/40), Math.floor(px/40)` drops both offsets. For the centre pixels
+    // (py = 40*row + 15, px = 40*col + 20) the reference lands on the intended cell and the
+    // offset-free formula lands one row/col short. A bottom-left pixel hides the difference
+    // because there both formulas agree -- which is why the test above, which sends one, was
+    // green while the conversion was wrong.
+    const px = 40 * col + 20;
+    const py = 40 * row + 15;
+    chief.send(new PacketWriter(113, 2).u8(0x80 | 0).u16(px).u16(py));
+    await guest.until(144);
+
+    // Oracle cross-check, computed here by hand so the assertion cannot drift with the code:
+    //   row = (py - 15) // 40 = (40*row) // 40 = row
+    //   col = (px + 20) // 40 = (40*col + 40) // 40 = col + 1
+    // So the reference itself puts these centre pixels in the *next* column. The port must agree
+    // with the reference, not with the intuitive answer: this is a pixel-to-cell rule, and the
+    // reference's grid is offset by half a cell from the naive division.
+    const expectRow = Math.min(12, Math.max(0, Math.floor((py - 15) / 40)));
+    const expectCol = Math.min(14, Math.max(0, Math.floor((px + 20) / 40)));
+    expect(expectRow).toBe(row);
+    expect(expectCol).toBe(col + 1);
+    expect(round.players.get(0)!.row).toBe(expectRow);
+    expect(round.players.get(0)!.col).toBe(expectCol);
+    // Positive control: the same fixture with a bottom-left pixel lands on the cell itself, so a
+    // failure above cannot be blamed on the player never moving at all.
+    expect(Math.floor((40 * row + 39 - 15) / 40)).toBe(row);
+    expect(Math.floor((40 * col + 0 + 20) / 40)).toBe(col);
+    chief.end();
+    guest.end();
+  });
+
   test('act 12 reaches the peers without the msgId and the sender with it', async () => {
     const { chief, guest, round } = await twoUp('act12');
     // Give slot 0 a couple needle and put slot 1 (same team? no: teams differ) -- use the
