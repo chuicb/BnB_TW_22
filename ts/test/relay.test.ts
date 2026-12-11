@@ -20,6 +20,8 @@ interface Harness {
   readonly positions: Array<[number, number, number]>;
   addMember(uid: number, slot: number, ip: string): RelayMember;
   start(): void;
+  /** Mark the room as no longer started, as happens between two datagrams of a match. */
+  stop(): void;
 }
 
 function harness(): Harness {
@@ -54,6 +56,9 @@ function harness(): Harness {
     },
     start() {
       started = true;
+    },
+    stop() {
+      started = false;
     },
   };
 }
@@ -494,6 +499,79 @@ describe('relay attribution', () => {
     const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x02, 0, 0, 0, 1, 44, 0, 100]);
     h.relay.receive(relayDatagram(1001, 0, inner), ep(4000, '10.0.0.1'));
     expect(a.udpAddr).toBeNull();
+  });
+
+  test('a punch to an out-of-table slot binds the only candidate and delivers', () => {
+    // Found by line coverage, then by minimising a fuzz scenario: `mtudp.ts:590` -- the
+    // `deliverPunch` on the *slow* path, after `findSender` succeeded -- was reached by
+    // **no hand-written test in the suite**. 36 of the 701 corpus scenarios reach it; the
+    // smallest is one frame.
+    //
+    // The shape: a punch to slot 255. 255 is outside the 10-entry peer table, so it is
+    // never cached (`targetSlot < ROUND_START_CANDIDATES` is false), which means the early
+    // cache-and-return never fires. There is exactly one unbound member on the IP, so
+    // `findSender` resolves the sender by unambiguous complement elimination, and with no
+    // cache entry the code falls to the else branch that delivers.
+    const h = harness();
+    h.addMember(11, 0, '10.0.0.1');
+    h.start();
+    h.relay.receive(udpEncodeFrame(new Uint8Array([UDP_TYPE.punch, 0, 255])), ep(4002, '10.0.0.1'));
+    // Asserting the *bind* is not enough: the bind happens before the branch, so deleting
+    // the `deliverPunch` call still left that assertion green (measured). What only the call
+    // produces is the `lastPunch` entry -- `deliverPunch` caches the frame for replay before
+    // deciding whether to send. That is the discriminating observable.
+    expect(h.relay.caches.last['11']).toEqual({ 255: '040000ffab' });
+    expect(h.room.members.get(0)!.udpAddr).toEqual(ep(4002, '10.0.0.1'));
+    // Slot 255 names nobody, so the broadcast fallback has no recipient either.
+    expect(h.sent).toEqual([]);
+  });
+
+  test('a prefixed punch with nothing cached still reaches its addressed slot', () => {
+    // The relay has two punch paths. One is the "already bound" fast path at the top of
+    // `handlePunch`; the other is after `findSender` succeeds, and it only runs for a
+    // **prefixed** punch (a bare one from an unknown endpoint would have taken the fast path
+    // or been cached). Nothing exercised the second path: `deliverPunch` on that branch was
+    // dead in the whole suite, so a defect there — wrong slot, wrong destination, or a
+    // missing send — could not have been detected by any test.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    // Bind both endpoints first with bare punches.
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    // A prefixed punch from an *unbound* port naming uid 1001: `boundMemberAt` misses (the
+    // port is new), `findSender` succeeds by uid, there is nothing cached for this address,
+    // and targetUid is 0 (broadcast) -- so the else branch delivers to slot 1.
+    h.relay.receive(relayDatagram(1001, 0, new Uint8Array([UDP_TYPE.punch, 1, 1])), ep(4001, '10.0.0.1'));
+    expect(h.sent.length - before).toBe(1);
+    expect(h.sent.at(-1)!.to).toEqual(ep(5000, '10.0.0.2'));
+  });
+
+  test('an action from a member whose room stopped is dropped, not forwarded', () => {
+    // A match can end between two datagrams. The member is still in the map the relay was
+    // handed, but its room is no longer `started`, so `roomOf` returns null. Forwarding then
+    // would send to peers of a finished match -- and `forward` iterates the room it cannot
+    // find. Nothing tested this: the drop at `mtudp.ts:653` was unreachable in the suite.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    h.stop();
+    const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 1, 44, 0, 100]);
+    h.relay.receive(udpEncodeFrame(inner), ep(4000, '10.0.0.1'));
+    expect(h.sent.length).toBe(before);
+    // Assert the EXACT message, not a substring. `forward` has its own
+    // 'action from a member with no started room' drop (mtudp.ts:946), so a substring match
+    // on 'no started room' is satisfied by that one when this guard is deleted -- the test
+    // passed against a mutant that removed the very check it was written for. Two distinct
+    // messages exist precisely because they are two distinct decisions.
+    expect(h.drops).toContain('action from a member in no started room (slot 0)');
+    expect(h.drops.some((d) => d.includes('with no started room'))).toBe(false);
   });
 
   test('a keepalive never rebinds an endpoint that moved', () => {
