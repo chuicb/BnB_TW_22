@@ -1664,7 +1664,21 @@ export class GameChannels {
   }
 
   /** Resolve a peer slot to a member of the sender's own started room. */
+  /**
+   * Validate a C->S 147/149 UDP-health report against the reporter's active game room.
+   *
+   * The reference's `_game_peer` (`emu_server.py:3937-3949`) refuses unless the *reporter* is in
+   * `game_loading` or `game`, and this check was missing here. It is not decorative: a reporter
+   * who leaves a started room gets `phase = "lobby"` while the survivors' match keeps running
+   * (`channel.ts:1941`), so without the gate a player who has already left the match can still
+   * switch a pair of active players onto the TCP relay by sending C->S 147. The reference drops
+   * that frame; TS answered it with S->C 125 and a live relay edge.
+   *
+   * Only the reporter's phase is checked, matching the reference -- the *peer* may legitimately
+   * still be loading while the reporter is already in game.
+   */
   peerIn(room: Room, session: Session, peerSlot: number): RoomMember | null {
+    if (session.phase !== 'game_loading' && session.phase !== 'game') return null;
     if (room.chiefUid === undefined && !room.started) return null;
     const peer = room.memberAt(peerSlot);
     if (peer === undefined || peer.session === session) return null;

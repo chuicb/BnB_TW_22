@@ -79,6 +79,46 @@ describe('ensureRelayLink', () => {
   });
 });
 
+/**
+ * C->S 147/149 are only accepted from a reporter who is actually in the match.
+ *
+ * `_game_peer` (`emu_server.py:3937-3949`) refuses unless the reporter's phase is `game_loading`
+ * or `game`. Nothing checked that here, and the window is reachable: a player who leaves a
+ * started room is moved to phase `lobby` while the survivors' match keeps running
+ * (`channel.ts:1941`), so their frame could still flip two *active* players onto the TCP relay
+ * -- one S->C 125 each, and a relay edge that then suppresses the real one.
+ *
+ * The reference drops the frame, so the observable difference is an S->C 125 that never happens.
+ * Only the reporter's phase is checked: the peer may legitimately still be loading.
+ */
+describe('UDP health reports are gated on the reporter being in the match', () => {
+  test('a reporter outside game_loading/game is refused', () => {
+    const { games, room } = makeRoom();
+    const a = new Session('channel', 'a');
+    const b = new Session('channel', 'b');
+    const ma = room.add(a, 1, 0);
+    const mb = room.add(b, 2, 0);
+    room.started = true;
+    ma.session.phase = 'game';
+    for (const phase of ['lobby', 'prepare', 'channel_auth'] as const) {
+      ma.session.phase = phase;
+      expect({ phase, peer: games.peerIn(room, ma.session, 2) }).toEqual({ phase, peer: null });
+    }
+    ma.session.phase = 'game';
+    expect(games.peerIn(room, ma.session, 2)).toBe(mb);
+  });
+
+  test('the peer may still be loading while the reporter is in game', () => {
+    const { games, room } = makeRoom();
+    const ma = room.add(new Session('channel', 'a'), 1, 0);
+    const mb = room.add(new Session('channel', 'b'), 2, 0);
+    room.started = true;
+    ma.session.phase = 'game';
+    mb.session.phase = 'game_loading';
+    expect(games.peerIn(room, ma.session, 2)).toBe(mb);
+  });
+});
+
 describe('a slot reused after a leave re-negotiates its relay edges', () => {
   test('remove() drops every edge touching the slot, in both directions', () => {
     // Slots are recycled. If the departed slot's edges survive, the next occupant inherits an
