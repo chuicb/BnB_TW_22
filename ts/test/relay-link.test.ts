@@ -243,6 +243,54 @@ describe('round start prunes relay endpoints', () => {
     expect(pruned.sort((x, y) => x - y)).toEqual([11, 22]);
   });
 
+  test('round start clears the timeout count the previous round left behind', () => {
+    // The other half of the asymmetry above, and the half nothing checked: `end_round`
+    // deliberately *keeps* `udpTimeouts` so the prepare room can still show how bad the last
+    // match was -- which means round start is the only thing that ever clears it. Deleting
+    // `m.udpTimeouts = 0` from `startRound` left all 869 tests green, so a player whose NAT
+    // failed twice in match 1 carried "2" into match 2 forever, and every later C->S 147 would
+    // report a count inflated by history that no longer applies.
+    //
+    // `emu_server.py:4345` clears it in `reset_round_state`; :4585 (end_round) does not.
+    const pending: Array<() => void> = [];
+    const games = new GameChannels({
+      loadMap: realMap,
+      catalog: assets.items,
+      bombers: assets.bombers,
+      relay: () => ({ ip: 0x7f000001, port: 9000 }),
+      log: () => {},
+      now: () => Date.now(),
+      schedule: (fn: () => void) => { pending.push(fn); return { cancel: () => {} }; },
+      pruneRelay: () => {},
+    } as never);
+    const lobby = new Lobby();
+    const a = new Session('channel', 'a');
+    a.uid = 11;
+    const room = lobby.create({
+      session: a, title: 't', mapId: 0, mapName: 'Village00', charId: 0, world: 0, channel: 0,
+    });
+    if (room === null) throw new Error('room cap reached');
+    const m = room.memberAt(0)!;
+    // History from a previous match. Both are set: round start clears the pair
+    // (`emu_server.py:4344-4345`), and asserting only the count would leave the flag's reset
+    // unchecked -- an earlier version of this test pre-cleared the flag itself, which made the
+    // reset line unfalsifiable.
+    m.udpTimeouts = 2;
+    m.udpFallback = true;
+    m.ready = true;
+    expect(games.tryStart(a, room, true)).toBe(true);
+    // The reset is in `startRound`, which only runs once every slot has acked the load, so the
+    // handshake has to be driven for real: S->C 182 goes out on a timer, and the ack is a reply
+    // to it. Skipping this and asserting after `tryStart` would test nothing -- the count is
+    // still 2 at that point in both the correct and the broken implementation.
+    while (pending.length > 0) pending.shift()!();
+    games.acknowledgeLoad(a, room, true);
+    expect({ timeouts: m.udpTimeouts, fallback: m.udpFallback }).toEqual({
+      timeouts: 0,
+      fallback: false,
+    });
+  });
+
   test('the reset is lopsided: end clears the flag but keeps the timeout count', () => {
     // `emu_server.py:4341-4345` (reset_round_state) clears `udp_addr`, `udp_fallback` *and*
     // `udp_timeouts`; `:4584-4585` (end_round) clears only the first two. The asymmetry is the

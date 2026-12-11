@@ -50,13 +50,21 @@ export interface RelayMember {
   /**
    * Consecutive C->S 147 peer-timeout reports, or 0.
    *
-   * The reference keeps two such fields (`udp_fallback`, `udp_timeouts`) and only ever reads
-   * them in its own self-test; nothing on the wire depends on either, so they are not part of
-   * the differential. They are tracked here because the *reset* they get is observable in the
-   * one place it matters: `udp_timeouts` is cleared when a round starts (`emu_server.py:4345`)
-   * but **not** when a round ends (`:4585`), and `udp_fallback` is cleared in both. Carrying the
-   * pair makes "how many times did this player's UDP fail this round" answerable without a
-   * second pass over the logs, and keeps a future `--udp-stats` from having nothing to print.
+   * The reference keeps two such fields (`udp_fallback`, `udp_timeouts`) and never *branches* on
+   * either: the only reads are a log line (`emu_server.py:2450`) and its self-test's assert
+   * (`:5711`). Nothing on the wire depends on them, so they are not part of the differential --
+   * but they are not dead, and an earlier version of this comment said they were read "only in
+   * its own self-test", which is wrong about the log line.
+   *
+   * They matter here because the *reset* they get is observable in the one place it counts:
+   * `udp_timeouts` is cleared when a round starts (`:4345`) but **not** when a round ends
+   * (`:4585`), while `udp_fallback` is cleared in both. Carrying the pair makes "how many times
+   * did this player's UDP fail this round" answerable without a second pass over the logs, and
+   * keeps a future `--udp-stats` from having nothing to print.
+   *
+   * §139.13.4 listed these as 「兩邊都只寫不讀」. That was the stale-prose defect class of §139.4
+   * recurring: the fields are written and read, just never in a branch, which is a different
+   * claim. Corrected in §139.29.
    */
   udpTimeouts: number;
   /** This member has asked to stop using direct UDP for the current round. */
