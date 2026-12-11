@@ -69,13 +69,35 @@ describe('peer address normalisation', () => {
    * asserting the bracketed string.
    */
   test('a host and port round-trip through peerAddr for every address family', () => {
-    for (const host of ['10.0.0.1', '::1', '2001:db8::5', 'fe80::1%eth0']) {
+    // Both an already-folded and an upper-case literal, because asserting `host.toLowerCase()`
+    // against a list where every element is already lower case is a comparison that cannot
+    // fail -- it was, and dropping `.toLowerCase()` from the implementation left it green.
+    for (const host of ['10.0.0.1', '::1', '2001:db8::5', 'fe80::1%eth0', '2001:DB8::9']) {
       const peer = peerAddr(host, 51840);
       expect({ host, ip: normalizePeerIp(peer) }).toEqual({ host, ip: host.toLowerCase() });
     }
     // The IPv4-mapped form collapses on the way out, which is the documented behaviour: the
     // datagram from the same host arrives as plain IPv4.
     expect(normalizePeerIp(peerAddr('::ffff:10.20.30.40', 1234))).toBe('10.20.30.40');
+  });
+
+  test('two spellings of the same address normalise to one form', () => {
+    // The whole attribution model is "same player == same IP", so an address that reaches the
+    // relay in two different spellings must reduce to one string or the comparison silently
+    // never succeeds -- no drop log, because nothing was ever attributed.
+    //
+    // Hex case is the spelling that actually varies: IPv6 literals are case-insensitive and a
+    // peer's TCP session and its UDP source need not agree. Dropping `.toLowerCase()` from
+    // `normalizePeerIp` left all 881 tests green, because the existing round-trip test asserts
+    // `host.toLowerCase()` against a list of hosts that are *already* lowercase -- a comparison
+    // that cannot fail.
+    expect(normalizePeerIp('[2001:DB8::5]:1')).toBe(normalizePeerIp('2001:db8::5'));
+    expect(normalizePeerIp('[2001:DB8::5]:1')).toBe('2001:db8::5');
+    expect(normalizePeerIp('2001:DB8::5')).toBe('2001:db8::5');
+    // The zone id is part of the literal and is folded with it.
+    expect(normalizePeerIp('FE80::1%ETH0')).toBe('fe80::1%eth0');
+    // The round trip the producer promises, for a host that is not already folded.
+    expect(normalizePeerIp(peerAddr('2001:DB8::5', 51840))).toBe('2001:db8::5');
   });
 
   test('an unbracketed IPv6 host:port is still recovered where it is unambiguous', () => {
