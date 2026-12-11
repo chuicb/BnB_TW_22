@@ -764,6 +764,88 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     fwd0, _ = await u1.recv_inner()
                     self.assertEqual(fwd0, b"\x01\x01" + op0)
 
+                    # Position decode from a UDP action frame. Never asserted before: the op0
+                    # above *does* reach the decoder (the `\x01\x00` prefix makes it 10 bytes),
+                    # its result was simply never read -- which is why mutating the shifts 4/14,
+                    # the 0x3FF mask, all three length gates and the op-1/op-2 offsets left all
+                    # 171 tests green. Positions are load-bearing: op107's Chebyshev proximity
+                    # rule reads player_pos, so a wrong decode lets a client place a bomb across
+                    # the map.
+                    #
+                    #   op0 (sub_4ECF93): u8 slot @4, u32LE packed @5; x=(p>>4)&0x3FF, y=(p>>14)&0x3FF
+                    #   op1 (sub_4E9399): u16BE x @8, u16BE y @10
+                    #   op2 (sub_4E8FDD): u16BE x @7, u16BE y @9
+                    px, py = 520, 479                  # distinct in x, y and in their low bits
+                    packed = (px << 4) | (py << 14)
+                    op0p = bc.PacketWriter(0, 0).u8(0).raw(packed.to_bytes(4, "little")).body()
+                    self.assertEqual(len(op0p) + 2, 9)
+                    u1.send_inner(b"\x01\x00" + op0p, relay)
+                    await u2.recv_inner()
+                    self.assertEqual(room.player_pos[0], (px, py))
+
+                    op1p = bc.PacketWriter(1, 0).u8(0).u8(0).u8(0).u8(0) \
+                        .u16(360).u16(240).body()
+                    self.assertEqual(len(op1p) + 2, 12)
+                    u1.send_inner(b"\x01\x00" + op1p, relay)
+                    await u2.recv_inner()
+                    self.assertEqual(room.player_pos[0], (360, 240))
+
+                    op2p = bc.PacketWriter(2, 0).u8(0).u8(0).u8(0).u16(80).u16(160).body()
+                    self.assertEqual(len(op2p) + 2, 11)
+                    u1.send_inner(b"\x01\x00" + op2p, relay)
+                    await u2.recv_inner()
+                    self.assertEqual(room.player_pos[0], (80, 160))
+
+                    # One byte short of each gate must leave the position ALONE. Without these
+                    # the three length gates are unpinned: a frame exactly at the boundary is
+                    # accepted by both `>= n` and `>= n-1`, so only the short side discriminates.
+                    #
+                    # op0 with 8 bytes: `packed` would still be readable (offsets 5..8 exist),
+                    # so a relaxed gate silently decodes garbage rather than failing.
+                    op0short = bc.PacketWriter(0, 0).u8(0).raw(b"\x80\xe0\x77").body()
+                    self.assertEqual(len(op0short) + 2, 8)
+                    u1.send_inner(b"\x01\x00" + op0short, relay)
+                    await u2.recv_inner()
+                    self.assertEqual(room.player_pos[0], (80, 160))
+
+                    op1short = bc.PacketWriter(1, 0).u8(0).u8(0).u8(0).u8(0) \
+                        .u16(360).u8(0).body()
+                    self.assertEqual(len(op1short) + 2, 11)
+                    u1.send_inner(b"\x01\x00" + op1short, relay)
+                    await u2.recv_inner()
+                    self.assertEqual(room.player_pos[0], (80, 160))
+
+                    op2short = bc.PacketWriter(2, 0).u8(0).u8(0).u8(0).u16(80).u8(0).body()
+                    self.assertEqual(len(op2short) + 2, 10)
+                    u1.send_inner(b"\x01\x00" + op2short, relay)
+                    await u2.recv_inner()
+                    self.assertEqual(room.player_pos[0], (80, 160))
+
+                    # A prefix naming uid1 must ALSO carry slot 0. uid1's own slot is 0, so
+                    # claiming slot 1 alongside uid1 is a contradiction: the two halves of the
+                    # identity disagree. Both sides return "unattributed" (`emu_server.py:817`,
+                    # `mtudp.ts:261`), which is a security guard -- without it the frame is
+                    # attributed to uid1 and *forwards under uid1's identity* while claiming to
+                    # be slot 1, i.e. a client can speak as its neighbour.
+                    #
+                    # Mutating the guard to `return byUid`/fall through left all 171 tests green
+                    # on the oracle and 883 on TS: the contradictory combination was never sent.
+                    # From a FRESH endpoint, so step 1 (already-bound) cannot catch it first --
+                    # otherwise this only re-tests the spoof guard and the uid/slot guard stays
+                    # unpinned, which is what the first attempt did.
+                    u3 = emu.UdpTestClient()
+                    try:
+                        await u3.bind(HOST)
+                        before0 = room.members[0].udp_addr
+                        u3.send_inner(struct.pack(">II", uid1, 0) + b"\x01\x01" + op0, relay)
+                        await asyncio.sleep(0.03)
+                        self.assertTrue(u1.queue.empty() and u2.queue.empty(),
+                                        "uid/slot contradiction must not forward")
+                        self.assertEqual(room.members[0].udp_addr, before0,
+                                         "a contradictory claim must not bind the sender")
+                    finally:
+                        u3.close()
+
                     # Unknown unicast target token must be DROPPED, never fall back to broadcast.
                     u1.send_inner(struct.pack(">II", uid1, 0xDEADBEEF) + b"\x01\x00" + op0, relay)
                     await asyncio.sleep(0.02)

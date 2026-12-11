@@ -455,6 +455,25 @@ describe('relay attribution', () => {
     expect(c.udpAddr).toBeNull();
   });
 
+  test('a prefix whose uid and slot disagree from a fresh endpoint is dropped', () => {
+    // The 8-byte prefix carries the sender's uid; a type-1 frame carries its senderSlot. When
+    // both are present they must agree -- they are two halves of one identity. Disagreement
+    // means the frame is attributed to *nobody* (`mtudp.ts:261`, `emu_server.py:817`).
+    //
+    // This must arrive from an endpoint bound to nobody: from a bound one, step 1's spoof
+    // guard fires first and this guard is never reached, which is exactly how the existing
+    // "another member on this IP" test covers the spoof check but not this one. Mutating
+    // `return null` to `return byUid` left all 883 TS tests green.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.1');
+    h.start();
+    // uid 1001 is slot 0, but the frame claims slot 1.
+    const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x02, 0, 0, 0, 1, 44, 0, 100]);
+    h.relay.receive(relayDatagram(1001, 0, inner), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toBeNull();
+  });
+
   test('a keepalive never rebinds an endpoint that moved', () => {
     // `bind only if unambiguous / already bound` (emu_server.py:944-950). Rebinding on the
     // strength of one unsolicited byte is how a NAT remap becomes a hijack (§137.2).
