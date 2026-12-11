@@ -579,6 +579,40 @@ describe('relay attribution', () => {
     expect(cached).toBeGreaterThan(0);
   });
 
+  test('eviction drops the oldest cached endpoints, not the newest', () => {
+    // The cap test above asserts only that the table stays *bounded*. That is a different
+    // claim from evicting the *right* entries, and the difference is not academic: reversing
+    // the eviction order -- dropping the newest 64 instead of the oldest 64 -- passes every
+    // other test in this file.
+    //
+    // The reference evicts from the front of an insertion-ordered dict
+    // (`emu_server.py:969-972`: `for stale in list(self.pending_punch)[:MAX_PENDING_PUNCH // 4]`),
+    // i.e. the oldest endpoints. Getting this backwards discards exactly the punches that were
+    // cached *most recently* -- the ones whose senders are most likely still mid-handshake --
+    // and keeps stale ones from endpoints that may already be gone. Measured against the
+    // oracle at 300 distinct endpoints: both retain 236 and drop 64, with the same keys, so
+    // the *policy* is what has to be asserted, not the count.
+    const h = harness();
+    h.addMember(1001, 0, '10.9.9.9');
+    h.start();
+    const frame = punch(0);
+    // Stop at 257 -- the frame that *triggers* the first eviction -- because by 300 endpoints
+    // two 32-entry chunks and one 64-entry chunk happen to have dropped the same total, which
+    // would hide a changed chunk size. One past the cap is the only place the chunk is visible.
+    for (let i = 0; i < 257; i++) {
+      h.relay.receive(frame, { ip: '10.0.0.1', port: 5000 + i });
+    }
+    const surviving = Object.keys(h.relay.caches.pending);
+    expect(surviving.length).toBe(193); // 256 - 64 evicted + 1 new
+    // One eviction fires, on the 257th endpoint: the oldest quarter, 5000..5063, goes. The
+    // *boundary* is the assertion, not just the count -- evicting a different chunk size
+    // (256>>3 instead of 256>>2) happens to drop the same total over 300 endpoints, so a
+    // count-only check passes it. The oldest survivor is what fixes the chunk.
+    expect(surviving[0]).toBe('10.0.0.1:5064');
+    expect(surviving).not.toContain('10.0.0.1:5063');
+    expect(surviving).toContain('10.0.0.1:5256'); // the newest is always kept
+  });
+
   test('a rebind drops the index entry for the address it left', () => {
     // `bind` is keyed by address. When a NAT remaps a player to a new source port, the old key
     // must go: left behind it still points at that member, so a *different* peer arriving on
