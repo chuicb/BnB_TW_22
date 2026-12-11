@@ -2468,6 +2468,73 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             finally:
                 srv.active_sessions = real
 
+    async def test_mtudp_rejects_frames_it_cannot_interpret(self):
+        """Guards that keep attribution a side effect of *understood* frames.
+
+        Each of these is load-bearing in the oracle and was untested in *this* suite:
+        sabotaging any one of them left all 164 tests green, while the TS port pins all
+        three (§139.18/§139.22). The reference has no differential protecting it, so this
+        suite is its only witness.
+
+        A fourth candidate -- `_replay_punches_to` being room-scoped rather than scanning
+        `last_punch` globally -- is deliberately *not* duplicated here: the golden scenario
+        `two_rooms_slot_collision` already asserts it byte-for-byte on the TS side, and a
+        second copy in Python would be a test of the test.
+        """
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+
+            def prefix(my_uid, peer_uid, inner):
+                # The 8B relay prefix: [u32 BE my_uid][u32 BE peer_uid][inner].
+                return struct.pack(">II", my_uid, peer_uid) + inner
+
+            def fresh(members):
+                proto.pending_punch.clear()
+                proto.last_punch.clear()
+                room = emu.Room(room_id=1, room_no=1, title="t", chief_uid=1, map_id=298)
+                room.started = True
+                for uid, slot, ip in members:
+                    sess = emu.Session(None, f"{ip}:{1000 + slot}")
+                    sess.uid, sess.slot = uid, slot  # `peer_ip` derives from `peer`
+                    sess.nick = f"u{uid}"
+                    sess.udp_addr = None
+                    sess.room_id, sess.phase = room.room_id, "game"
+                    room.members[slot] = sess
+                srv.rooms[room.room_id] = room
+                return room
+
+            # 1. A type-0 punch shorter than 3 bytes has no target slot at all, so it must not
+            #    bind. `datagram_received` reads `inner[2]`; with the guard at `>= 2` the
+            #    undefined byte becomes target_slot and the frame binds an endpoint.
+            room = fresh([(1001, 0, "10.5.5.5")])
+            proto.datagram_received(bc.udp_encode_frame(bytes((0, 0))), ("10.5.5.5", 4000))
+            self.assertIsNone(room.members[0].udp_addr)
+
+            # 2. A type-1 frame with a target token naming nobody is rejected *before* binding
+            #    (`:1010`). Without that check the bind happens first and the endpoint stays
+            #    attached to a member whose frame was supposed to be refused.
+            room = fresh([(1001, 0, "10.5.5.6"), (1002, 1, "10.5.5.6")])
+            proto.datagram_received(
+                bc.udp_encode_frame(prefix(1001, 9999, bytes((1, 0, 0, 2)))),
+                ("10.5.5.6", 4000))
+            self.assertIsNone(room.members[0].udp_addr)
+
+            # 3. A keepalive binds an unbound member but must never *move* a bound one. NAT
+            #    rebinding makes a new source port, and the first frame on it can be a
+            #    keepalive; honouring it would reassign an endpoint on one unsolicited byte.
+            #    The frame has to be *prefixed*: a bare [4] from a new port is attributed by
+            #    exact-endpoint (path 1) only if the port is known, and otherwise resolves to
+            #    nobody -- so it never reaches the bind. With the 8B prefix the sender is named
+            #    explicitly, path 2 returns the already-bound member, and a loose guard moves
+            #    them from :4000 to :5001 (measured).
+            room = fresh([(1001, 0, "10.5.5.7")])
+            room.members[0].udp_addr = ("10.5.5.7", 4000)
+            proto.datagram_received(
+                bc.udp_encode_frame(prefix(1001, 0, bytes((4,)))), ("10.5.5.7", 5001))
+            self.assertEqual(room.members[0].udp_addr, ("10.5.5.7", 4000))
+
+
     async def test_mtudp_pending_punch_cache_is_bounded(self):
         """An unbound endpoint is keyed by (ip, port); punches from arbitrary source ports must
         not grow the relay's pending cache without limit (UDP source spoofing / floods)."""
