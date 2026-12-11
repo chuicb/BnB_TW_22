@@ -2535,6 +2535,60 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(room.members[0].udp_addr, ("10.5.5.7", 4000))
 
 
+    async def test_mtudp_prune_drops_cached_state_it_owns(self):
+        """`prune_endpoint_state` must drop three things, and only `last_punch` was covered.
+
+        Sabotaging the other two left all 165 Python tests green:
+
+          * `pending_punch.pop(member.udp_addr)` -- the endpoint this member was bound at
+          * the IP sweep `a[0] == member.peer_ip` -- every cached endpoint on their NAT
+
+        The `udp_addr` pop turns out to be an **equivalent mutant**: every path in
+        `_find_sender` that binds a member requires `member.peer_ip == addr[0]` (steps 1, 2
+        and the complement walk all filter on it), so a bound `udp_addr` is always on
+        `peer_ip` and the sweep always reaches it first. Measured: removing that line alone
+        changes nothing. It is kept because it states the reference's shape and because it
+        is the line that still holds if a bind path ever stops requiring the IP match -- but
+        this test does not claim to pin it. The sweep it relies on *is* pinned: removing that
+        fails.
+
+        Both matter for the same reason as the TS side (§139.32): a surviving cache entry is
+        not inert, it is replayed to whoever next binds. `pending_punch` is keyed by address,
+        so an entry left behind is handed to a *different* endpoint on the next
+        `_resolve_pending`/`_commit_punches` -- a hole punch the departing player aimed
+        arriving at a stranger.
+        """
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+            punch = bc.udp_encode_frame(bytes((0, 0, 1)))
+
+            # A bare Session: this method reads only `uid`/`udp_addr`/`peer_ip`, so standing up
+            # a whole match would add failure modes without adding coverage.
+            member = emu.Session(None, "10.9.9.9:4000")
+            member.uid = 4242
+            member.slot = 0
+
+            # (a) an entry at the member's own bound endpoint
+            member.udp_addr = ("10.9.9.9", 4000)
+            proto.pending_punch[("10.9.9.9", 4000)] = {1: punch}
+            # (b) an entry elsewhere on the same NAT
+            proto.pending_punch[("10.9.9.9", 4001)] = {2: punch}
+            # (c) a control on a different IP, which must survive
+            proto.pending_punch[("10.9.9.8", 4002)] = {3: punch}
+            proto.last_punch[member.uid] = {0: punch}
+
+            proto.prune_endpoint_state(member)
+
+            self.assertNotIn(("10.9.9.9", 4000), proto.pending_punch)
+            self.assertNotIn(("10.9.9.9", 4001), proto.pending_punch)
+            self.assertIn(("10.9.9.8", 4002), proto.pending_punch)
+            self.assertNotIn(member.uid, proto.last_punch)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+
     async def test_mtudp_pending_punch_cache_is_bounded(self):
         """An unbound endpoint is keyed by (ip, port); punches from arbitrary source ports must
         not grow the relay's pending cache without limit (UDP source spoofing / floods)."""
@@ -2551,6 +2605,25 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             proto.pending_punch.clear()
             proto.datagram_received(punch, ("10.9.9.9", 2001))
             self.assertIn(("10.9.9.9", 2001), proto.pending_punch)
+            proto.pending_punch.clear()
+
+            # The *policy*, not just the bound. `assertLessEqual` above is satisfied by evicting
+            # any quarter at all, including the newest one and including a differently-sized
+            # chunk -- measured: reversing the eviction order and changing `// 4` to `// 8` both
+            # left the whole Python suite green.
+            #
+            # Stopped at MAX+1, the frame that triggers the single eviction, because by
+            # MAX+44 two 32-entry chunks and one 64-entry chunk have dropped the same total and
+            # the chunk size becomes invisible again.
+            for port in range(3000, 3000 + emu.MAX_PENDING_PUNCH + 1):
+                proto.datagram_received(punch, ("10.9.9.9", port))
+            survivors = sorted(port for _, port in proto.pending_punch)
+            self.assertEqual(len(survivors), emu.MAX_PENDING_PUNCH - emu.MAX_PENDING_PUNCH // 4 + 1)
+            # The oldest quarter went; the oldest survivor is the one just past it.
+            self.assertEqual(survivors[0], 3000 + emu.MAX_PENDING_PUNCH // 4)
+            self.assertNotIn(3000 + emu.MAX_PENDING_PUNCH // 4 - 1, survivors)
+            # The newest is always kept.
+            self.assertIn(3000 + emu.MAX_PENDING_PUNCH, survivors)
             proto.pending_punch.clear()
 
     async def test_camp01_pushable_box_arbitration(self):
