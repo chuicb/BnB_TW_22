@@ -2535,6 +2535,146 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(room.members[0].udp_addr, ("10.5.5.7", 4000))
 
 
+    async def test_mtudp_action_commits_a_punch_cached_before_attribution(self):
+        """A punch cached while its sender was unknown must be committed by an *action* too.
+
+        This is the oracle side of the TS defect fixed in §139.26, and it was equally
+        unpinned: deleting `cached_punches = self.pending_punch.get(addr); if cached_punches:
+        self._commit_punches(...)` from the type-1 path left all 165 Python tests green.
+
+        That matters more here than on the TS side, because this file *is* the differential's
+        ground truth. An unpinned oracle cannot fail, and a reference that cannot fail turns
+        "0/701" into "two implementations agree" -- including when both are wrong in the same
+        way, which is precisely what §139.26 was.
+
+        The sequence, measured through `datagram_received` directly so the retained caches are
+        visible: a punch from an unattributable endpoint is cached; a keepalive binds the
+        endpoint without committing (by design, `:947-949`); an action from the now-bound
+        endpoint must commit it into `last_punch.
+        """
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+
+            room = emu.Room(room_id=9001, room_no=0, title="t", chief_uid=44, map_id=298)
+            room.started = True
+            # Two unbound members on this IP. With only one, complement elimination resolves the
+            # sender immediately and the punch binds instead of caching -- the frame never
+            # reaches the path under test. Slot 1 stays unbound so slot 0 remains ambiguous.
+            member = emu.Session(None, "10.0.0.2:4000")
+            member.uid, member.slot = 44, 0  # `peer_ip` derives from `peer`
+            member.nick = "u44"
+            member.udp_addr = None
+            member.room_id, member.phase = room.room_id, "game"
+            room.members[0] = member
+            other = emu.Session(None, "10.0.0.2:4002")
+            other.uid, other.slot = 55, 1
+            other.nick = "u55"
+            other.udp_addr = None
+            other.room_id, other.phase = room.room_id, "game"
+            room.members[1] = other
+            srv.rooms[9001] = room
+
+            addr = ("10.0.0.2", 4001)
+            # 1) prefix-less punch naming slot 7 (nobody) -> cached, sender still ambiguous
+            proto.datagram_received(bc.udp_encode_frame(bytes((0, 2, 7))), addr)
+            self.assertEqual(len(proto.pending_punch), 1)
+            self.assertIsNone(member.udp_addr)
+            # 2) prefixed keepalive (uid 44, target 0) -> binds, must NOT commit
+            ka = struct.pack(">II", 44, 0) + bytes((4,))
+            proto.datagram_received(bc.udp_encode_frame(ka), addr)
+            self.assertEqual(member.udp_addr, addr)
+            self.assertEqual(len(proto.pending_punch), 1, "keepalive must not commit (§137.5)")
+            self.assertNotIn(44, proto.last_punch)
+            # 3) prefixed type-1 action from the same endpoint -> commits
+            act = struct.pack(">II", 44, 0) + bytes((1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0))
+            proto.datagram_received(bc.udp_encode_frame(act), addr)
+            self.assertEqual(proto.pending_punch, {})
+            self.assertIn(44, proto.last_punch)
+
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+            srv.rooms.pop(9001, None)
+
+    async def test_mtudp_bind_cascade_resolves_punches_it_made_decidable(self):
+        """A bind can make an earlier *ambiguous* punch decidable, and the oracle cascades.
+
+        `_resolve_pending` is a fixpoint: after a bind, re-examine the cached endpoints on that
+        IP and bind the member that is now the only candidate. Deleting the
+        `self._resolve_pending(room, addr[0])` calls that trigger it left all 166 Python tests
+        green, so the cascade had no witness at all.
+
+        The shape has to be built deliberately, because a single-frame punch almost always
+        resolves on its own. Three unbound members on one IP:
+
+          * :4002 punches slot 1 -> candidates are slots 0 and 2 (slot 1 is excluded by the
+            punch itself), so it is cached with two possibilities and nothing binds
+          * an action binds slot 2 at :4008
+
+        Slot 2 leaving the unbound pool is the whole event: :4002's remaining candidate set is
+        now just {0}, so the cascade settles it.
+
+        The *keepalive* path is deliberately not used here, and that is the interesting part:
+        `emu_server.py:944-949` binds without running the cascade, so a keepalive binding slot 2
+        would leave :4002 cached forever. That asymmetry is the reference's own and TS mirrors
+        it on purpose (§137.5) -- a keepalive must not resolve other endpoints or replay punches
+        on the strength of one unsolicited byte. Measured, not assumed: with the keepalive the
+        entry survives, with the action it is consumed.
+        """
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+
+            def fresh(rid):
+                room = emu.Room(room_id=rid, room_no=0, title="t", chief_uid=1, map_id=298)
+                room.started = True
+                members = []
+                for uid, slot in ((11, 0), (22, 1), (33, 2)):
+                    sess = emu.Session(None, f"10.0.0.3:{4000 + slot}")
+                    sess.uid, sess.slot = uid, slot
+                    sess.nick = f"u{uid}"
+                    sess.udp_addr = None
+                    sess.room_id, sess.phase = room.room_id, "game"
+                    room.members[slot] = sess
+                    members.append(sess)
+                srv.rooms[rid] = room
+                return room, members
+
+            # A prefixed type-1 action claiming uid 33 (slot 2).
+            action33 = struct.pack(">II", 33, 0) + bytes(
+                (1, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0))
+            # A prefixed keepalive claiming uid 33.
+            keepalive33 = struct.pack(">II", 33, 0) + bytes((4,))
+
+            # --- the action path runs the cascade ---
+            room, members = fresh(9600)
+            proto.datagram_received(bc.udp_encode_frame(bytes((0, 1, 1))), ("10.0.0.3", 4002))
+            self.assertIn(("10.0.0.3", 4002), proto.pending_punch)
+            self.assertTrue(all(m.udp_addr is None for m in members))
+            proto.datagram_received(bc.udp_encode_frame(action33), ("10.0.0.3", 4008))
+            self.assertEqual(members[2].udp_addr, ("10.0.0.3", 4008))
+            # Cascade settled :4002 onto the only remaining candidate, slot 0.
+            self.assertEqual(members[0].udp_addr, ("10.0.0.3", 4002))
+            self.assertEqual(proto.pending_punch, {})
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+            srv.rooms.pop(9600, None)
+
+            # --- the keepalive path does not, by design ---
+            room, members = fresh(9601)
+            proto.datagram_received(bc.udp_encode_frame(bytes((0, 1, 1))), ("10.0.0.3", 4002))
+            proto.datagram_received(bc.udp_encode_frame(keepalive33), ("10.0.0.3", 4008))
+            self.assertEqual(members[2].udp_addr, ("10.0.0.3", 4008))
+            self.assertIsNone(members[0].udp_addr, "keepalive must not run the cascade (§137.5)")
+            self.assertIn(("10.0.0.3", 4002), proto.pending_punch)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+            srv.rooms.pop(9601, None)
+
     async def test_mtudp_prune_drops_cached_state_it_owns(self):
         """`prune_endpoint_state` must drop three things, and only `last_punch` was covered.
 
