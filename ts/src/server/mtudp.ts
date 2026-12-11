@@ -391,14 +391,19 @@ export class MtudpRelay {
     const key = MtudpRelay.key(addr);
     const member = this.boundByAddr.get(key);
     if (member === undefined) return null;
-    // An index entry whose member is no longer bound at that address is stale: drop it and
-    // report nothing. `boundByAddr` is a TS-only cache -- the reference has no such map and
-    // compares `member.udp_addr == addr` directly (`emu_server.py:801-809`), so it cannot drift.
-    // Here, any code that clears `udpAddr` (`settleRound`, a room reset, a future `pruneMember`
-    // caller that does not also tell the relay) would otherwise leave an address that still
-    // *looks* bound: the lookup would return a member whose `udpAddr` is null, and `handlePunch`
-    // would treat the frame as attributed and skip complement elimination entirely.
-    if (member.udpAddr === null) {
+    // The index must agree with the member's own field, or it is worse than no index at all.
+    // `boundByAddr` is a TS-only cache: the reference has no such map and compares
+    // `member.udp_addr == addr` directly (`emu_server.py:801-809`), so it cannot drift. Here,
+    // any write to `udpAddr` that does not also update the index -- `pruneMember`, `settleRound`,
+    // the §138.2 direct-assignment bug I introduced, or a future caller -- leaves an entry that
+    // still *looks* bound.
+    //
+    // The invariant is therefore checked as "does the member still point at *this* address",
+    // not "is the member bound at all". The null-only form of this check was here first and is
+    // not enough: a member that *moved* keeps a non-null `udpAddr`, so the stale entry survived
+    // and `handlePunch` attributed the frame to somebody who is no longer there -- the
+    // attribution the index exists to make correct, silently inverted.
+    if (member.udpAddr === null || MtudpRelay.key(member.udpAddr) !== key) {
       this.boundByAddr.delete(key);
       return null;
     }

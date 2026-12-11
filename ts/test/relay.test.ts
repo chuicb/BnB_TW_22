@@ -824,6 +824,42 @@ describe('relay attribution', () => {
     expect(g.udpAddr).toEqual(ep(5001, '10.0.0.9'));
   });
 
+  /**
+   * The address index must not outlive the member's own field.
+   *
+   * `boundByAddr` is a TS-only cache -- the reference has no such map, so it cannot drift. The
+   * two must agree, and the check has to be "does the member still point at *this* address",
+   * not "is the member bound at all": a member that *moved* keeps a non-null `udpAddr`, so a
+   * null-only check lets the old entry survive. A frame from the abandoned address is then
+   * attributed to somebody who is no longer there -- the attribution the index exists to get
+   * right, silently inverted.
+   *
+   * Reachable without any index bug: any write to `udpAddr` that does not also update the index
+   * (a direct assignment, `pruneMember` from an unexpected caller) leaves exactly this state.
+   * This pins the invariant rather than the call sites that happen to maintain it today.
+   */
+  test('an index entry whose member moved away is not trusted', () => {
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    const b = h.addMember(1002, 1, '10.0.0.1');
+    h.start();
+
+    // Bind b to :5001 through the real path.
+    h.relay.receive(relayDatagram(1002, 0, new Uint8Array([UDP_TYPE.action, 1, 0, 0x2a])), ep(5001));
+    expect(b.udpAddr).toEqual(ep(5001));
+
+    // Move it behind the index's back -- the shape any direct `udpAddr` write produces.
+    b.udpAddr = ep(5002);
+    h.sent.length = 0;
+
+    // A punch at slot 1 arriving from the *abandoned* :5001. A stale index entry attributes it
+    // to b and stops there, so `a` -- the only unbound member on that IP -- never binds. With
+    // the invariant enforced the entry is discarded, complement elimination runs, `a` is the
+    // single remaining candidate and binds to the address that actually sent the datagram.
+    h.relay.receive(punch(1), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+  });
+
   test('malformed datagrams are dropped whole and counted', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');
