@@ -674,6 +674,56 @@ def section_dead_constants() -> list[str]:
     return out
 
 
+def section_duplicate_formulas() -> list[str]:
+    """u32/u16 lookup tables and polynomial constants built more than once in ts/src.
+
+    §133 found the map crypt carrying its own CRC-32 table and its own copy of the polynomial
+    while `wire/crc.ts` and `wire/constants.ts` already had both. The two tables were
+    byte-identical -- but only because `Uint32Array` truncates on store, which made one
+    builder's missing `>>> 0` harmless. That is agreement by accident, not by construction:
+    changing the polynomial in `wire/constants.ts` would have moved the frame checksum and
+    left the map crypt on the old value, and nothing would have failed, because the two are
+    covered by different tests.
+
+    The check is deliberately narrow and textual. It looks for:
+      * `const <NAME>: <TypedArray> = (() => {`  -- an IIFE-built table, declared more than once
+      * a UPPER_CASE polynomial/magic constant defined in more than one module
+    It does NOT try to prove two formulas equivalent -- that needs semantic analysis and would
+    produce noise. A hit here means "read these two and decide", which is what the section is
+    for. Entries where one module re-exports the other (a single binding) are not hits: the
+    regex only matches a `const ... =` definition.
+    """
+    out: list[str] = []
+    table_defs: dict[str, list[str]] = {}
+    scalar_defs: dict[str, list[str]] = {}
+
+    for f in sorted((ROOT / "ts/src").rglob("*.ts")):
+        raw = f.read_text(encoding="utf-8")
+        code = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
+        code = re.sub(r"//[^\n]*", "", code)
+        rel = str(f.relative_to(ROOT))
+        for m in re.finditer(
+            r"^(?:export )?const ([A-Z][A-Z0-9_]+)\s*:\s*(?:Uint|Int)(?:8|16|32)(?:Array)?\s*=\s*\(\(\)",
+            code,
+            re.M,
+        ):
+            table_defs.setdefault(m.group(1), []).append(rel)
+        for m in re.finditer(
+            r"^(?:export )?const ([A-Z][A-Z0-9_]*(?:POLY|CONST|XOR|MAGIC|TABLE)[A-Z0-9_]*)\s*(?::[^=]+)?=\s*0x",
+            code,
+            re.M,
+        ):
+            scalar_defs.setdefault(m.group(1), []).append(rel)
+
+    for name, where in sorted(table_defs.items()):
+        if len(where) > 1:
+            out.append(f"lookup table {name} is built in {len(where)} places: " + ", ".join(where))
+    for name, where in sorted(scalar_defs.items()):
+        if len(where) > 1:
+            out.append(f"constant {name} is defined in {len(where)} modules: " + ", ".join(where))
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -689,6 +739,7 @@ SECTIONS = {
     "s2c-emit-parity": section_s2c_emit_parity,
     "phantom-test-refs": section_phantom_test_refs,
     "dead-constants": section_dead_constants,
+    "duplicate-formulas": section_duplicate_formulas,
 }
 
 

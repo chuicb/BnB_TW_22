@@ -9,31 +9,33 @@
  *     That is *not* the reflected zlib CRC-32 used elsewhere in this project; the two produce
  *     different values for identical input.
  */
+import { crc32Bnb } from '../wire/crc.ts';
 
 export const CDAT_XOR_CONST = 0x9c6c95ce;
-export const CRC32_POLY = 0x04c11db7;
+
+/**
+ * The CData CRC is the *same* routine as the frame trailer's `sub_668E80` -- MSB-first, poly
+ * 0x04C11DB7, initial value = the entry key, no final XOR -- so this module imports it rather
+ * than carrying a second table and a second copy of the polynomial.
+ *
+ * It used to do both: a local `CRC32_MSB_TABLE` builder and a local `CRC32_POLY`. The two
+ * tables were byte-identical over all 256 entries, but only by coincidence of the shift
+ * arithmetic -- one builder masked `i << 24` with `>>> 0` and the other relied on
+ * `Uint32Array` truncation on store. Two copies of one formula that agree on today's fixtures
+ * are still two formulas: changing the polynomial in `wire/constants.ts` would have moved the
+ * frame checksum and left the map crypt on the old one, and every test would still pass
+ * because they are tested separately. §133.
+ *
+ * `CRC32_POLY` is re-exported so existing importers in tests keep working; it is the same
+ * binding, not a copy.
+ */
+export { CRC32_POLY } from '../wire/constants.ts';
 
 export class ResourceFormatError extends Error {}
 
-const CRC32_MSB_TABLE: Uint32Array = (() => {
-  const t = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i << 24;
-    for (let k = 0; k < 8; k++) {
-      c = c & 0x80000000 ? ((c << 1) ^ CRC32_POLY) >>> 0 : (c << 1) >>> 0;
-    }
-    t[i] = c;
-  }
-  return t;
-})();
-
 /** sub_668E80: MSB-first CRC-32 with `seed` as the initial value and no final XOR. */
 export function cdataCrc32(seed: number, data: Uint8Array): number {
-  let crc = seed >>> 0;
-  for (let i = 0; i < data.length; i++) {
-    crc = (CRC32_MSB_TABLE[((crc >>> 24) ^ data[i]!) & 0xff]! ^ ((crc << 8) >>> 0)) >>> 0;
-  }
-  return crc >>> 0;
+  return crc32Bnb(seed, data);
 }
 
 /** `i*i*(i+966)*(i+2020)` as u32, the position polynomial of the cipher. */

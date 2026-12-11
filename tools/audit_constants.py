@@ -148,6 +148,16 @@ def audit_ts(show_unread: bool) -> tuple[int, int, int]:
                 )
     whole_src = "\n".join(all_code)
 
+    # A name mention is the *weakest* form of coverage and, for TypeScript, frequently a false
+    # negative: a private constant like `WIN_EXP` is exercised through `applyRound()`, whose
+    # tests assert `exp === 100` without ever naming the constant. §133 found five such
+    # entries in db/accounts.ts -- 100/20/50/500/1000, every one of them pinned by a test that
+    # spells the number out -- and the tool had been reporting them as untested.
+    #
+    # So the ts/ figure is reported as "not *named* by any test", never as "untested", and a
+    # module whose constants are private and consumed through a public API is labelled as such.
+    # Counting a literal would need the value, and a value can legitimately appear in several
+    # places; see the §133 entry for why that was not attempted.
     total = gaps = unread_total = 0
     for name, code, consts in mods:
         missing = [c for c in consts if not re.search(rf"\b{re.escape(c)}\b", test_src)]
@@ -201,8 +211,10 @@ def main() -> int:
     # as if it described the whole project -- which is the §130 lesson.
     ts_total, ts_gaps, ts_unread = audit_ts(show_unread)
     if ts_total:
-        print(f"\nts/src:      {ts_total} constants, {ts_gaps} not mentioned by any test")
+        print(f"\nts/src:      {ts_total} constants, {ts_gaps} not named by any test")
         print(f"ts/src:      {ts_unread} constants never read anywhere in ts/src")
+        print("ts/src:      (a private constant exercised through a public method is covered")
+        print("             without being named -- that list is a to-review set, not a gap list)")
 
     if "--fail-on-gaps" in sys.argv and (gaps or ts_gaps):
         return 1

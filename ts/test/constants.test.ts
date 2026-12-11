@@ -36,7 +36,9 @@ import {
   XOR_U8,
 } from '../src/wire/constants.ts';
 import { rollingXorDecrypt, rollingXorEncrypt } from '../src/wire/rolling.ts';
-import { CDAT_XOR_CONST, CRC32_POLY as CDAT_CRC32_POLY } from '../src/game/cdata.ts';
+import { CDAT_XOR_CONST, CRC32_POLY as CDAT_CRC32_POLY, cdataCrc32 } from '../src/game/cdata.ts';
+import { crc32Bnb } from '../src/wire/crc.ts';
+import { CRC32_POLY as WIRE_CRC32_POLY } from '../src/wire/constants.ts';
 import { smartstreamDecodeInner, smartstreamEncodeInner } from '../src/wire/smartstream.ts';
 import { C2S_MODE, S2C_MODE } from '../src/server/session.ts';
 import { KILL_REACH_PX } from '../src/game/round.ts';
@@ -99,6 +101,23 @@ describe('wire constants are the dump literal, not a self-consistent pair', () =
     // fails with the number rather than a mysterious byte-4 difference.
     expect(ROLL_STEP).not.toBe(0x63c72463);
     expect(ROLL_STEP - 0x63c72463).toBe(231552);
+  });
+
+  test('the two CRC-32 call sites share one table and one polynomial', () => {
+    // The map crypt (game/cdata.ts) and the frame trailer (wire/crc.ts) are the same routine.
+    // cdata.ts used to carry its own table builder and its own CRC32_POLY; the tables were
+    // byte-identical only because Uint32Array truncates on store, which made the missing
+    // `>>> 0` in one builder harmless. Agreement by accident, not by construction.
+    //
+    // This asserts the property that replaced it: one polynomial binding, and one function.
+    expect(CDAT_CRC32_POLY).toBe(WIRE_CRC32_POLY); // the same binding, not an equal number
+    const data = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    for (const seed of [0, 1, 0xffffffff, 0x12345678]) {
+      expect(cdataCrc32(seed, data)).toBe(crc32Bnb(seed, data));
+    }
+    // And the known-answer from the spec's golden table, so this is not two functions
+    // agreeing with each other on a wrong formula.
+    expect(crc32Bnb(0xffffffff, new TextEncoder().encode('123456789'))).toBe(0x0376e6e7);
   });
 
   test('CRC polynomials', () => {
