@@ -72,7 +72,13 @@ describe('the generated files still match their generators', () => {
     expect(readFileSync(`${ROOT}/ts/test/udp-relay-vectors.json`, 'utf8')).toBe(before);
     expect(readFileSync(`${ROOT}/ts/test/udp-relay-scenarios.json`, 'utf8')).toBe(beforeScen);
     // Pin the count so a scenario cannot be dropped from the table to make a failure go away.
-    expect(out).toContain('(43 scenarios)');
+    // Read from the file rather than hardcoded: the number moves whenever a scenario is added
+    // for a new defect (43 -> 45 in §139.37), and a literal here turns "someone added coverage"
+    // into a red test that has to be silenced by editing the same literal -- which is exactly
+    // how the count stops being a guard.
+    const count = Object.keys(JSON.parse(beforeScen) as Record<string, unknown>).length;
+    expect(count).toBeGreaterThanOrEqual(43);
+    expect(out).toContain(`(${count} scenarios)`);
   });
 
   test('the generated opcode table keeps the two fixes a literal would quietly undo', () => {

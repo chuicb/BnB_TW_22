@@ -37,6 +37,17 @@ interface Expectation {
   readonly trace: ReadonlyArray<{
     readonly sends: ReadonlyArray<readonly [string, number]>;
     readonly payloads: readonly string[];
+    /**
+     * Punch caches after this step, as `{endpoint: {slot: framed-hex}}`.
+     *
+     * Recorded because output-only traces are blind to a whole class of defect: a cache-scope
+     * mistake changes nothing that is *sent* until a later frame consumes the stale entry. Every
+     * relay defect §139.11 found was that shape, and §139.26 was another -- a punch committed on
+     * the punch path but not the action path. A scenario written to catch §139.26 passed with the
+     * fix reverted until these two fields existed.
+     */
+    readonly pending: Readonly<Record<string, Readonly<Record<string, string>>>>;
+    readonly last: Readonly<Record<string, Readonly<Record<string, string>>>>;
   }>;
   readonly bound: Readonly<Record<string, readonly [string, number] | null>>;
   readonly positions: Readonly<Record<string, readonly [number, number]>>;
@@ -85,7 +96,7 @@ function replay(spec: Scenario): Expectation {
     if (step.prune_uid !== undefined) {
       const target = [...memberOf.values()].find((m) => m.uid === step.prune_uid)!;
       relay.pruneMember(target);
-      return { sends: [], payloads: [] };
+      return { sends: [], payloads: [], ...relay.caches };
     }
     // One call per frame, because that is one datagram per frame on the wire: the reference's
     // `datagram_received` is invoked once per datagram, and a client that batched two frames
@@ -99,9 +110,13 @@ function replay(spec: Scenario): Expectation {
     // compare against, so this is an identity, not a golden -- and it is the one thing the byte
     // comparison above cannot see when the duplicate happens to be decodable (§137.5).
     expect(relay.stats.bytesSent - sentBefore).toBe(sent.length);
+    // The caches, in the same canonical form the generator writes. `toEqual` on the whole object
+    // then compares them too, which is the point: these are the only witness for a stale-entry
+    // bug whose sends look identical.
     return {
       sends: sent.map((s) => [s.to.ip, s.to.port] as [string, number]),
       payloads: sent.flatMap((s) => udpDecodeDatagram(s.payload).map((f) => hex(f))),
+      ...relay.caches,
     };
   });
 

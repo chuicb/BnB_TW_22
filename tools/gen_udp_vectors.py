@@ -179,6 +179,43 @@ def scenarios() -> dict:
         {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 0x0104, 100)]},
         {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 0x02FF, 100)]},
     ])
+    # An action must commit a punch cached before the endpoint was attributable (§139.26).
+    #
+    # This scenario exists because the 701-scenario corpus covered the *path* 53 times and
+    # exposed the *defect* twice: in the other 85 scenarios with the right input shape, some
+    # other path consumed the cache first and masked it. Two out of 701 is luck, not coverage,
+    # so the shape is written down here where it cannot drift.
+    #
+    # The sequence, and each step is load-bearing:
+    #   1. a punch from an unattributable endpoint      -> cached, no sender
+    #   2. a keepalive from it                          -> bare bind, must NOT commit (§137.5)
+    #   3. an action from the now-bound endpoint        -> must commit
+    # A single member is deliberate: with a second unbound member on the same IP, complement
+    # elimination resolves the punch at step 1 and the commit path is never reached.
+    S("action_commits_cached_punch", [(44, 0, "10.0.0.2")], [
+        {"from": ("10.0.0.2", 4001), "frames": ["0000000000000309000207"]},
+        {"from": ("10.0.0.2", 4001), "frames": ["0000002c0000000004"]},
+        {"from": ("10.0.0.2", 4001), "frames": ["0000002c0000000001000010000000021a0203"]},
+    ])
+    # Pruning drops the punches the departing member *sent*, so they cannot be replayed to
+    # whoever takes the slot next (§139.32).
+    #
+    # No existing scenario could see this: the prune scenarios prune a member whose own cache is
+    # empty, and the caches they assert belong to someone else. Deleting
+    # `last_punch.delete(member.uid)` left the golden suite green until this scenario existed.
+    #
+    # The prune step itself is what asserts the drop -- the cache is in the golden's `last` map
+    # at step 1 and must be absent at step 2.
+    # `clear_addr` is required, and that is itself the documented difference: the reference's
+    # `prune_endpoint_state` drops caches only, and every production caller then clears the
+    # binding itself (`leave_room`: `emu_server.py:4734` then `:4732`; `end_round`: `:4579`
+    # then `:4584`). TS folds both halves into `pruneMember` because every caller does both --
+    # so without `clear_addr` here the golden would compare two different primitives and the
+    # `bound` map would differ for a reason that has nothing to do with this scenario.
+    S("prune_drops_own_cached_punch", [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.1")], [
+        {"from": ("10.0.0.1", 5001), "frames": [PUNCH(1)]},
+        {"prune_uid": 11, "clear_addr": True},
+    ])
     # A keepalive from a new port must not move an existing binding.
     S("keepalive_rebind", TWO, _bind(TWO) + [
         {"from": ("10.0.0.1", 4001), "frames": [KA]},
@@ -485,6 +522,25 @@ def scenarios() -> dict:
 _CACHES = False
 
 
+def _caches(proto) -> dict:
+    """The relay's punch caches, in the canonical form the comparison expects.
+
+    `pending_punch` is keyed by `(ip, port)` tuples, which JSON cannot express, so it becomes
+    `"ip:port"` here rather than at the comparison site. Recorded for every step -- see the
+    comment in `run()` for why an output-only trace cannot see this class of defect.
+    """
+    return {
+        "pending": {
+            f"{ip}:{port}": {str(k): v.hex() for k, v in punches.items()}
+            for (ip, port), punches in sorted(proto.pending_punch.items())
+        },
+        "last": {
+            str(uid): {str(k): v.hex() for k, v in punches.items()}
+            for uid, punches in sorted(proto.last_punch.items())
+        },
+    }
+
+
 def run(spec: dict) -> dict:
     proto, sessions, rooms = _build(spec)
     trace = []
@@ -504,7 +560,9 @@ def run(spec: dict) -> dict:
             proto.prune_endpoint_state(target)
             if step.get("clear_addr"):
                 target.udp_addr = None
-            trace.append({"sends": [], "payloads": []})
+            # A prune step records caches like any other: what prune *drops* is the whole point
+            # of these scenarios, and sends are empty either way.
+            trace.append({"sends": [], "payloads": [], **_caches(proto)})
             continue
         for frame_hex in step["frames"]:
             # Encode first: the reference's `udp_decode_datagram` is the symmetric inverse, so
@@ -518,21 +576,18 @@ def run(spec: dict) -> dict:
                 bc.udp_decode_datagram(d)[0].hex() for d, _a in proto.transport.sent
             ],
         }
-        # `--caches`: also record the relay's punch caches after this step. Output-only traces
-        # cannot show a cache-scope mistake until a later frame consumes the stale entry, and
-        # every relay defect §139.9-.11 found was that shape -- plus §139.26, a punch committed
-        # on the punch path but not the action path, which no send trace had ever revealed.
+        # The relay's punch caches after this step, recorded *always*.
+        #
+        # Output-only traces cannot show a cache-scope mistake until a later frame consumes the
+        # stale entry, and every relay defect §139.9-.11 found was that shape -- plus §139.26, a
+        # punch committed on the punch path but not the action path, which no send trace had ever
+        # revealed. Recording them unconditionally is what makes the goldens able to see that
+        # class at all; an earlier version of this generator recorded only sends/payloads, and a
+        # scenario written specifically to catch §139.26 passed with the fix reverted.
+        #
         # `pending_punch` is keyed by (ip, port) tuples, which JSON cannot express, so it is
         # canonicalised to "ip:port" here rather than at the comparison site.
-        if _CACHES:
-            record["pending"] = {
-                f"{ip}:{port}": {str(k): v.hex() for k, v in punches.items()}
-                for (ip, port), punches in sorted(proto.pending_punch.items())
-            }
-            record["last"] = {
-                str(uid): {str(k): v.hex() for k, v in punches.items()}
-                for uid, punches in sorted(proto.last_punch.items())
-            }
+        record.update(_caches(proto))
         trace.append(record)
     return {
         "trace": trace,
