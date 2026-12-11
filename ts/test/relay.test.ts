@@ -948,6 +948,37 @@ describe('relay attribution', () => {
     expect(h.sent.every((s) => s.to.port !== 5001)).toBe(true);
   });
 
+  test('two started rooms with the same slots and IP do not bleed into each other', () => {
+    // Every other test here runs a single room, so nothing ever proved that a relay decision is
+    // scoped to *one* room. Slot numbers are per-room and two rooms can hold the same uids,
+    // slots and IPs at once; a lookup that forgot to stop at the first match could bind one
+    // room's endpoint to the other room's member and relay between strangers.
+    //
+    // Both implementations iterate `rooms.values()` and return on the first match
+    // (`mtudp.ts:257`, `emu_server.py:802`), so the first room wins deterministically. That is
+    // the property pinned here -- not "it happens to work", but "the tie is resolved one way".
+    const mk = (uid: number, slot: number): RelayMember => ({
+      uid, slot, peerIp: '10.0.0.9', udpAddr: null, udpTimeouts: 0, udpFallback: false,
+    });
+    const r1 = new Map([[0, mk(1001, 0)], [1, mk(1002, 1)]]);
+    const r2 = new Map([[0, mk(2001, 0)], [1, mk(2002, 1)]]);
+    const rooms: RelayRoom[] = [
+      { roomNo: 1, started: true, members: r1 },
+      { roomNo: 2, started: true, members: r2 },
+    ];
+    const sent: Endpoint[] = [];
+    const relay = new MtudpRelay({
+      relayRooms: () => rooms,
+      sendUdp: (to) => sent.push(to),
+    });
+    relay.receive(punch(1), ep(7000, '10.0.0.9'));
+    // Exactly one member acquired the endpoint, and it is room 1's.
+    expect(r1.get(0)!.udpAddr).toEqual(ep(7000, '10.0.0.9'));
+    expect(r2.get(0)!.udpAddr).toBeNull();
+    // Nobody was told to punch: a single unbound endpoint is not an attribution.
+    expect(sent).toEqual([]);
+  });
+
   test('unstarted rooms carry no relay traffic', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');
