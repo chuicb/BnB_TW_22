@@ -757,6 +757,33 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(fwd, b"\x01\x00" + op1)
                     self.assertTrue(u1.queue.empty())
 
+                    # Raw type-1 UDP op 1 (13B) forwarded verbatim (broadcast to room peers).
+                    op1 = bc.PacketWriter(1, 0).u8(0).u8(1).u8(0).u8(10).u16(12).u16(34) \
+                        .u8(0).u8(0).u8(0).body()
+                    self.assertEqual(len(op1), 13)
+                    u1.send_inner(b"\x01\x00" + op1, relay)
+                    fwd, _ = await u2.recv_inner()
+                    self.assertEqual(fwd, b"\x01\x00" + op1)
+                    self.assertTrue(u1.queue.empty())
+
+                    # A type-1 frame on an ALREADY-BOUND endpoint claiming the other member's
+                    # slot must be dropped (`_find_bound`, emu_server.py:791-794). This is the
+                    # oracle's mirror of the TS guard, and it was the one unexercised statement
+                    # in the whole relay region: nothing ever sent a slot claim from a bound
+                    # endpoint whose slot disagreed.
+                    #
+                    # u1's endpoint is bound to slot 0, so a type-1 frame claiming slot 1 from
+                    # it is a spoof: the endpoint cannot change identity after it has bound.
+                    before0, before1 = room.members[0].udp_addr, room.members[1].udp_addr
+                    u1.send_inner(b"\x01\x01" + op1, relay)
+                    await asyncio.sleep(0.03)
+                    self.assertEqual(room.members[0].udp_addr, before0,
+                                     "a spoofed slot must not rebind the endpoint")
+                    self.assertEqual(room.members[1].udp_addr, before1,
+                                     "a spoofed slot must not bind the victim")
+                    self.assertTrue(u2.queue.empty(), "a spoofed frame must not be forwarded")
+
+
                     # Reverse direction via optional 8B prefix unicast: slot 1 -> slot 0, op 0 (8B).
                     op0 = bc.PacketWriter(0, 0).u8(0x11).raw(b"\x34\x12\x00\x00").u8(5).body()
                     self.assertEqual(len(op0), 8)
@@ -845,6 +872,41 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                                          "a contradictory claim must not bind the sender")
                     finally:
                         u3.close()
+
+                    # A *punch* (type 0) with a bad target token, on the already-bound fast path,
+                    # must be dropped rather than delivered (emu_server.py:959-962). The existing
+                    # coverage above only sends a bad token with an ACTION frame, which goes
+                    # through `_find_sender` and hits the other copy of the guard (994-997).
+                    # Both copies were unexercised for punches: statement coverage on the relay
+                    # region listed 963, 995 and 1058 all as never-executed.
+                    # A punch whose target token names nobody must not be CACHED.
+                    #
+                    # The `continue` at emu_server.py:959/994 does two things: it skips
+                    # `_forward` and it skips the `last_punch.setdefault(...)` write that
+                    # precedes it. Only the second is non-redundant -- `_forward` has its own
+                    # copy of the guard and would send to nobody anyway, so removing the caller's
+                    # guard changes no datagram. It does change the cache, which is observable
+                    # and is what this asserts.
+                    proto = srv.udp_transport.get_protocol()
+                    # DEEP copy: `dict(v)` copies only the inner dict's *reference*, so a
+                    # later write through the live map mutates the snapshot too and the
+                    # comparison below becomes a comparison with itself. Measured: the shallow
+                    # version left this assertion green with the guard deleted.
+                    before_last = {k: dict(v) for k, v in proto.last_punch.items()}
+                    before_slot = before_last.get(uid1, {}).get(1)
+                    import copy as _copy
+                    before_deep = _copy.deepcopy(proto.last_punch)
+                    q2 = u2.queue.qsize()
+                    # Slot 7: the earlier punches in this test all target slot 1, so a write to
+                    # slot 1 would re-store an identical value and leave `last_punch` unchanged --
+                    # which is how the first version of this assertion passed against the mutant.
+                    # A slot the test has not touched makes the write (or its absence) visible.
+                    u1.send_inner(struct.pack(">II", uid1, 0xDEADBEEF) + b"\x00\x01\x07", relay)
+                    await asyncio.sleep(0.03)
+                    self.assertEqual(u2.queue.qsize(), q2,
+                                     "a punch with an unknown target token must not be delivered")
+                    self.assertEqual(proto.last_punch, before_deep,
+                                     "a rejected punch must not be cached for replay")
 
                     # Unknown unicast target token must be DROPPED, never fall back to broadcast.
                     u1.send_inner(struct.pack(">II", uid1, 0xDEADBEEF) + b"\x01\x00" + op0, relay)
