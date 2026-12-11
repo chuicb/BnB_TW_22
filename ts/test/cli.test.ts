@@ -32,7 +32,11 @@ describe('the flag table matches the reference CLI', () => {
     expect(CLI_DEFAULTS.host).toBe('0.0.0.0');
     expect(CLI_DEFAULTS.port).toBe(8510);
     expect(CLI_DEFAULTS.gamePort).toBe(8520);
-    expect(CLI_DEFAULTS.udpPort).toBe(8521);
+    // `--udp-port` is the one flag whose default is *not* a number here, and deliberately so:
+    // the reference's argparse default is 8521, but the client never reads a default -- it sends
+    // to `channelPort + 1` (spec 5.1). The two agree only at the default game port, so keeping
+    // 8521 would break the invariant the moment `--game-port` is used. See the test below.
+    expect(CLI_DEFAULTS.udpPort).toBeUndefined();
     expect(CLI_DEFAULTS.loginIp).toBe('127.0.0.1');
     expect(CLI_DEFAULTS.channelName).toBe('新手頻道 1');
     expect(CLI_DEFAULTS.channelCapacity).toBe(300); // DEFAULT_CHANNEL_CAPACITY
@@ -112,6 +116,24 @@ describe('toServerConfig translates without dropping or inverting', () => {
   test('redirect-ip falls back to login-ip, as `args.redirect_ip or args.login_ip` does', () => {
     expect(toServerConfig(parseCli(['--login-ip', '10.1.1.1'])).redirectIp).toBe('10.1.1.1');
     expect(toServerConfig(parseCli(['--login-ip', '10.1.1.1', '--redirect-ip', '10.2.2.2'])).redirectIp).toBe('10.2.2.2');
+  });
+
+  test('the relay port follows the channel port unless --udp-port is given', () => {
+    // Spec 5.1: the client binds its own socket to `9200 + rand() % 799` and sends to
+    // `channelPort + 1` (`sub_5A2042 -> sub_5B206F`). S->C 135 advertises one relay address for
+    // every occupied slot, so if that address is not `channelPort + 1` the client hands it to
+    // `CUDPPeerMan` as a *peer* candidate and every punch goes to a port nobody is listening on.
+    // Match UDP then silently degrades to TCP for the whole room.
+    //
+    // This was a real gap: `--game-port 9000` left the relay on 8521, i.e. -479 from the
+    // channel port, and nothing noticed because the differential never sets a non-default port.
+    expect(toServerConfig(parseCli(['--game-port', '9000'])).udpPort).toBe(9001);
+    expect(toServerConfig(parseCli([])).udpPort).toBe(8521); // 8520 + 1
+    // An explicit flag still wins: the reference exposes it, and an operator may front the
+    // relay with a proxy that terminates on a different port.
+    expect(toServerConfig(parseCli(['--udp-port', '7000'])).udpPort).toBe(7000);
+    // `--no-udp` still means "no relay at all", whatever the other flags say.
+    expect(toServerConfig(parseCli(['--no-udp', '--game-port', '9000'])).udpPort).toBeUndefined();
   });
 
   test('an IPv6 relay address is rejected at startup, not mid-match', () => {

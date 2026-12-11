@@ -29,7 +29,13 @@ export interface CliOptions {
   host: string;
   port: number;
   gamePort: number;
-  udpPort: number;
+  /**
+   * `--udp-port` as given, or `undefined` when it was not.
+   *
+   * The absent case is meaningful: see `toServerConfig`, where an omitted flag means "follow the
+   * channel port" rather than "use 8521".
+   */
+  udpPort: number | undefined;
   noUdp: boolean;
   loginIp: string;
   redirectIp: string | undefined;
@@ -54,7 +60,10 @@ export const CLI_DEFAULTS: Readonly<CliOptions> = {
   host: '0.0.0.0',
   port: 8510,
   gamePort: 8520,
-  udpPort: 8521,
+  // No number. The reference's argparse default is 8521, but the *client* does not read a
+  // default: it sends to `channelPort + 1` (spec 5.1, `sub_5A2042 -> sub_5B206F`). Those agree
+  // only while `--game-port` is left alone, and the flag exists precisely so it is not.
+  udpPort: undefined,
   noUdp: false,
   loginIp: '127.0.0.1',
   redirectIp: undefined,
@@ -138,7 +147,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
     host: values.host ?? d.host,
     port: num(values.port, d.port, '--port'),
     gamePort: num(values['game-port'], d.gamePort, '--game-port'),
-    udpPort: num(values['udp-port'], d.udpPort, '--udp-port'),
+    udpPort: values['udp-port'] === undefined ? undefined : num(values['udp-port'], CLI_DEFAULTS.port, '--udp-port'),
     noUdp: values['no-udp'] === true,
     loginIp,
     // `--redirect-ip` defaults to `--login-ip`, and the oracle resolves that at the call site
@@ -188,7 +197,13 @@ export function toServerConfig(o: CliOptions, extra: { assetRoot?: string; log?:
     redirectIp,
     // `--no-udp` disables the relay entirely (the oracle passes `udp_port=None`, and S->C 135
     // advertises relayIp=0). Omitting the field is what does that here.
-    udpPort: o.noUdp ? undefined : o.udpPort,
+    //
+    // Otherwise the default follows the channel port: the client hardcodes `channelPort + 1`
+    // (spec 5.1), so a relay left on a fixed 8521 while `--game-port` moves is advertised at an
+    // address no peer will ever send to, and match UDP silently degrades to TCP for everyone.
+    // An explicit `--udp-port` still wins, since the reference exposes the flag and an operator
+    // may front the relay with a proxy.
+    udpPort: o.noUdp ? undefined : (o.udpPort ?? o.gamePort + 1),
     defaultMapId: o.mapId,
     // `--channel-name` names the *first* synthetic channel (the reference roster has one);
     // `--channel-capacity` reshapes the whole default roster. Both are handled by the server so
