@@ -225,11 +225,25 @@ class TestAuditAssertionsTool(unittest.TestCase):
         ])
 
     def test_the_tool_finds_nothing_else_in_the_real_suite(self):
-        # Every other category must be clean across 886 TS + 186 Python tests. If this
+        # Every other category must be clean across 886 TS + 190 Python tests. If this
         # fails, something was added that cannot fail.
         hits = self.aa.scan_ts() + self.aa.scan_py()
         other = [h for h in hits if h[1] != "no-assertion"]
         self.assertEqual(other, [])
+
+    def test_the_allowlist_is_exactly_the_two_documented_tests(self):
+        # The allowlist is what lets this tool gate CI (exit 0 on a clean tree). It must not
+        # silently grow: an entry added to silence a real finding is the defect this tool
+        # exists to catch, so pin the set.
+        self.assertEqual(len(self.aa.ALLOWED), 2)
+        self.assertEqual({n for _f, _k, n in self.aa.ALLOWED}, {
+            "test_parse_frame_never_raises_unexpected_exceptions",
+            "test_udp_decode_datagram_never_raises_unexpected_exceptions",
+        })
+
+    def test_a_clean_tree_makes_the_tool_exit_zero(self):
+        # The docstring claims it can gate CI. A tool that exits 1 forever cannot.
+        self.assertEqual(self.aa.main([]), 0)
 
     def test_skips_and_focus_markers_are_detected(self):
         # `.only` is the dangerous one: it silently disables every sibling test.

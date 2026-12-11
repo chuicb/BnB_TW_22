@@ -143,13 +143,30 @@ def scan_py() -> list[tuple[str, str, int, str]]:
     return hits
 
 
+# Known-acceptable hits, by (file, kind, name). Each needs a reason, and the reason has to
+# be a *method*, not a shrug: these two assert by letting an unexpected exception propagate,
+# which fails the test exactly as an assertion would. Without this list the tool exits 1
+# forever, which means its "can gate CI" claim in the docstring would be false -- a tool that
+# always complains is a tool nobody reads.
+ALLOWED: set[tuple[str, str, str]] = {
+    ("test_bnb_codec.py", "no-assertion",
+     "test_parse_frame_never_raises_unexpected_exceptions"),
+    ("test_bnb_codec.py", "no-assertion",
+     "test_udp_decode_datagram_never_raises_unexpected_exceptions"),
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--no-allowlist", action="store_true",
+                    help="report every hit, including the documented assertion-by-exception tests")
     args = ap.parse_args(argv)
 
     hits = scan_ts() + scan_py()
+    if not args.no_allowlist:
+        hits = [h for h in hits if (h[0], h[1], h[3]) not in ALLOWED]
     if not hits:
         print("audit_assertions: no mechanically-detectable unfalsifiable assertions")
         return 0
