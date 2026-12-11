@@ -935,8 +935,16 @@ export class MtudpRelay {
     if (member.udpAddr !== null) this.pendingPunch.delete(MtudpRelay.key(member.udpAddr));
     // Every endpoint on the same IP is now less resolvable, not more: cached punches for
     // them were collected against a slot set that no longer exists.
+    //
+    // Compared as a parsed IP, not as a string prefix. The reference compares the address
+    // tuple element (`emu_server.py:888-890`, `if a[0] == member.peer_ip`), which cannot
+    // over-match; `startsWith(ip + ':')` looks equivalent because an IPv4 key is exactly
+    // `ip:port`, but an IPv6 literal *contains* colons. So `::1` prefix-matches every endpoint
+    // on `::1:4000`, `::1:4000:0`, ... -- all distinct hosts, and one of them may be in another
+    // room, since `pendingPunch` is global. Pruning a peer then silently discards a stranger's
+    // cached punch, and that peer's hole punch never arrives (it falls back to TCP relay).
     for (const key of [...this.pendingPunch.keys()]) {
-      if (key.startsWith(`${member.peerIp}:`)) this.pendingPunch.delete(key);
+      if (MtudpRelay.parseKey(key).ip === member.peerIp) this.pendingPunch.delete(key);
     }
     for (const [key, entry] of [...this.boundByAddr]) {
       if (entry === member) this.boundByAddr.delete(key);

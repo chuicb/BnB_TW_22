@@ -907,6 +907,35 @@ describe('relay attribution', () => {
     expect(sent).toHaveLength(0);
   });
 
+  /**
+   * Pruning is scoped by a parsed IP, not a string prefix.
+   *
+   * An IPv4 cache key is exactly `ip:port`, so `startsWith(ip + ':')` happens to be right. An
+   * IPv6 literal *contains* colons, so `::1` prefix-matches `::1:4000` -- a different host.
+   * The reference compares the address tuple element (`emu_server.py:888-890`), which cannot
+   * over-match. Over-matching silently discards another host's cached punch (possibly in
+   * another room, since the cache is global), and that peer never gets its hole punch.
+   */
+  test('pruning one IPv6 peer does not discard another host\'s punches', () => {
+    // `::1` and `::1:4000` are both valid IPv6 literals and one is a string prefix of the other.
+    const victim = { uid: 1001, slot: 1, peerIp: '::1:4000', udpAddr: null, udpTimeouts: 0, udpFallback: false } as RelayMember;
+    const pruner = { uid: 1002, slot: 2, peerIp: '::1', udpAddr: null, udpTimeouts: 0, udpFallback: false } as RelayMember;
+    const h = harness();
+    const members = h.room.members as Map<number, RelayMember>;
+    members.set(1, victim);
+    members.set(2, pruner);
+    h.start();
+
+    // A punch cached against an endpoint on the *victim's* host.
+    const relay = h.relay as unknown as { pendingPunch: Map<string, Map<number, Uint8Array>> };
+    const cached = new Map([[1, punch(1)]]);
+    relay.pendingPunch.set('::1:4000:5555', cached);
+
+    h.relay.pruneMember(pruner);
+
+    expect(relay.pendingPunch.has('::1:4000:5555')).toBe(true);
+  });
+
   test('malformed datagrams are dropped whole and counted', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');
