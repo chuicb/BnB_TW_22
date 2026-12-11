@@ -860,6 +860,53 @@ describe('relay attribution', () => {
     expect(a.udpAddr).toEqual(ep(5001));
   });
 
+  /**
+   * Cached punches are room-scoped, because slot numbers are.
+   *
+   * `lastPunch` is keyed by uid -- globally -- while a slot index only means something inside
+   * one room. Replaying by scanning the cache therefore answers "did anybody, anywhere, punch
+   * this slot number", and with two concurrent rooms (the normal case, since slots restart at
+   * 0) a member who binds receives a stranger's punch from the other room. The reference
+   * iterates the roster instead (`emu_server.py:894-900`), so it can only ever replay punches
+   * from the binder's own room.
+   *
+   * The victim also loses the punch they were actually owed: the cache entry is read once and
+   * never re-examined for the correct recipient.
+   */
+  test('a cached punch is not replayed into another room', () => {
+    const membersA = new Map<number, RelayMember>();
+    const membersB = new Map<number, RelayMember>();
+    const roomA: RelayRoom = { roomNo: 1, started: true, members: membersA };
+    const roomB: RelayRoom = { roomNo: 2, started: true, members: membersB };
+    const mk = (uid: number, slot: number, ip: string): RelayMember => {
+      const m: RelayMember = { uid, slot, peerIp: ip, udpAddr: null, udpTimeouts: 0, udpFallback: false };
+      return m;
+    };
+    const alice = mk(1001, 1, '10.0.0.1'); // room A, slot 1
+    const carol = mk(1002, 3, '10.0.0.2'); // room B, slot 3
+    const dave = mk(1003, 1, '10.0.0.3'); // room B, slot 1 -- the colliding slot number
+    membersA.set(1, alice);
+    membersB.set(3, carol);
+    membersB.set(1, dave);
+
+    const sent: Array<{ to: Endpoint; payload: Uint8Array }> = [];
+    const relay = new MtudpRelay({
+      relayRooms: () => [roomA, roomB],
+      sendUdp: (to, payload) => sent.push({ to, payload }),
+      onDrop: () => {},
+      onPosition: () => {},
+    });
+
+    // carol (room B) binds, then punches slot 1 -- dave's slot, inside her own room.
+    relay.receive(relayDatagram(1002, 0, new Uint8Array([UDP_TYPE.action, 1, 0, 0x2a])), ep(6000, '10.0.0.2'));
+    relay.receive(punch(1), ep(6000, '10.0.0.2'));
+
+    // alice (room A, slot 1) binds. Room A holds nobody else, so nothing may be replayed.
+    sent.length = 0;
+    relay.receive(relayDatagram(1001, 0, new Uint8Array([UDP_TYPE.action, 1, 0, 0x2b])), ep(7000, '10.0.0.1'));
+    expect(sent).toHaveLength(0);
+  });
+
   test('malformed datagrams are dropped whole and counted', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');

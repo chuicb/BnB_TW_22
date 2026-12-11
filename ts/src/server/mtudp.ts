@@ -557,7 +557,7 @@ export class MtudpRelay {
     // *committed* from the cache never validates a token at all, so it always replays.
     if (rejected) return;
     if (newlyBound) {
-      this.replayPunchesTo(sender, addr);
+      this.replayPunchesTo(sender, addr, senderRoom);
       this.resolvePending(addr.ip, senderRoom);
     }
   }
@@ -688,7 +688,7 @@ export class MtudpRelay {
     this.bind(member, addr);
     this.commitPunches(member, addr);
     if (!newlyBound) return;
-    this.replayPunchesTo(member, addr);
+    this.replayPunchesTo(member, addr, room);
     this.resolvePending(addr.ip, room);
   }
 
@@ -798,7 +798,7 @@ export class MtudpRelay {
         const sender = possible[0]!;
         this.bind(sender, addr);
         this.commitPunches(sender, addr);
-        this.replayPunchesTo(sender, addr);
+        this.replayPunchesTo(sender, addr, room);
         progressed = true;
         unbound = MtudpRelay.unboundOn(room, ip);
       }
@@ -827,11 +827,24 @@ export class MtudpRelay {
     for (const [targetSlot, framed] of punches) this.deliverPunch(sender, framed, targetSlot);
   }
 
-  /** Replay the punches *other* peers addressed to this member's slot, now that it can receive. */
-  private replayPunchesTo(member: RelayMember, addr: Endpoint): void {
-    for (const [uid, cache] of this.lastPunch) {
-      if (uid === member.uid) continue;
-      const cached = cache.get(member.slot);
+  /**
+   * Replay the punches *other* peers in this room addressed to this member's slot, now that it
+   * can receive.
+   *
+   * Scoped by `room.members`, not by the contents of `lastPunch`: the reference iterates the
+   * roster (`emu_server.py:894-900`, `for other in room.members.values()`), and `lastPunch` is
+   * keyed by uid **globally** while slots are per-room. Iterating the cache therefore answers
+   * "which slot did anybody, anywhere, last punch", and hands a member punches cached by
+   * players in an entirely different room who merely used the same slot number. Two concurrent
+   * rooms is the normal case, and slot numbers restart at 0, so the collision is the common
+   * case rather than an edge one: the victim receives a datagram addressed to a stranger, and
+   * the punch they were actually owed is never sent -- the cache entry is read once, for the
+   * wrong recipient, and then never re-examined.
+   */
+  private replayPunchesTo(member: RelayMember, addr: Endpoint, room: RelayRoom): void {
+    for (const other of room.members.values()) {
+      if (other === member) continue;
+      const cached = this.lastPunch.get(other.uid)?.get(member.slot);
       if (cached !== undefined) {
         this.send(addr, cached);
         this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
