@@ -16,7 +16,7 @@ const ROOT = new URL('../../', import.meta.url).pathname;
 const clients: Client[] = [];
 const servers: BnbServer[] = [];
 
-async function start(): Promise<{ server: BnbServer; loginPort: number }> {
+async function start(): Promise<{ server: BnbServer; loginPort: number; channelPort: number }> {
   const server = new BnbServer({
     host: '127.0.0.1',
     loginPort: 0,
@@ -32,7 +32,7 @@ async function start(): Promise<{ server: BnbServer; loginPort: number }> {
   });
   servers.push(server);
   const ports = await server.start();
-  return { server, loginPort: ports.loginPort };
+  return { server, loginPort: ports.loginPort, channelPort: ports.channelPort };
 }
 
 afterEach(async () => {
@@ -49,7 +49,7 @@ function encstring(w: PacketWriter, text: string, seed: number): void {
 
 describe('S->C 4 Login_Result', () => {
   test('a web-auth login answers code 0 with a full account record', async () => {
-    const { loginPort } = await start();
+    const { loginPort, channelPort } = await start();
     const cli = await stageAandB(loginPort);
     clients.push(cli);
 
@@ -70,7 +70,11 @@ describe('S->C 4 Login_Result', () => {
 
     expect(r.u32()).toBe(1); // v12
     expect(r.u32()).toBe(0x0a141e28); // v14: 10.20.30.40 in reading order
-    expect(r.u32()).toBe(0); // v16: redirect port (0 in this fixture)
+    // v16: the port the channel ACTUALLY bound, not the configured one. The fixture starts
+    // with `channelPort: 0`, so the two disagree: asserting 0 here asserted the defect. S->C 7
+    // in the same login already reports the live port, and the reference keeps one mutable
+    // `self.redirect_port` updated after the bind (`emu_server.py:1304`).
+    expect(r.u32()).toBe(channelPort);
     const uid = r.u32(); // v18
     expect(uid).toBeGreaterThan(0);
     expect(r.string().length).toBeGreaterThan(0); // v19 account

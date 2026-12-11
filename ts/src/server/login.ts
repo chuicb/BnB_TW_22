@@ -323,7 +323,14 @@ export class LoginDispatcher implements Dispatcher {
     // short one makes every following field belong to the wrong account).
     w.u32(1) // v12
       .u32(ipToWireU32(this.cfg.redirectIp)) // v14: redirect IP, reading-order u32
-      .u32(this.cfg.redirectPort ?? 0) // v16
+      // v16: the LIVE port, not `cfg.redirectPort`. The listener is bound with the configured
+      // value, which may be 0 (ephemeral -- every test uses it, and it is a valid CLI value);
+      // `setRedirectPort(this.channel.port)` then replaces it with the port the OS actually
+      // bound. S->C 7 below already reads the live field, so using the config here made the two
+      // halves of one login advertise *different* ports: S->C 4 said 0 and S->C 7 said 41234.
+      // The reference keeps a single mutable `self.redirect_port`, updated in
+      // `start_listeners` (`emu_server.py:1304`) after the bind, and reads it in both places.
+      .u32(this.redirectPort) // v16
       .u32(session.uid) // v18: real UID, echoed by C->S 6
       .string(session.account) // v19
       .u8(0) // v21

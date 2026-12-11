@@ -42,6 +42,27 @@ export function relayEndpoint(redirectIp: string, port: number): {
 } {
   return { ip: ipToNetworkU32(redirectIp), peerIp: ipToWireU32(redirectIp), port };
 }
+
+/**
+ * The relay endpoint to advertise, or `null` when there is nothing to advertise.
+ *
+ * A bound port is the whole test, not "a relay object exists". `UdpRelayHost.stop()` clears
+ * `boundPort` but leaves the object alive, and `BnbServer.stop()` stops the relay *before* the
+ * channel -- so a channel action queued behind the relay teardown sees a host with no port.
+ *
+ * The reference gates on `if not self.udp_port` (`emu_server.py:3959`), which is falsy for 0.
+ * Gating on the object alone made that window send S->C 125 -- "start your 8-byte relay copy" --
+ * at an address S->C 135 had already declined to advertise, because `roundStart` emits
+ * `relayPort = 0` and suppresses the peer table whenever the port is falsy. The client would set
+ * `CUDPPeer+76` and prefix every datagram for a relay that no longer exists.
+ */
+export function advertiseRelay(
+  redirectIp: string,
+  port: number | null,
+): { ip: number; peerIp: number; port: number } | null {
+  if (port === null || port === 0) return null;
+  return relayEndpoint(redirectIp, port);
+}
 import { UdpRelayHost } from './udp-host.ts';
 import { GameChannels } from './game-channel.ts';
 import { GameAssets, loadSsiPayload } from './assets.ts';
@@ -434,7 +455,14 @@ export class BnbServer {
         esfn: cfg.assetRoot === undefined ? null : loadSsiPayload(cfg.assetRoot, 'esfn.ssd'),
         catalog: assets.items,
         bombers: assets.bombers,
-        relay: () => (this.udp === null ? null : relayEndpoint(cfg.redirectIp, this.udp.port ?? 0)),
+        // The port, not the object: `UdpRelayHost.stop()` sets `boundPort = null`, and the
+        // reference gates on `if not self.udp_port` (`emu_server.py:3959`) -- falsy for 0.
+        // Testing only `this.udp === null` made a stopped relay answer with `port: 0`, so
+        // `ensureRelayLink` sent S->C 125 telling the client to start its 8-byte relay copy at
+        // an address S->C 135 had already declined to advertise (it emits `relayPort = 0` and
+        // suppresses the whole peer table when the port is falsy). During shutdown the relay is
+        // stopped first, so a channel action queued behind it lands exactly in that window.
+        relay: () => (this.udp === null ? null : advertiseRelay(cfg.redirectIp, this.udp.port)),
         // Round start must forget every member's endpoint, not just the ones who left. The
         // reference prunes the whole room there (`emu_server.py:4336-4341`); without it the
         // relay keeps last match's bindings and cached punches, and the first punch of the new
@@ -529,12 +557,38 @@ export class BnbServer {
    * before S->C 135 can advertise it. Callers that do not use the relay still await.
    */
   async start(): Promise<{ loginPort: number; channelPort: number; udpPort: number }> {
-    this.login.start();
-    this.channel.start();
-    const udpPort = this.udp === null ? 0 : await this.udp.start();
-    // The channel listener may have been given port 0; S->C 7 must advertise the port the
-    // OS actually bound, or the client dials nothing.
-    this.loginDispatcher.setRedirectPort(this.channel.port);
+    // Bind in the reference's order: game/channel TCP, then the UDP relay, then login **last**
+    // (`emu_server.py:1300-1315`: `game_srv`, then `create_datagram_endpoint`, then `login_srv`).
+    //
+    // The order is load-bearing, not cosmetic. Login is the only listener that advertises the
+    // redirect port, and it can only advertise `cfg.channelPort` until `setRedirectPort` reads
+    // the port the OS actually bound. So while the relay is still starting, a login socket that
+    // is already accepting would answer C->S 5 with a stale (often 0) redirect target and hand
+    // the client an address that dials nothing. Binding login last means the redirect port is
+    // final before a single login byte can be read.
+    //
+    // Everything below runs before `login.start()`, so nothing can observe an intermediate
+    // `redirectPort`. A failure in any of it must not leave the sockets already bound listening:
+    // the caller gets an exception and no server, so the only reachable handle would be this
+    // half-started object, and its listeners would answer forever with no `stop()` in sight.
+    // That is exactly what happened with `channelPort` taken or a UDP port already in use --
+    // both TCP listeners stayed bound and accepting after `start()` rejected.
+    let udpPort = 0;
+    try {
+      this.channel.start();
+      udpPort = this.udp === null ? 0 : await this.udp.start();
+      // The channel listener may have been given port 0; S->C 7 must advertise the port the
+      // OS actually bound, or the client dials nothing. The relay's own advertisement is read
+      // live from `this.udp.port` (the `relay` dependency), so it tracks this too.
+      this.loginDispatcher.setRedirectPort(this.channel.port);
+      this.login.start();
+    } catch (err) {
+      // Undo whatever did bind. `stop()` is idempotent on every part (`TcpServer` null-checks
+      // its listener, `UdpRelayHost.stop` null-checks its socket), so this is safe from any
+      // point in the sequence, including a first statement that threw.
+      this.stop();
+      throw err;
+    }
     // Sweep abandoned tickets: one that is never redeemed is only removed by expiry, so a
     // client that logs in and never follows the redirect would otherwise leak an entry each
     // time. Once a minute is far finer than the 60s TTL.

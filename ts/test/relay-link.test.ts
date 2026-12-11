@@ -7,6 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { GameChannels } from '../src/server/game-channel.ts';
+import { advertiseRelay } from '../src/server/bnb-server.ts';
 import { GameAssets } from '../src/server/assets.ts';
 import { Lobby } from '../src/server/room.ts';
 import { Session } from '../src/server/session.ts';
@@ -41,6 +42,27 @@ function makeRoom(withRelay = true) {
 }
 
 describe('ensureRelayLink', () => {
+  test('a relay that exists but has no bound port advertises nothing', () => {
+    // `UdpRelayHost.stop()` sets `boundPort = null` but leaves the object in place, and
+    // `BnbServer.stop()` stops the relay *before* the channel -- so a channel action queued
+    // behind the relay teardown sees a host object with no port.
+    //
+    // The reference gates on `if not self.udp_port` (emu_server.py:3959), which is falsy for 0.
+    // Gating only on "the host object is null" made that window return `{port: 0}`, which is
+    // non-null, so `ensureRelayLink` sent S->C 125 telling the client to begin its 8-byte relay
+    // copy at an address S->C 135 had already refused to advertise (`roundStart` emits
+    // `relayPort = 0` and suppresses the whole peer table when the port is falsy).
+    //
+    // Tested on `advertiseRelay`, the decision itself: the injection point in these tests takes
+    // whatever `relay()` returned and cannot see how it was built.
+    expect(advertiseRelay('10.20.30.40', null)).toBeNull();
+    expect(advertiseRelay('10.20.30.40', 0)).toBeNull();
+    // A real port still produces both encodings.
+    expect(advertiseRelay('10.20.30.40', 4000)).toEqual({
+      ip: 0x281e140a, peerIp: 0x0a141e28, port: 4000,
+    });
+  });
+
   test('announces an edge once and reports the change', () => {
     const { games, room } = makeRoom();
     const a = new Session('channel', 'a');
