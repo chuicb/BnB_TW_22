@@ -60,7 +60,7 @@ class _Transport:
 class _StubSession:
     """Only the fields `MtudpRelayProtocol` reads."""
 
-    def __init__(self, uid: int, slot: int, peer_ip: str) -> None:
+    def __init__(self, uid: int, slot: int, peer_ip: str, room_id: int = 1) -> None:
         self.uid = uid
         self.slot = slot
         self.peer_ip = peer_ip
@@ -69,12 +69,12 @@ class _StubSession:
         self.udp_fallback = False
         self.udp_timeouts = 0
         self.closed = False
-        self.room_id = 1
+        self.room_id = room_id
 
 
 class _StubRoom:
-    def __init__(self) -> None:
-        self.room_id = 1
+    def __init__(self, room_id: int = 1) -> None:
+        self.room_id = room_id
         self.started = True
         self.members: dict = {}
         self.relay_links: set = set()
@@ -93,17 +93,32 @@ class _StubServer:
 
 
 def _build(spec: dict):
-    room = _StubRoom()
+    """Build the stub world a scenario describes.
+
+    A member tuple is `[uid, slot, ip]`; an optional fourth element names the room. Room 1 is
+    the default, so every scenario written before rooms existed keeps its meaning. Two rooms is
+    not a hypothetical: the lobby exists to run several, and slot numbers restart at 0 in each,
+    so anything keyed by slot *globally* is wrong in a way no single-room scenario can show.
+    """
     srv = _StubServer()
-    srv.rooms[1] = room
-    sessions = {}
-    for uid, slot, ip in spec["members"]:
-        sess = _StubSession(uid, slot, ip)
+    rooms: dict = {}
+    sessions: dict = {}
+    for entry in spec["members"]:
+        uid, slot, ip = entry[0], entry[1], entry[2]
+        room_id = entry[3] if len(entry) > 3 else 1
+        room = rooms.get(room_id)
+        if room is None:
+            room = _StubRoom(room_id)
+            rooms[room_id] = room
+            srv.rooms[room_id] = room
+        sess = _StubSession(uid, slot, ip, room_id)
         room.members[slot] = sess
-        sessions[slot] = sess
+        # Keyed by (room, slot): slots are only unique inside a room, and flattening them would
+        # make two rooms' slot 0 look like one member.
+        sessions[(room_id, slot)] = sess
     proto = es.MtudpRelayProtocol(srv)
     proto.connection_made(_Transport())
-    return proto, sessions, room
+    return proto, sessions, rooms
 
 
 # ----------------------------------------------------------------------- scenarios
@@ -360,15 +375,112 @@ def scenarios() -> dict:
         # Self-targeted punch from :4000, which has a punch cached for it from :4001.
         {"from": ("10.0.0.1", 4000), "frames": [P(11, 11, PUNCH(1))]},
     ])
+    # --- two rooms at once ------------------------------------------------------------
+    # Every scenario above builds ONE room. That is not a coverage gap in the scenarios, it is
+    # a gap in the *world*: the relay holds state that is global (punches cached by uid, punches
+    # cached by endpoint) while the things it names -- slot numbers -- are per room. A single
+    # room cannot express "slot 1 exists twice", so no amount of single-room scripting would
+    # have found §139.9.4. Members carry an optional fourth field naming the room.
+    #
+    # Room 1: slot 1 = uid 11. Room 2: slot 1 = uid 22, slot 2 = uid 33.
+    TWO_ROOMS = [(11, 1, "10.0.0.1", 1), (22, 1, "10.0.0.2", 2), (33, 2, "10.0.0.3", 2)]
+    # A punch cached by a room-2 player to room-2 slot 1 must not be replayed to room 1's slot 1
+    # when that player binds. Scanning the cache instead of the roster conflates them.
+    S("two_rooms_replay_is_room_scoped", TWO_ROOMS, [
+        # uid 22 (room 2, slot 1) binds, then punches its own room's slot 2.
+        {"from": ("10.0.0.2", 5000), "frames": [P(22, 0, PUNCH(2))]},
+        # uid 11 (room 1, slot 1) binds. Room 1 has nobody else, so nothing can be replayed.
+        {"from": ("10.0.0.1", 6000), "frames": [P(11, 0, PUNCH(0))]},
+    ])
+    # The same shape, but the two rooms both have a slot 2, so the punch has somewhere to go if
+    # the replay is not scoped: uid 44 in room 1 binds after uid 33 punched *its* room's slot 2.
+    S("two_rooms_slot_collision", [
+        (11, 1, "10.0.0.1", 1), (44, 2, "10.0.0.4", 1),
+        (22, 1, "10.0.0.2", 2), (33, 2, "10.0.0.3", 2),
+    ], [
+        # Room 2: uid 22 punches slot 2 (its own room's member is uid 33).
+        {"from": ("10.0.0.2", 5000), "frames": [P(22, 0, PUNCH(2))]},
+        # Room 1: uid 44 binds. Room 1 slot 1 is uid 11, which has punched nothing.
+        {"from": ("10.0.0.4", 6000), "frames": [P(44, 0, PUNCH(0))]},
+    ])
+    # Pruning a peer drops every cached *endpoint* on its IP (those were collected against a slot
+    # set that no longer exists) and must not touch an endpoint on a different IP.
+    #
+    # Two things make this scenario work, and both were wrong on the first attempt:
+    #   1. The cached entry must still be PENDING when the prune runs. If its endpoint could be
+    #      resolved, binding commits it and `pending_punch` is empty by prune time -- the
+    #      scenario then passes no matter what the prune does. So each IP carries TWO unbound
+    #      members, leaving the endpoint ambiguous and the entry cached.
+    #   2. Somebody must be bound to receive the replayed punch, or the correct and incorrect
+    #      behaviours both send nothing.
+    S("prune_scopes_by_parsed_ip", [
+        (30, 5, "10.0.0.3"),                                    # receiver, binds first
+        (11, 1, "10.0.0.1"), (12, 2, "10.0.0.1"),               # ambiguous pair on .1
+        (21, 3, "10.0.0.2"), (22, 4, "10.0.0.2"),               # ambiguous pair on .2
+    ], [
+        {"from": ("10.0.0.3", 9000), "frames": [P(30, 0, PUNCH(9))]},
+        # Both punches stay pending: {11,12} and {21,22} are each ambiguous.
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(9)]},
+        {"from": ("10.0.0.2", 4001), "frames": [PUNCH(9)]},
+        # Pruning uid 11 (peer 10.0.0.1) must drop the .1 endpoint and keep the .2 one.
+        {"prune_uid": 11, "clear_addr": True, "frames": []},
+        # uid 21 now claims the .2 endpoint. The frame deliberately targets uid 22, which is
+        # still UNBOUND, so the action itself is forwarded to nobody -- the only possible send
+        # is the committed punch, which addresses absent slot 9 and is therefore broadcast to
+        # the room (reaching the bound uid 30). Targeting a bound member instead would produce
+        # a send either way and prove nothing.
+        {"from": ("10.0.0.2", 4001), "frames": [P(21, 22, action_op0(3, 360, 180))]},
+    ])
+    # The §139.10.1 defect: an IPv6 literal *contains* colons, so `::1` prefix-matches `::1:4000`
+    # -- a different host. Comparing a string prefix deletes a stranger's cached punch.
+    S("prune_nested_ipv6_hosts", [
+        (30, 5, "10.0.0.3"),                                    # receiver
+        (11, 1, "::1"),                                         # the member being pruned
+        (21, 3, "::1:4000"), (22, 4, "::1:4000"),               # ambiguous pair on the nested host
+    ], [
+        {"from": ("10.0.0.3", 9000), "frames": [P(30, 0, PUNCH(9))]},
+        {"from": ("::1:4000", 5000), "frames": [PUNCH(9)]},
+        # Pruning the `::1` member must NOT discard the `::1:4000` endpoint's cached punch.
+        {"prune_uid": 11, "clear_addr": True, "frames": []},
+        # uid 21 binds to the cached endpoint. As above, the frame targets unbound uid 22 so it
+        # cannot itself produce a send; the cached punch (addressed to absent slot 9, broadcast
+        # to the room) is the only thing that can reach uid 30.
+        {"from": ("::1:4000", 5000), "frames": [P(21, 22, action_op0(3, 360, 180))]},
+    ])
+    # Attribution itself must be room-local: two players on the same IP but in different rooms
+    # are not candidates for each other's punches, even though the IP is identical.
+    S("two_rooms_same_ip_attribution", [
+        (11, 0, "10.0.0.9", 1), (22, 0, "10.0.0.9", 2),
+    ], [
+        # One endpoint punches slot 1, which exists in neither room. Ambiguous either way.
+        {"from": ("10.0.0.9", 4000), "frames": [PUNCH(1)]},
+    ])
+
     return scen
 
 
 # --------------------------------------------------------------------------- runner
 def run(spec: dict) -> dict:
-    proto, sessions, room = _build(spec)
+    proto, sessions, rooms = _build(spec)
     trace = []
     for step in spec["steps"]:
         proto.transport.sent.clear()
+        # A step may also *prune*, which is the one relay action that is not a datagram. It was
+        # previously impossible to script, so `prune_endpoint_state` had no differential
+        # coverage at all -- and it is the method that decides which cached punches survive a
+        # player leaving. Room 1's uid is named by `prune_uid`.
+        if "prune_uid" in step:
+            uid = step["prune_uid"]
+            target = next(sess for sess in sessions.values() if sess.uid == uid)
+            # `prune_endpoint_state` drops caches ONLY. Every production caller then clears the
+            # binding itself (`leave_room`: `emu_server.py:4734` then `:4732`; `end_round`:
+            # `:4579` then `:4584`). `clear_addr` replays that second half, so a scenario can
+            # express either the raw primitive or the real call sequence.
+            proto.prune_endpoint_state(target)
+            if step.get("clear_addr"):
+                target.udp_addr = None
+            trace.append({"sends": [], "payloads": []})
+            continue
         for frame_hex in step["frames"]:
             # Encode first: the reference's `udp_decode_datagram` is the symmetric inverse, so
             # going through it here proves the framing under test is the one on the wire.
@@ -384,10 +496,14 @@ def run(spec: dict) -> dict:
     return {
         "trace": trace,
         "bound": {
-            str(k): (list(v.udp_addr) if v.udp_addr else None)
-            for k, v in sorted(sessions.items())
+            f"{room_id}:{slot}": (list(sess.udp_addr) if sess.udp_addr else None)
+            for (room_id, slot), sess in sorted(sessions.items())
         },
-        "positions": {str(k): list(v) for k, v in sorted(room.player_pos.items())},
+        "positions": {
+            f"{room_id}:{slot}": list(pos)
+            for room_id, room in sorted(rooms.items())
+            for slot, pos in sorted(room.player_pos.items())
+        },
     }
 
 

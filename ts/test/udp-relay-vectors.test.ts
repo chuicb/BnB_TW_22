@@ -21,10 +21,15 @@ import { MtudpRelay, type Endpoint, type RelayMember, type RelayRoom } from '../
 import { udpDecodeDatagram, udpEncodeFrame } from '../src/wire/udp.ts';
 
 interface Scenario {
-  readonly members: ReadonlyArray<readonly [number, number, string]>;
+  /** `[uid, slot, ip]`, or `[uid, slot, ip, roomNo]` when the scenario spans several rooms. */
+  readonly members: ReadonlyArray<readonly [number, number, string, number?]>;
   readonly steps: ReadonlyArray<{
-    readonly from: readonly [string, number];
+    readonly from?: readonly [string, number];
     readonly frames: readonly string[];
+    /** Prune this member's relay endpoint state instead of (or before) any datagram. */
+    readonly prune_uid?: number;
+    /** Also clear the member's own binding, as every production caller does after pruning. */
+    readonly clear_addr?: boolean;
   }>;
 }
 
@@ -49,29 +54,45 @@ const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
 
 /** Replay one scenario and collect exactly the facts the golden records. */
 function replay(spec: Scenario): Expectation {
-  const members = new Map<number, RelayMember>();
-  for (const [uid, slot, ip] of spec.members) {
-    members.set(slot, { uid, slot, peerIp: ip, udpAddr: null, udpTimeouts: 0, udpFallback: false });
+  // Rooms are keyed by the scenario's own room number; a member without one is in room 1, which
+  // is what every single-room scenario meant before the field existed. Slots are only unique
+  // inside a room, so the bound/position records below are keyed `room:slot`.
+  const rooms = new Map<number, RelayRoom>();
+  const memberOf = new Map<string, RelayMember>();
+  for (const entry of spec.members) {
+    const [uid, slot, ip, roomNo = 1] = entry;
+    let room = rooms.get(roomNo);
+    if (room === undefined) {
+      room = { roomNo, started: true, members: new Map<number, RelayMember>() };
+      rooms.set(roomNo, room);
+    }
+    const member: RelayMember = { uid, slot, peerIp: ip, udpAddr: null, udpTimeouts: 0, udpFallback: false };
+    (room.members as Map<number, RelayMember>).set(slot, member);
+    memberOf.set(`${roomNo}:${slot}`, member);
   }
-  const room: RelayRoom = { roomNo: 0, started: true, members };
   let sent: Array<{ to: Endpoint; payload: Uint8Array }> = [];
-  const positions: Array<[number, number, number]> = [];
+  const positions: Array<[number, number, number, number]> = [];
   const relay = new MtudpRelay({
-    relayRooms: () => [room],
+    relayRooms: () => [...rooms.values()],
     sendUdp: (to, datagram) => sent.push({ to, payload: datagram }),
     onDrop: () => {},
-    onPosition: (_roomNo, slot, px, py) => positions.push([slot, px, py]),
+    onPosition: (room, slot, px, py) => positions.push([room.roomNo, slot, px, py]),
   });
 
   const trace = spec.steps.map((step) => {
     sent = [];
     const sentBefore = relay.stats.bytesSent;
+    if (step.prune_uid !== undefined) {
+      const target = [...memberOf.values()].find((m) => m.uid === step.prune_uid)!;
+      relay.pruneMember(target);
+      return { sends: [], payloads: [] };
+    }
     // One call per frame, because that is one datagram per frame on the wire: the reference's
     // `datagram_received` is invoked once per datagram, and a client that batched two frames
     // into one datagram would be sending something the reference never produces.
     for (const frameHex of step.frames) {
       const payload = Uint8Array.from(Buffer.from(frameHex, 'hex'));
-      relay.receive(udpEncodeFrame(payload), { ip: step.from[0], port: step.from[1] });
+      relay.receive(udpEncodeFrame(payload), { ip: step.from![0], port: step.from![1] });
     }
     // Every datagram that left the relay went through one counted door: the socket-level send
     // count must equal what the harness actually received. The reference has no counter to
@@ -85,11 +106,12 @@ function replay(spec: Scenario): Expectation {
   });
 
   const bound: Record<string, [string, number] | null> = {};
-  for (const [slot, member] of [...members].sort((a, b) => a[0] - b[0])) {
-    bound[String(slot)] = member.udpAddr === null ? null : [member.udpAddr.ip, member.udpAddr.port];
+  for (const key of [...memberOf.keys()].sort()) {
+    const member = memberOf.get(key)!;
+    bound[key] = member.udpAddr === null ? null : [member.udpAddr.ip, member.udpAddr.port];
   }
   const pos: Record<string, [number, number]> = {};
-  for (const [slot, px, py] of positions) pos[String(slot)] = [px, py];
+  for (const [roomNo, slot, px, py] of positions) pos[`${roomNo}:${slot}`] = [px, py];
 
   return { trace, bound, positions: pos };
 }
@@ -103,6 +125,18 @@ describe('MTUDP relay against the reference implementation', () => {
     expect(names.length).toBeGreaterThanOrEqual(20);
     // And that the defects the sweep was written for are actually exercised: a scenario whose
     // whole point is a non-empty send trace must have one.
+    // Scenarios written to catch a *concurrency* defect (§139.9.4: cached punches replayed by
+    // scanning the global uid cache while slots are per-room) are worth a separate guard,
+    // because their send traces are empty in the correct case: a scenario that asserts nothing
+    // happened looks identical to a scenario that forgot to exercise anything. Sabotaging the
+    // room-scoping in `replayPunchesTo` fails `two_rooms_slot_collision` and nothing else.
+    for (const mustExist of [
+      'two_rooms_replay_is_room_scoped',
+      'two_rooms_slot_collision',
+      'two_rooms_same_ip_attribution',
+    ]) {
+      expect(Object.keys(scenarios)).toContain(mustExist);
+    }
     for (const mustSend of [
       'byte8_collision',
       'punch_absent_slot',

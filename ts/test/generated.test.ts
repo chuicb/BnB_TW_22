@@ -72,7 +72,7 @@ describe('the generated files still match their generators', () => {
     expect(readFileSync(`${ROOT}/ts/test/udp-relay-vectors.json`, 'utf8')).toBe(before);
     expect(readFileSync(`${ROOT}/ts/test/udp-relay-scenarios.json`, 'utf8')).toBe(beforeScen);
     // Pin the count so a scenario cannot be dropped from the table to make a failure go away.
-    expect(out).toContain('(37 scenarios)');
+    expect(out).toContain('(42 scenarios)');
   });
 
   test('the generated opcode table keeps the two fixes a literal would quietly undo', () => {
