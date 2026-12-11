@@ -13,6 +13,7 @@
  *     candidate cannot reach it.
  */
 import { MtudpRelay, type Endpoint, type RelayHost, type RelayRoom, type RelayStats } from './mtudp.ts';
+import { normalizePeerIp } from './peer-ip.ts';
 
 export interface UdpHostOptions {
   port: number;
@@ -86,7 +87,7 @@ export class UdpRelayHost {
         data: (_socket, data, port, address) => {
           // Copy out of the reused receive buffer: the relay may keep a reference and the
           // buffer is overwritten by the next datagram.
-          this.relay.receive(new Uint8Array(data), { ip: address, port });
+          this.relay.receive(new Uint8Array(data), { ip: normalizePeerIp(address), port });
         },
         error: (_socket, error) => this.log(`[udp] socket error: ${error.message}`),
       },

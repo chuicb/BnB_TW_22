@@ -1713,6 +1713,116 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
     return { chief, guest };
   }
 
+  /**
+   * Decode the relay half of S->C 135.
+   *
+   * Layout (`emu_server.py:4518-4532`): `u32 clockSeed, u32 localSlot, u32 roundSeconds x2,
+   * u32 0, u8 flag, u32 relayIp, u16 relayPort, u8 udpMode`, then 10 fixed candidate slots of
+   * `u8 present [, u32 ip, u16 port] x3`.
+   */
+  function relayBlock(payload: Uint8Array) {
+    const r = new PacketReader(payload, 3);
+    r.u32();
+    r.u32();
+    r.u32();
+    r.u32();
+    r.u32();
+    r.u8();
+    const relayIp = r.u32();
+    const relayPort = r.u16();
+    const udpMode = r.u8();
+    const candidates: Array<Array<[number, number]>> = [];
+    for (let k = 0; k < 10; k++) {
+      const present = r.u8();
+      const list: Array<[number, number]> = [];
+      if (present !== 0) {
+        for (let i = 0; i < 3; i++) list.push([r.u32(), r.u16()]);
+      }
+      candidates.push(list);
+    }
+    expect(r.remaining).toBe(0); // the parser above is the whole packet
+    return { relayIp, relayPort, udpMode, candidates };
+  }
+
+  /** `ipToWireU32`: little-endian on the wire, which `u32()` reads as a big-endian number. */
+  const wireIpLe = (dotted: string): number => {
+    const [a, b, c, d] = dotted.split('.').map(Number);
+    return (((d! << 24) | (c! << 16) | (b! << 8) | a!) >>> 0);
+  };
+  /** The candidate list uses network order (`sub_5ECD63` takes it straight). */
+  const wireIpNet = (dotted: string): number => {
+    const [a, b, c, d] = dotted.split('.').map(Number);
+    return (((a! << 24) | (b! << 16) | (c! << 8) | d!) >>> 0);
+  };
+
+  test('S->C 135 advertises the real relay port and a candidate per occupied slot', async () => {
+    // Without this the relay is unreachable no matter how well the socket works: the client
+    // learns the address from 135 and from nowhere else. "Advertised port = the port actually
+    // bound" is the whole point of `--udp-port 0` (the OS picks), and the two fields use
+    // *different byte orders* -- relayIp is passed through `htonl` by the client, the candidate
+    // IPs are not -- so getting either one backwards sends every client to a dead address.
+    const ports = await startWithRelay();
+    const actualUdpPort = server!.udp!.port;
+    expect(actualUdpPort).not.toBeNull();
+    expect(actualUdpPort).not.toBe(0);
+
+    const { cli: chief, roomNo } = await createRoom(ports, `advert${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `adver2${Date.now() % 100000}`, roomNo);
+    ready(guest, 1);
+    ready(chief, 0);
+    await chief.until(182);
+    await guest.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+
+    const { pkt } = await chief.until(135);
+    const block = relayBlock(pkt.payload);
+    expect(block.relayIp).toBe(wireIpLe('127.0.0.1'));
+    expect(block.relayPort).toBe(actualUdpPort!);
+    expect(block.udpMode).toBe(1);
+    // Slots 0 and 1 are occupied, so exactly those two carry three identical candidates.
+    expect(block.candidates).toHaveLength(10);
+    for (let k = 0; k < 10; k++) {
+      if (k < 2) {
+        expect({ k, list: block.candidates[k] }).toEqual({
+          k,
+          list: Array.from({ length: 3 }, () => [wireIpNet('127.0.0.1'), actualUdpPort!]),
+        });
+      } else {
+        expect({ k, list: block.candidates[k] }).toEqual({ k, list: [] });
+      }
+    }
+    chief.end();
+    guest.end();
+  });
+
+  test('with no relay configured S->C 135 advertises address zero and empty candidates', async () => {
+    // `--no-udp` / `--udp-port` absent means `udp_port=None` in the oracle, and the packet must
+    // say so rather than advertise a port nobody is listening on. udpMode 0 is what tells the
+    // client not to try; a stray non-zero relayIp with port 0 would is the half-configured
+    // state that makes the client punch at port 0 forever.
+    const ports = await start(); // no udpPort
+    expect(server!.udp).toBeNull();
+    const { cli: chief, roomNo } = await createRoom(ports, `noudp${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `noud2${Date.now() % 100000}`, roomNo);
+    ready(guest, 1);
+    ready(chief, 0);
+    await chief.until(182);
+    await guest.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    const { pkt } = await chief.until(135);
+    const block = relayBlock(pkt.payload);
+    expect({ ip: block.relayIp, port: block.relayPort, mode: block.udpMode }).toEqual({
+      ip: 0,
+      port: 0,
+      mode: 0,
+    });
+    expect(block.candidates.every((c) => c.length === 0)).toBe(true);
+    chief.end();
+    guest.end();
+  });
+
   test('147 enables both directions, because the reporter did not switch itself', async () => {
     // C->S 149's reporter has already moved to the relay locally; 147's has not. Enabling only
     // one direction on 147 would leave the peer's traffic never arriving -- exactly the failure

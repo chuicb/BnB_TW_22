@@ -1001,9 +1001,14 @@ export class ChannelDispatcher implements Dispatcher {
         }
         const self = room.memberAt(session.slot);
         if (self === undefined) return;
+        // Counted on the *reporter*, exactly as the reference does (`emu_server.py:2447-2448`).
+        // The counter is never read on the wire; it exists so a round can be summarised after
+        // the fact, which is the only way to tell "UDP worked badly" from "UDP never worked".
+        self.udpTimeouts += 1;
+        self.udpFallback = true;
         this.log(
           `[${session.peer}] C->S 147 UDP timeout slot=${session.slot} -> peerSlot=${peer.slot} ` +
-            `elapsed=${elapsed}ms mode=${udpMode}`,
+            `elapsed=${elapsed}ms mode=${udpMode} (count=${self.udpTimeouts})`,
         );
         // A timed-out peer link is the one case where a one-way switch is definitely wrong:
         // if only the reporter moved to the relay, the peer's traffic would still never arrive.
@@ -1030,6 +1035,7 @@ export class ChannelDispatcher implements Dispatcher {
         }
         const self = room.memberAt(session.slot);
         if (self === undefined) return;
+        self.udpFallback = true;
         this.log(`[${session.peer}] C->S 149 UDP punch timeout slot=${session.slot} -> ${peer.slot}`);
         if (this.games.ensureRelayLink(room, peer, self)) {
           this.log(

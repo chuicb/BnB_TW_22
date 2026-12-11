@@ -575,6 +575,15 @@ export class GameChannels {
     // the enabling S->C 125 -- `ensureRelayLink` saw the edge and returned early -- so the clients
     // that keep the same slot silently ran that match on raw UDP with no relay prefix.
     room.relayLinks.clear();
+    // Per-round UDP health, and the reset is deliberately lopsided. `udp_timeouts` is cleared
+    // here (`emu_server.py:4345`) but *not* at end_round (`:4585`); `udp_fallback` is cleared in
+    // both places. So after a match ends the prepare room still knows how bad the last round
+    // was, and only the next match's 135 forgets it. Treating the pair symmetrically would be
+    // tidier and would throw away the one number that explains a relay fallback.
+    for (const m of room.all()) {
+      m.udpTimeouts = 0;
+      m.udpFallback = false;
+    }
 
     const players = room.all().map((m) => {
       const charId = m.charId;
@@ -852,6 +861,12 @@ export class GameChannels {
     for (const m of room.all()) {
       m.session.phase = 'prepare';
       m.ready = false;
+      // Only the *fallback flag* is cleared here; `udpTimeouts` deliberately survives, matching
+      // `emu_server.py:4585`, which clears `udp_addr`/`udp_fallback` at end_round but leaves the
+      // counter for the next `reset_round_state` to reset. See `startRound` for why the two
+      // differ: one describes the round that just ended, the other gates the next one.
+      m.udpFallback = false;
+      m.udpAddr = null;
       // The round-end signal has to reach the client, or it stays in CGameStage 13 rendering a
       // match the server has already forgotten. S->C 153 wipes all eight CUser objects and
       // rebuilds 0..2; the prepare packets that follow must be deferred until after it, which is

@@ -245,12 +245,19 @@ describe('the UDP relay and the authoritative state agree', () => {
 function buildRelayDatagram(senderUid: number, targetUid: number, slot: number): Uint8Array {
   // A datagram is one or more `[u8 len, body..., crc8]` frames, and the CRC must leave a zero
   // residue -- hand-rolled bytes are rejected as malformed before the relay ever looks at them.
-  const raw = new Uint8Array(10);
+  //
+  // The inner payload is 4 bytes: `[type, slot, opcode hi, opcode lo]`. A type-1 frame shorter
+  // than that has no opcode and the reference rejects it outright (`emu_server.py:1005`,
+  // `len(inner) >= 4`), so a 2-byte one would be testing a frame shape no client sends.
+  const raw = new Uint8Array(12);
   const dv = new DataView(raw.buffer);
   dv.setUint32(0, senderUid);
   dv.setUint32(4, targetUid);
-  // inner[0] = frame type, inner[1] = the sender's claimed slot (handleAction reads both).
+  // inner[0] = frame type, inner[1] = the sender's claimed slot (handleAction reads both),
+  // inner[2..3] = a BE opcode; 2 is the position sync, which the relay decodes.
   raw[8] = 1; // UDP_TYPE.action
   raw[9] = slot;
+  raw[10] = 0;
+  raw[11] = 2;
   return udpEncodeFrame(raw);
 }

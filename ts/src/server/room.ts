@@ -30,6 +30,17 @@ export interface RoomMember {
   charId: number;
   /** The UDP endpoint this player was last seen at, or null until the relay identifies it. */
   udpAddr: { ip: string; port: number } | null;
+  /**
+   * Consecutive "I cannot reach this peer" reports from the client this round (C->S 147).
+   *
+   * Cleared when a round starts, never when one ends -- the asymmetry is the reference's
+   * (`emu_server.py:4345` vs `:4585`) and it is the diagnostic: after a round ends the counter
+   * still tells you how bad the previous one was, because S->C 153 leaves you in the prepare
+   * room with that history intact. Only `udpFallback` is cleared at the end of a round.
+   */
+  udpTimeouts: number;
+  /** The client has asked to stop attempting direct UDP to this peer for this round. */
+  udpFallback: boolean;
   /** Relay-facing uid. A getter, not a copy: two fields would eventually disagree. */
   readonly uid: number;
   /** Relay-facing source IP. */
@@ -138,6 +149,8 @@ export class Room {
       ready: false,
       charId,
       udpAddr: null,
+      udpTimeouts: 0,
+      udpFallback: false,
       get uid() {
         return session.uid;
       },

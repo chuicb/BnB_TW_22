@@ -475,11 +475,23 @@ export function roundStart(session: Session, init: RoundStartInit): void {
       continue;
     }
     w.u8(1);
-    // Three NAT candidates per peer: the client tries all three, which is what makes
-    // hole punching survive a symmetric NAT on one side.
+    // Three NAT candidates per peer: the client tries all three, which is what makes hole
+    // punching survive a symmetric NAT on one side.
+    //
+    // The reference emits the *same* address three times (`emu_server.py:4526-4528`: one
+    // `cand_ip_net`/`relay_port` in a `for _ in range(3)`), because it only ever knows the one
+    // address the relay is reachable at. Repeating the last entry to fill the list would look
+    // equivalent today and would silently diverge the moment a caller supplies two real
+    // candidates: the client would get candidate 2 three times and never see candidate 3.
+    if (cands.length === 1) {
+      const only = cands[0]!;
+      for (let i = 0; i < 3; i++) w.u32(only.ip >>> 0).u16(only.port & 0xffff);
+      continue;
+    }
     for (let i = 0; i < 3; i++) {
-      const cand = cands[i] ?? cands[cands.length - 1]!;
-      w.u32(cand.ip >>> 0).u16(cand.port);
+      const cand = cands[i];
+      if (cand === undefined) break; // never pad -- see above
+      w.u32(cand.ip >>> 0).u16(cand.port & 0xffff);
     }
   }
   session.send(w);

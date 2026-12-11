@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Emit MTUDP relay vectors by *running* the reference relay, for the TS port's tests.
+
+Writes ts/test/udp-relay-vectors.json, plus tools/udp_relay_scenarios.py (the scenario table).
+
+Why this exists
+---------------
+§136 audited `mtudp.ts` by reading it against `MtodpRelayProtocol` and pronounced it clean.
+§137 then drove the *actual* Python class with stub rooms and compared the bytes each side put
+on the wire for 101 datagram scripts: nine behaviours differed, including two that silently
+killed all traffic for a subset of players.
+
+Reading two implementations side by side finds the things you think to look for. Running both
+over the same inputs finds the rest. So the scenario table is the durable artifact and this
+script is what turns it into a golden file the TS tests can assert against:
+
+    python3 tools/gen_udp_vectors.py            # rewrite the golden
+    python3 tools/gen_udp_vectors.py --check    # exit 1 if the golden is stale
+
+`--check` is what `generated.test.ts` uses, so the vectors cannot drift from the oracle: the
+test re-runs this script and byte-compares the result (§131's "GENERATED is a claim that
+re-running is a no-op -- a claim never executed is just a comment").
+
+Each scenario declares members and a list of steps; each step is one or more datagrams from one
+source endpoint. The recorded trace is what the reference actually sent, plus the resulting
+binding table and authoritative positions. Nothing here is derived from the TS implementation.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import struct
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "server"))
+
+import bnb_codec as bc  # noqa: E402
+import emu_server as es  # noqa: E402
+
+OUT = os.path.join(ROOT, "ts", "test", "udp-relay-vectors.json")
+SCEN = os.path.join(ROOT, "ts", "test", "udp-relay-scenarios.json")
+
+
+# --------------------------------------------------------------------------- stubs
+class _Transport:
+    """Captures `sendto` instead of touching a socket."""
+
+    def __init__(self) -> None:
+        self.sent: list = []
+
+    def sendto(self, data: bytes, addr) -> None:  # noqa: D401 - asyncio API name
+        self.sent.append((bytes(data), tuple(addr)))
+
+    def get_protocol(self):  # pragma: no cover - only reached by unrelated paths
+        return None
+
+
+class _StubSession:
+    """Only the fields `MtudpRelayProtocol` reads."""
+
+    def __init__(self, uid: int, slot: int, peer_ip: str) -> None:
+        self.uid = uid
+        self.slot = slot
+        self.peer_ip = peer_ip
+        self.udp_addr = None
+        self.nick = f"u{uid}"
+        self.udp_fallback = False
+        self.udp_timeouts = 0
+        self.closed = False
+        self.room_id = 1
+
+
+class _StubRoom:
+    def __init__(self) -> None:
+        self.room_id = 1
+        self.started = True
+        self.members: dict = {}
+        self.relay_links: set = set()
+        self.player_pos: dict = {}
+        self.dead_slots: set = set()
+
+    def cell_of_px(self, px: int, py: int):
+        return (py // 40, px // 40)
+
+
+class _StubServer:
+    def __init__(self) -> None:
+        self.rooms: dict = {}
+        self.udp_port = 9000
+        self.redirect_ip = "127.0.0.1"
+
+
+def _build(spec: dict):
+    room = _StubRoom()
+    srv = _StubServer()
+    srv.rooms[1] = room
+    sessions = {}
+    for uid, slot, ip in spec["members"]:
+        sess = _StubSession(uid, slot, ip)
+        room.members[slot] = sess
+        sessions[slot] = sess
+    proto = es.MtudpRelayProtocol(srv)
+    proto.connection_made(_Transport())
+    return proto, sessions, room
+
+
+# ----------------------------------------------------------------------- scenarios
+def P(my: int, peer: int, inner_hex: str) -> str:
+    return (struct.pack(">II", my, peer) + bytes.fromhex(inner_hex)).hex()
+
+
+def action_op2(slot: int, x: int, y: int, attr: int = 0) -> str:
+    return (
+        bytes([1, slot]) + struct.pack(">H", 2) + bytes([slot, 0, attr]) + struct.pack(">HH", x, y)
+    ).hex()
+
+
+def action_op1(slot: int, x: int, y: int) -> str:
+    return (
+        bytes([1, slot])
+        + struct.pack(">H", 1)
+        + bytes([slot, slot, 0, 0])
+        + struct.pack(">HH", x, y)
+        + bytes([0, 0, 0])
+    ).hex()
+
+
+def action_op0(slot: int, x: int, y: int, act: int = 0) -> str:
+    packed = (slot | (x << 4) | (y << 14) | (act << 24)) & 0xFFFFFFFF
+    return (bytes([1, slot]) + struct.pack(">H", 0) + bytes([slot]) + struct.pack("<I", packed)).hex()
+
+
+PUNCH = lambda tgt: bytes([0, 1, tgt]).hex()  # noqa: E731
+KA = "04"
+
+TWO = [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.2")]
+THREE_SAME = [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.1"), (33, 2, "10.0.0.1")]
+THREE = [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.2"), (33, 2, "10.0.0.3")]
+
+
+def _bind(members) -> list:
+    """Bind every member with a prefix-less punch mesh from its own endpoint."""
+    steps = []
+    for i, (_uid, slot, ip) in enumerate(members):
+        targets = [m[1] for m in members if m[1] != slot]
+        steps.append({"from": (ip, 4000 + i), "frames": [PUNCH(t) for t in targets]})
+    return steps
+
+
+def scenarios() -> dict:
+    scen: dict = {}
+
+    def S(name, members, steps):
+        scen[name] = {"members": members, "steps": steps}
+
+    # --- the two defects this sweep was written to reproduce -------------------------
+    # A bound player whose x coordinate ends in 0x00/0x01/0x04: byte 8 then looks like a
+    # frame type, and the prefix must be dismissed by *identity*, not by shape.
+    S("byte8_collision", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 0x0100, 100)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 0x0101, 100)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 0x0104, 100)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 0x02FF, 100)]},
+    ])
+    # A keepalive from a new port must not move an existing binding.
+    S("keepalive_rebind", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4001), "frames": [KA]},
+        {"from": ("10.0.0.1", 4002), "frames": [P(11, 0, KA)]},
+    ])
+    # ...but it may bind a member that has none, and must not replay punches while doing it.
+    S("ka_bind_no_replay", [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.1")], [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1)]},
+        {"from": ("10.0.0.1", 4001), "frames": [KA]},
+    ])
+    # Punches are relayed as the frame the client sent.
+    S("punch_absent_slot", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(7)]},
+    ])
+    S("punch_own_slot", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(0)]},
+    ])
+    # Token 0 is broadcast.
+    S("target_zero_broadcast", THREE, _bind(THREE) + [
+        {"from": ("10.0.0.1", 4000), "frames": [P(11, 0, action_op2(0, 300, 100))]},
+    ])
+    # A short type-1 neither binds nor forwards.
+    S("action_len_guard", TWO, [
+        {"from": ("10.0.0.1", 4000), "frames": [bytes([1] * n).hex()]} for n in (1, 2, 3)
+    ] + [{"from": ("10.0.0.1", 4000), "frames": [bytes([1, 0, 0, 2]).hex()]}])
+    # Invalid target tokens are rejected before binding.
+    S("target_invalid", TWO, [
+        {"from": ("10.0.0.1", 4000), "frames": [P(11, t, action_op2(0, 300, 100))]} for t in (999, 11)
+    ])
+
+    # --- attribution ---------------------------------------------------------------
+    S("punch_both", TWO, _bind(TWO))
+    S("rebind_prefix", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4001), "frames": [P(11, 22, action_op2(0, 300, 100))]},
+    ])
+    S("rebind_noprefix", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4001), "frames": [action_op2(0, 300, 100)]},
+    ])
+    S("spoof_slot", [(11, 0, "10.0.0.1"), (33, 2, "10.0.0.1")], [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(2)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(2, 300, 100)]},
+    ])
+    S("spoof_prefix_uid", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [P(22, 0, action_op2(0, 300, 100))]},
+    ])
+    for tag, uid in (("self", 11), ("peer", 22), ("nobody", 777), ("zero", 0)):
+        S(f"prefix_uid_{tag}", THREE, _bind(THREE) + [
+            {"from": ("10.0.0.1", 4000), "frames": [P(uid, 0, action_op2(0, 300, 100))]},
+        ])
+    S("complement3", THREE_SAME, [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1)]},
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(2)]},
+    ])
+    S("complement_ambiguous", THREE_SAME, [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(2)]},
+    ])
+    S("four_fullmesh", [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.2"), (33, 2, "10.0.0.1"),
+                        (44, 3, "10.0.0.3")],
+      _bind([(11, 0, "10.0.0.1"), (22, 1, "10.0.0.2"), (33, 2, "10.0.0.1"), (44, 3, "10.0.0.3")]))
+
+    # --- positions -----------------------------------------------------------------
+    S("positions", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 300, 100)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op1(0, 320, 140)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op0(0, 360, 180)]},
+    ])
+
+    # --- frame shapes --------------------------------------------------------------
+    S("punch_short", TWO, [
+        {"from": ("10.0.0.1", 4000), "frames": [h]} for h in ("00", "0001", "000101")
+    ])
+    S("unknown_types", TWO, [
+        {"from": ("10.0.0.1", 4000), "frames": [h]} for h in ("02", "ff")
+    ])
+    S("multiframe", TWO, [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1), action_op2(0, 300, 100), KA]},
+    ])
+    S("punch_flag_ignored", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [bytes([0, f, 1]).hex()]} for f in (0, 1, 2, 255)
+    ])
+    return scen
+
+
+# --------------------------------------------------------------------------- runner
+def run(spec: dict) -> dict:
+    proto, sessions, room = _build(spec)
+    trace = []
+    for step in spec["steps"]:
+        proto.transport.sent.clear()
+        for frame_hex in step["frames"]:
+            # Encode first: the reference's `udp_decode_datagram` is the symmetric inverse, so
+            # going through it here proves the framing under test is the one on the wire.
+            wire = bc.udp_encode_frame(bytes.fromhex(frame_hex))
+            assert bc.udp_decode_datagram(wire)[0] == bytes.fromhex(frame_hex)
+            proto.datagram_received(wire, step["from"])
+        trace.append({
+            "sends": [list(a) for a in (a for _d, a in proto.transport.sent)],
+            "payloads": [
+                bc.udp_decode_datagram(d)[0].hex() for d, _a in proto.transport.sent
+            ],
+        })
+    return {
+        "trace": trace,
+        "bound": {
+            str(k): (list(v.udp_addr) if v.udp_addr else None)
+            for k, v in sorted(sessions.items())
+        },
+        "positions": {str(k): list(v) for k, v in sorted(room.player_pos.items())},
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true",
+                    help="exit 1 if the on-disk golden differs from what this script emits")
+    args = ap.parse_args()
+
+    scen = scenarios()
+    # The scenario table ships too: the TS test replays it, so a scenario cannot be silently
+    # dropped from the replayer while its golden keeps passing.
+    scen_text = json.dumps(scen, separators=(",", ":"), sort_keys=True)
+    doc = {
+        "_comment": "Generated by tools/gen_udp_vectors.py from server/emu_server.py. Do not edit.",
+        "scenarios": {name: run(spec) for name, spec in scen.items()},
+    }
+    text = json.dumps(doc, separators=(",", ":"), sort_keys=True)
+
+    if args.check:
+        try:
+            with open(OUT, encoding="utf-8") as f:
+                have = f.read()
+        except FileNotFoundError:
+            print(f"MISSING {OUT}; run tools/gen_udp_vectors.py", file=sys.stderr)
+            return 1
+        if have != text:
+            print(f"STALE {OUT}; run tools/gen_udp_vectors.py", file=sys.stderr)
+            return 1
+        with open(SCEN, encoding="utf-8") as f:
+            if f.read() != scen_text:
+                print(f"STALE {SCEN}; run tools/gen_udp_vectors.py", file=sys.stderr)
+                return 1
+        print(f"OK {OUT} ({len(scen)} scenarios)")
+        return 0
+
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as f:
+        f.write(text)
+    with open(SCEN, "w", encoding="utf-8") as f:
+        f.write(scen_text)
+    print(f"wrote {OUT} ({len(scen)} scenarios)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

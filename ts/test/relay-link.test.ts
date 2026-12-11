@@ -121,3 +121,32 @@ describe('a slot reused after a leave re-negotiates its relay edges', () => {
     expect([...room.relayLinks]).toEqual([1 * 16 + 3]);
   });
 });
+
+/**
+ * Per-member UDP health counters (C->S 147 / 149).
+ *
+ * Nothing on the wire reads these, so a differential cannot see them; they are here for the one
+ * thing the relay's own behaviour cannot explain after the fact: *how often* a player's direct
+ * UDP failed. The reset schedule is the reference's and is deliberately lopsided
+ * (`emu_server.py:4345` clears both at round start, `:4585` clears only the flag at round end).
+ */
+describe('UDP timeout accounting', () => {
+  test('a member starts clean', () => {
+    const { room } = makeRoom();
+    const s = new Session('channel', 'a');
+    const m = room.add(s, 1, 0);
+    expect({ timeouts: m.udpTimeouts, fallback: m.udpFallback }).toEqual({ timeouts: 0, fallback: false });
+  });
+
+  test('the counters are per member, not per room', () => {
+    // C->S 147 names one reporter and one peer; counting on the room (or on the peer) would make
+    // one player's bad NAT look like everyone's.
+    const { room } = makeRoom();
+    const a = room.add(new Session('channel', 'a'), 1, 0);
+    const b = room.add(new Session('channel', 'b'), 2, 0);
+    a.udpTimeouts += 1;
+    a.udpFallback = true;
+    expect({ a: a.udpTimeouts, b: b.udpTimeouts }).toEqual({ a: 1, b: 0 });
+    expect({ a: a.udpFallback, b: b.udpFallback }).toEqual({ a: true, b: false });
+  });
+});

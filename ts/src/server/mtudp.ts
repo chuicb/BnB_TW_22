@@ -33,6 +33,7 @@ import {
   splitRelayPrefix,
 } from '../wire/udp.ts';
 import { PacketCodecError } from '../wire/errors.ts';
+import { ROUND_START_CANDIDATES } from './packets.ts';
 
 /** An IPv4 endpoint. `port` is the port we actually saw, not the one advertised in S->C 135. */
 export interface Endpoint {
@@ -46,6 +47,20 @@ export interface RelayMember {
   readonly slot: number;
   readonly peerIp: string;
   udpAddr: Endpoint | null;
+  /**
+   * Consecutive C->S 147 peer-timeout reports, or 0.
+   *
+   * The reference keeps two such fields (`udp_fallback`, `udp_timeouts`) and only ever reads
+   * them in its own self-test; nothing on the wire depends on either, so they are not part of
+   * the differential. They are tracked here because the *reset* they get is observable in the
+   * one place it matters: `udp_timeouts` is cleared when a round starts (`emu_server.py:4345`)
+   * but **not** when a round ends (`:4585`), and `udp_fallback` is cleared in both. Carrying the
+   * pair makes "how many times did this player's UDP fail this round" answerable without a
+   * second pass over the logs, and keeps a future `--udp-stats` from having nothing to print.
+   */
+  udpTimeouts: number;
+  /** This member has asked to stop using direct UDP for the current round. */
+  udpFallback: boolean;
 }
 
 /** The part of a room the relay needs. */
@@ -78,10 +93,25 @@ export interface RelayHost {
 }
 
 export interface RelayStats {
+  /** Datagrams handed to `receive`, including malformed ones. */
   readonly received: number;
+  /** Frames relayed onwards, counted once per recipient. */
   readonly forwarded: number;
+  /** Datagrams or frames refused, for any reason; each is also logged via `onDrop`. */
   readonly dropped: number;
+  /** Endpoints that acquired a binding. */
   readonly bound: number;
+  /**
+   * Datagrams handed to `sendUdp`. Not the reference's notion of anything -- it has no counters.
+   *
+   * The counter exists because a *duplicate* send is invisible in the reference's observable
+   * behaviour and therefore invisible to the differential: §137's double-framing defect put one
+   * malformed datagram on the wire per punch (the harness caught it because the payload was
+   * wrong), but the same slip in a path whose payload happened to survive one round-trip would
+   * only double the packet count. `forwarded` and `forwarded !== bytesSent` are what make a
+   * fan-out mistake show up in a test rather than in a sniffer.
+   */
+  readonly bytesSent: number;
 }
 
 /**
@@ -102,7 +132,7 @@ export class MtudpRelay {
   /** endpoint -> { targetSlot -> already-framed punch } seen before the sender was identified. */
   private readonly pendingPunch = new Map<string, Map<number, Uint8Array>>();
   private readonly boundByAddr = new Map<string, RelayMember>();
-  private counters = { received: 0, forwarded: 0, dropped: 0, bound: 0 };
+  private counters = { received: 0, forwarded: 0, dropped: 0, bound: 0, bytesSent: 0 };
 
   constructor(private readonly host: RelayHost) {}
 
@@ -119,14 +149,6 @@ export class MtudpRelay {
     const rooms: RelayRoom[] = [];
     for (const room of this.host.relayRooms()) if (room.started) rooms.push(room);
     return rooms;
-  }
-
-  /**
-   * Exact bound-endpoint match only. Never infers an unbound candidate: a type-0 punch has
-   * no trustworthy sender, and guessing would deliver someone's input to the wrong player.
-   */
-  private findBound(addr: Endpoint, senderSlot: number | null): RelayMember | null {
-    return this.lookupBound(addr, senderSlot).member;
   }
 
   /**
@@ -288,36 +310,101 @@ export class MtudpRelay {
     for (const raw of frames) if (raw.length > 0) this.receiveFrame(raw, addr);
   }
 
-  private receiveFrame(raw: Uint8Array, addr: Endpoint): void {
-    let senderUid: number | null = null;
-    let targetUid: number | null = null;
-    let inner = raw;
-
+  /**
+   * Decide whether this frame carries the 8-byte relay prefix, and who it claims to be from.
+   *
+   * The shape test alone is not enough: a raw type-1 action frame is 11+ bytes and its ninth
+   * byte is the *low byte of x*, so `x & 0xFF ∈ {0,1,4}` makes any legitimate movement frame
+   * look prefixed. The reference therefore settles the question by identity, in this order
+   * (`emu_server.py:922-940`):
+   *
+   *   1. the endpoint is bound and the claimed uid **is** that member's uid -> it is prefixed;
+   *   2. the endpoint is bound and the claimed uid belongs to a *different* member on this IP
+   *      -> same-NAT spoof, drop the whole datagram;
+   *   3. the endpoint is bound and the claimed uid belongs to nobody -> not a prefix at all,
+   *      keep the frame intact (this is the collision case, and it must not be dropped);
+   *   4. the endpoint is unbound and the claimed uid is a member on this IP -> prefixed;
+   *   5. otherwise -> not a prefix, keep intact.
+   *
+   * TS used to treat "bound but claimed uid differs" as a spoof unconditionally, so case 3 --
+   * a bound player whose x coordinate happens to end in 0x00, 0x01 or 0x04 -- had every such
+   * movement frame discarded. Reproduced with x=0x0100, 0x0101 and 0x0104 (§137.1).
+   */
+  private readPrefix(
+    raw: Uint8Array,
+    addr: Endpoint,
+  ): { senderUid: number | null; targetUid: number | null; inner: Uint8Array; spoofed: number } {
     const split = splitRelayPrefix(raw);
-    if (split.header !== null) {
-      const bound = this.findBound(addr, null);
-      if (bound !== null) {
-        // A bound endpoint may only claim its own uid; anything else is a same-NAT spoof.
-        if (split.header.senderUid !== bound.uid) {
-          this.drop(`prefixed uid spoof: claimed ${split.header.senderUid}, bound ${bound.uid}`, addr);
-          return;
-        }
-        senderUid = split.header.senderUid;
-        targetUid = split.header.targetUid;
-        inner = split.inner;
-      } else if (this.uidOnIp(split.header.senderUid, addr.ip)) {
-        senderUid = split.header.senderUid;
-        targetUid = split.header.targetUid;
-        inner = split.inner;
+    // `spoofed` carries the *claimed* uid (0 = not a spoof) so the caller can log what was
+    // claimed without re-parsing the frame it just parsed.
+    const plain = { senderUid: null, targetUid: null, inner: raw, spoofed: 0 };
+    if (split.header === null) return plain;
+
+    const claimed = split.header.senderUid;
+    const bound = this.boundMemberAt(addr);
+    const claimedIsSomebody = this.uidOnIp(claimed, addr.ip);
+
+    if (bound !== null) {
+      if (claimed === bound.uid) {
+        return { senderUid: claimed, targetUid: split.header.targetUid, inner: split.inner, spoofed: 0 };
       }
-      // else: a raw frame whose byte 8 merely happens to be 0/1/4 -- keep it intact.
+      // Claiming another member's uid from a different endpoint on the same IP is the same-NAT
+      // impersonation this check exists for.
+      if (claimedIsSomebody) return { ...plain, spoofed: claimed };
+      // Claiming a uid that belongs to nobody: the prefix reading is a coincidence, not an
+      // attack. Fall through and treat the datagram as a raw frame.
+      return plain;
     }
+    if (claimedIsSomebody) {
+      return { senderUid: claimed, targetUid: split.header.targetUid, inner: split.inner, spoofed: 0 };
+    }
+    return plain;
+  }
+
+  /** The member bound to this exact endpoint, ignoring any slot claim. */
+  private boundMemberAt(addr: Endpoint): RelayMember | null {
+    return this.boundByAddr.get(MtudpRelay.key(addr)) ?? null;
+  }
+
+  private receiveFrame(raw: Uint8Array, addr: Endpoint): void {
+    const prefix = this.readPrefix(raw, addr);
+    if (prefix.spoofed !== 0) {
+      const bound = this.boundMemberAt(addr);
+      this.drop(
+        `prefixed uid spoof: claimed uid ${prefix.spoofed} from bound uid ${bound?.uid ?? '?'}`,
+        addr,
+      );
+      return;
+    }
+    const senderUid = prefix.senderUid;
+    const targetUid = prefix.targetUid;
+    const inner = prefix.inner;
     if (inner.length === 0) return;
 
     const ptype = inner[0]!;
     if (ptype === UDP_TYPE.keepalive) {
+      // A keepalive may bind an endpoint but must never *move* one. It carries no slot and no
+      // position, so it is the weakest evidence the relay ever gets; the reference binds only
+      // when `sender.udp_addr is None` and leaves an already-bound member alone
+      // (`emu_server.py:947-949`).
+      //
+      // This is not pedantry. NAT rebinding maps a *new source port* for an existing mapping,
+      // and the first thing a client sends on it can be a keepalive. Honouring that as a
+      // rebind would move a player -- or, on a shared IP, hand one member's endpoint to
+      // another -- on the strength of a single unsolicited byte. Reproduced: a bare `[4]` from
+      // a new port moved member 0 from :4000 to :4001, and on a two-member IP it moved the
+      // *unbound* member 1 onto the bound member's new port (§137.2).
       const sender = this.findSender(addr, null, senderUid);
-      if (sender !== null) this.bindIfUnbound(sender, addr);
+      // A **bare** bind, deliberately not `bindIfUnbound`. The reference's keepalive branch is
+      // `if sender4 is not None and sender4.udp_addr is None: self._bind(...)` and nothing
+      // else (`emu_server.py:947-949`) -- no punch commit, no replay, no complement-elimination
+      // cascade. Those three are consequences of *learning where someone is from a punch or an
+      // action frame*; a keepalive only says "still here", so letting it trigger them would
+      // resolve other endpoints and replay cached punches on the strength of one unsolicited
+      // byte. TS called `bindIfUnbound` and did exactly that: on a two-member shared IP the
+      // keepalive replayed a cached punch to the newly bound peer, which the oracle does not
+      // do (§137.5).
+      if (sender !== null && sender.udpAddr === null) this.bind(sender, addr);
       return;
     }
     if (ptype === UDP_TYPE.punch) {
@@ -328,46 +415,121 @@ export class MtudpRelay {
       this.handlePunch(inner, addr, senderUid, targetUid);
       return;
     }
+    // The reference's guard is `len(inner) >= 4` (`emu_server.py:1005`), not "long enough to
+    // read the slot": a 2- or 3-byte type-1 has no opcode, so there is nothing to forward and
+    // the frame must not be allowed to bind an endpoint either. TS accepted 2 bytes, which let
+    // a truncated frame rebind a member (probe: `[1,0]` moved the binding; the oracle's did
+    // not) -- attribution is a side effect of a frame the relay cannot interpret.
     if (ptype === UDP_TYPE.action) this.handleAction(inner, addr, senderUid, targetUid);
     else this.drop(`unknown frame type ${ptype}`, addr);
   }
 
+  /**
+   * Route one hole punch.
+   *
+   * A punch has two possible destinations, and which one applies depends on whether the
+   * datagram also chose a peer by uid:
+   *
+   *   * prefixed with a target uid -> **that peer only**, via `routeTargetedPunch`. The prefix
+   *     exists precisely because the client already knows who it wants; falling back to the
+   *     slot when the slot is empty broadcasts the frame to the whole room instead, which the
+   *     client never asked for.
+   *   * no prefix -> the addressed slot, with the reference's broadcast fallback when the slot
+   *     is absent or is the sender's own (`deliverPunch`).
+   *
+   * Caching is separate from both and follows the reference exactly: only a *prefix-less*
+   * punch is cached for complement elimination, and only for a slot inside the 10-entry peer
+   * table. A prefixed punch names its sender, so there is nothing to eliminate, and caching it
+   * would make that endpoint look like it had already punched its own slot
+   * (`emu_server.py:947-975`).
+   */
   private handlePunch(inner: Uint8Array, addr: Endpoint, senderUid: number | null, targetUid: number | null): void {
     const targetSlot = inner[2]!;
     const framed = udpEncodeFrame(inner);
-    const boundSender = this.findBound(addr, null);
+
+    // Already-bound fast path: a type-0 punch carries no sender slot, so the endpoint is the
+    // only evidence there is.
+    const boundSender = this.boundMemberAt(addr);
     if (boundSender !== null) {
-      if (targetUid !== null && !this.validTarget(boundSender, targetUid)) {
-        this.drop(`punch with bad target uid ${targetUid}`, addr);
-        return;
-      }
-      this.deliverPunch(boundSender, framed, targetSlot);
+      if (targetUid !== null) this.routeTargetedPunch(boundSender, framed, targetUid, targetSlot, addr);
+      else this.deliverPunch(boundSender, framed, targetSlot);
       return;
     }
-    // Unidentified sender: cache the punch against the endpoint so complement elimination
-    // can use it, then try to resolve now.
+
+    // Unidentified sender. Cache first only when the reference would: prefix-less and inside
+    // the table.
     const key = MtudpRelay.key(addr);
-    let punches = this.pendingPunch.get(key);
-    if (punches === undefined) {
-      if (this.pendingPunch.size >= MAX_PENDING_PUNCH) {
-        const evict = Math.max(1, MAX_PENDING_PUNCH >> 2);
-        let n = 0;
-        for (const stale of this.pendingPunch.keys()) {
-          this.pendingPunch.delete(stale);
-          if (++n >= evict) break;
+    if (senderUid === null && targetSlot < ROUND_START_CANDIDATES) {
+      let punches = this.pendingPunch.get(key);
+      if (punches === undefined) {
+        if (this.pendingPunch.size >= MAX_PENDING_PUNCH) {
+          const evict = Math.max(1, MAX_PENDING_PUNCH >> 2);
+          let n = 0;
+          for (const stale of this.pendingPunch.keys()) {
+            this.pendingPunch.delete(stale);
+            if (++n >= evict) break;
+          }
         }
+        punches = new Map<number, Uint8Array>();
+        this.pendingPunch.set(key, punches);
       }
-      punches = new Map<number, Uint8Array>();
-      this.pendingPunch.set(key, punches);
+      punches.set(targetSlot, framed);
     }
-    punches.set(targetSlot, framed);
-    const sender = this.findSender(addr, null, senderUid, targetSlot);
-    if (sender !== null) this.bindIfUnbound(sender, addr);
-    else this.resolvePending(addr.ip);
+
+    const excludeSlot = targetSlot < ROUND_START_CANDIDATES ? targetSlot : null;
+    const sender = this.findSender(addr, null, senderUid, excludeSlot);
+    if (sender === null) {
+      if (senderUid === null) this.resolvePending(addr.ip);
+      return;
+    }
+
+    const newlyBound = sender.udpAddr === null;
+    if (newlyBound || MtudpRelay.key(sender.udpAddr!) !== key) this.bind(sender, addr);
+    // Committing is keyed on "was this punch cached against this address", which for a prefixed
+    // punch is never -- the reference reads `pending_punch.get(addr) if sender_uid is None`.
+    const cached = senderUid === null ? this.pendingPunch.get(key) : undefined;
+    if (cached !== undefined && cached.size > 0) this.commitPunches(sender, addr);
+    else {
+      this.pendingPunch.delete(key);
+      if (targetUid !== null) this.routeTargetedPunch(sender, framed, targetUid, targetSlot, addr);
+      else this.deliverPunch(sender, framed, targetSlot);
+    }
+    if (newlyBound) {
+      this.replayPunchesTo(sender, addr);
+      this.resolvePending(addr.ip);
+    }
+  }
+
+  /**
+   * Send a punch to the peer named by the relay prefix, or reject it.
+   *
+   * The uid is re-validated here rather than trusted: it arrives from the wire, and a token
+   * naming the sender, a member of another room, or nobody at all must not be delivered.
+   * `lastPunch` is written **after** validation so a rejected punch cannot be replayed to the
+   * target later (`emu_server.py:990-996` -- "不污染 last_punch").
+   */
+  private routeTargetedPunch(
+    sender: RelayMember,
+    framed: Uint8Array,
+    targetUid: number,
+    targetSlot: number,
+    addr: Endpoint,
+  ): void {
+    if (!this.validTarget(sender, targetUid)) {
+      this.drop(`punch with bad target uid ${targetUid}`, addr);
+      return;
+    }
+    let cache = this.lastPunch.get(sender.uid);
+    if (cache === undefined) {
+      cache = new Map<number, Uint8Array>();
+      this.lastPunch.set(sender.uid, cache);
+    }
+    cache.set(targetSlot, framed);
+    this.forwardFramed(sender, framed, targetUid);
   }
 
   private handleAction(inner: Uint8Array, addr: Endpoint, senderUid: number | null, targetUid: number | null): void {
-    if (inner.length < 2) {
+    if (inner.length < 4) {
       this.drop('short action frame', addr);
       return;
     }
@@ -375,6 +537,15 @@ export class MtudpRelay {
     const sender = this.findSender(addr, senderSlot, senderUid);
     if (sender === null) {
       this.drop(`unattributable action from slot ${senderSlot}`, addr);
+      return;
+    }
+    // Reject the token **before** binding. The reference validates it immediately after
+    // attribution and before `_bind` (`emu_server.py:1011-1016`), so a frame naming a peer
+    // that does not exist neither moves the binding nor reaches anyone. TS bound first and
+    // then forwarded with the bad token, which `forward` silently narrowed to "nobody" -- the
+    // binding moved on a frame that was supposed to be rejected (§137.4).
+    if (targetUid !== null && !this.validTarget(sender, targetUid)) {
+      this.drop(`action with bad target uid ${targetUid}`, addr);
       return;
     }
     this.bindIfUnbound(sender, addr);
@@ -491,7 +662,7 @@ export class MtudpRelay {
       // Cache above unconditionally, deliver only if the target can already receive. A peer
       // that has not bound yet gets this punch replayed on bind (`replayPunchesTo`).
       if (target.udpAddr !== null) {
-        this.host.sendUdp(target.udpAddr, framed);
+        this.send(target.udpAddr, framed);
         this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
       }
       return;
@@ -504,7 +675,7 @@ export class MtudpRelay {
     //     hairpinning its traffic.
     // Silently discarding both told such a client nothing at all, so it kept retrying against
     // a relay that had already given up on it (§136).
-    this.forward(sender, framed, null);
+    this.forwardFramed(sender, framed, null);
   }
 
   private findBySlotInSameRoom(sender: RelayMember, slot: number): RelayMember | null {
@@ -558,7 +729,7 @@ export class MtudpRelay {
       if (uid === member.uid) continue;
       const cached = cache.get(member.slot);
       if (cached !== undefined) {
-        this.host.sendUdp(addr, cached);
+        this.send(addr, cached);
         this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
       }
     }
@@ -566,16 +737,38 @@ export class MtudpRelay {
 
   /** Forward an action frame to its recipient(s) in the sender's room. */
   private forward(sender: RelayMember, inner: Uint8Array, targetUid: number | null): void {
+    // Frames an inner payload, then delegates. Callers that already hold a framed payload
+    // (punches are framed at parse time so the cache holds exactly the bytes the wire carried)
+    // must call `forwardFramed` directly -- re-framing here would wrap the frame twice.
+    const frame = udpEncodeFrame(inner);
+    this.forwardFramed(sender, frame, targetUid);
+  }
+
+  /**
+   * Forward an already-framed payload.
+   *
+   * The reference's `_forward` takes `out`, a frame it has already built
+   * (`emu_server.py:1054`), and every punch path passes the frame it cached. TS re-encoded the
+   * inner payload at each send, so a type-0 punch reached the wire as `[4,0,1,7]` -- a frame
+   * whose payload is a frame -- instead of the 3-byte `[0,1,7]` the client sent and the
+   * reference relays (§137.3).
+   */
+  private forwardFramed(sender: RelayMember, frame: Uint8Array, targetUid: number | null): void {
+    // `0` is the wire's "no particular peer" and means broadcast, so it must be collapsed to
+    // the same case as "no token at all" *here*, not at the parse site: a prefixed punch with
+    // token 0 broadcasts, while a prefix-less punch unicasts to its slot, and those two paths
+    // diverge further up. The reference tests `if target_token:` (falsy -> broadcast) in
+    // `_forward` (`emu_server.py:1060-1064`), which is exactly this normalisation.
+    const only = targetUid === null || targetUid === 0 ? null : targetUid;
     for (const room of this.startedRooms()) {
       let same = false;
       for (const member of room.members.values()) if (member === sender) same = true;
       if (!same) continue;
-      const framed = udpEncodeFrame(inner);
       for (const member of room.members.values()) {
         if (member === sender) continue;
-        if (targetUid !== null && member.uid !== targetUid) continue;
+        if (only !== null && member.uid !== only) continue;
         if (member.udpAddr === null) continue; // will hole-punch later; the client resends state
-        this.host.sendUdp(member.udpAddr, framed);
+        this.send(member.udpAddr, frame);
         this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
       }
       return;
@@ -606,6 +799,18 @@ export class MtudpRelay {
       for (const member of room.members.values()) if (member.uid === uid && member.peerIp === ip) return true;
     }
     return false;
+  }
+
+  /**
+   * Every datagram leaves through here so `bytesSent` cannot disagree with reality.
+   *
+   * The three call sites differ only in where the answer came from (a resolved member, a cached
+   * replay, a broadcast target); routing them through one method is what makes "we sent exactly
+   * one datagram per forward" checkable instead of asserted in prose (§137.5).
+   */
+  private send(to: Endpoint, datagram: Uint8Array): void {
+    this.counters = { ...this.counters, bytesSent: this.counters.bytesSent + 1 };
+    this.host.sendUdp(to, datagram);
   }
 
   private drop(reason: string, addr: Endpoint): void {

@@ -1,8 +1,9 @@
 /**
- * The three generated artefacts must still be reproducible from their generators.
+ * The generated artefacts must still be reproducible from their generators.
  *
  * Two files in `src/` say "GENERATED ... do not edit by hand" and a third
- * (`test/oracle-vectors.json`) is the cross-implementation golden. Nothing was checking that
+ * (`test/oracle-vectors.json`) is the cross-implementation golden; the `udp-relay-*` pair is
+ * the same idea one level up -- a golden produced by *executing* the reference relay. Nothing was checking that
  * claim. §135 found the consequence: `tools/gen_opcodes_ts.py` still emitted the *pre-§131*
  * tail, so re-running the documented command (`bun run opcodes`) silently reverted two
  * deliberate fixes -- `OPCODE_COUNT` back to a hand-typed literal and `isDocumented` deleted
@@ -59,6 +60,19 @@ describe('the generated files still match their generators', () => {
     runTool('gen_oracle_vectors.py');
     const after = readFileSync(`${ROOT}/ts/test/oracle-vectors.json`, 'utf8');
     expect(after).toBe(before);
+  });
+
+  test('re-running gen_udp_vectors.py reproduces the relay goldens', () => {
+    // These two files are the *output of running the reference relay*, not a table written by
+    // hand, so a difference here means either the oracle moved or the golden was hand-edited.
+    // Both are defects; the test cannot tell which, and does not need to.
+    const before = readFileSync(`${ROOT}/ts/test/udp-relay-vectors.json`, 'utf8');
+    const beforeScen = readFileSync(`${ROOT}/ts/test/udp-relay-scenarios.json`, 'utf8');
+    const out = runTool('gen_udp_vectors.py');
+    expect(readFileSync(`${ROOT}/ts/test/udp-relay-vectors.json`, 'utf8')).toBe(before);
+    expect(readFileSync(`${ROOT}/ts/test/udp-relay-scenarios.json`, 'utf8')).toBe(beforeScen);
+    // Pin the count so a scenario cannot be dropped from the table to make a failure go away.
+    expect(out).toContain('(25 scenarios)');
   });
 
   test('the generated opcode table keeps the two fixes a literal would quietly undo', () => {

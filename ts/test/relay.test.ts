@@ -47,7 +47,7 @@ function harness(): Harness {
     drops,
     positions,
     addMember(uid, slot, ip) {
-      const member: RelayMember = { uid, slot, peerIp: ip, udpAddr: null };
+      const member: RelayMember = { uid, slot, peerIp: ip, udpAddr: null, udpTimeouts: 0, udpFallback: false };
       members.set(slot, member);
       return member;
     },
@@ -215,7 +215,7 @@ describe('relay attribution', () => {
     expect(h.drops).toHaveLength(0);
   });
 
-  test('a punch is replayed to the target once that target binds', () => {
+  test('a punch is replayed to the target once that target binds via a punch', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');
     const b = h.addMember(1002, 2, '10.0.0.2');
@@ -225,11 +225,39 @@ describe('relay attribution', () => {
     // A binds via prefix, punches B's slot while B is still unbound -> cached, not delivered.
     h.relay.receive(relayDatagram(1001, 0, new Uint8Array([UDP_TYPE.punch, 1, 2])), aEp);
     expect(h.sent).toHaveLength(0);
-    // B is the only unbound member on its IP, so a keepalive binds it -- and that bind must
-    // replay A's cached punch, otherwise B's NAT never opens for A.
-    h.relay.receive(keepalive(), bEp);
+    // B binds by punching A's slot. That is a punch, so the newly-bound path runs and A's
+    // cached punch is replayed -- without it B's NAT never opens for A.
+    h.relay.receive(punch(1), bEp);
     expect(b.udpAddr).toEqual(bEp);
-    expect(onlyPayload(h.sent)).toEqual(new Uint8Array([UDP_TYPE.punch, 1, 2]));
+    // Two datagrams leave, matching the reference exactly: B's own punch is delivered to A, and
+    // the punch A had cached *for B's slot* is replayed **to B** -- `_replay_punches_to` sends
+    // the cached frame to the endpoint that just bound, which is the whole point: B's NAT has
+    // to open for A, and A's punch is what does it.
+    expect(h.sent.filter((x) => x.to.port === aEp.port)).toHaveLength(1);
+    const toB = h.sent.filter((x) => x.to.port === bEp.port);
+    expect(toB).toHaveLength(1);
+    expect(udpDecodeDatagram(toB[0]!.payload)[0]).toEqual(new Uint8Array([UDP_TYPE.punch, 1, 2]));
+  });
+
+  test('a keepalive binds but does not replay cached punches', () => {
+    // The reference's keepalive branch is a bare `_bind` and nothing else
+    // (`emu_server.py:944-950`: "Bind only if unambiguous / already bound"). No commit, no
+    // replay, no cascade -- those are consequences of learning where someone *is* from a punch
+    // or an action frame. A keepalive only says "still here".
+    //
+    // This test previously asserted the opposite, on the reasoning that a bind without a replay
+    // leaves the peer's NAT shut. The reasoning is sound and the oracle still does not do it;
+    // the relay is not the only participant and inventing traffic on a one-byte keepalive is
+    // how a relay starts amplifying unsolicited input (§137.5).
+    const h = harness();
+    h.addMember(1001, 1, '10.0.0.1');
+    const b = h.addMember(1002, 2, '10.0.0.2');
+    h.start();
+    h.relay.receive(relayDatagram(1001, 0, new Uint8Array([UDP_TYPE.punch, 1, 2])), ep(5001, '10.0.0.1'));
+    expect(h.sent).toHaveLength(0);
+    h.relay.receive(keepalive(), ep(5002, '10.0.0.2'));
+    expect(b.udpAddr).toEqual(ep(5002, '10.0.0.2')); // bound...
+    expect(h.sent).toHaveLength(0); // ...but nothing replayed
   });
 
   test('a bound endpoint claiming another uid is dropped as a same-NAT spoof', () => {
@@ -362,6 +390,196 @@ describe('relay attribution', () => {
     expect(h.drops.some((d) => d.includes('unattributable'))).toBe(true);
   });
 
+  // ---------------------------------------------------------------------------------------
+  // §137: a differential sweep against the real MtodpRelayProtocol found nine behaviours TS
+  // got wrong that the §136 tests did not cover. Each test below is one of them, written
+  // against the reference's observable behaviour (bytes sent, who got bound), and each was
+  // checked by reverting the fix and watching it fail.
+  // ---------------------------------------------------------------------------------------
+
+  test('a legitimate action whose 9th byte is 0/1/4 is still forwarded', () => {
+    // The prefix test is a *shape* test: a type-1 frame is 11+ bytes and byte 8 is the low byte
+    // of x, so any movement frame with x & 0xFF in {0,1,4} looks prefixed. The reference
+    // settles it by identity, not shape -- if the claimed uid belongs to nobody the datagram is
+    // a plain frame (`emu_server.py:922-940`). TS dropped the whole datagram, which killed
+    // roughly 1 movement frame in 85 for every bound player (§137.1).
+    for (const x of [0x0100, 0x0101, 0x0104]) {
+      const h = harness();
+      h.addMember(1001, 0, '10.0.0.1');
+      h.addMember(1002, 1, '10.0.0.2');
+      h.start();
+      h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+      h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+      const before = h.sent.length;
+      const inner = new Uint8Array([
+        UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, (x >> 8) & 0xff, x & 0xff, 0x00, 0x64,
+      ]);
+      expect(inner[8]).toBe(x & 0xff); // the collision being tested
+      h.relay.receive(udpEncodeFrame(inner), ep(4000, '10.0.0.1'));
+      expect({ x, drops: h.drops }).toEqual({ x, drops: [] });
+      expect(h.sent.length - before).toBe(1);
+      expect(udpDecodeDatagram(h.sent.at(-1)!.payload)[0]).toEqual(inner);
+      expect(h.positions).toEqual([[0, x, 100]]);
+    }
+  });
+
+  test('a prefixed uid that belongs to nobody is forwarded raw, not dropped', () => {
+    // Same rule from the other side: a bound endpoint claiming uid 777 (which is not a member)
+    // is not an impersonation attempt, because there is nobody to impersonate. The frame is a
+    // raw action frame whose byte 8 happened to look like a type.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 0x01, 0x2c, 0x00, 0x64]);
+    h.relay.receive(relayDatagram(777, 0, inner), ep(4000, '10.0.0.1'));
+    expect(h.drops).toEqual([]);
+    expect(h.sent.length - before).toBe(1);
+  });
+
+  test('a prefixed uid that belongs to another member on this IP is dropped', () => {
+    // ...and the case the check exists for still fires.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    const c = h.addMember(1002, 1, '10.0.0.1');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 1, 44, 0, 100]);
+    h.relay.receive(relayDatagram(1002, 0, inner), ep(4000, '10.0.0.1'));
+    expect(h.drops.some((d) => d.includes('spoof'))).toBe(true);
+    expect(c.udpAddr).toBeNull();
+  });
+
+  test('a keepalive never rebinds an endpoint that moved', () => {
+    // `bind only if unambiguous / already bound` (emu_server.py:944-950). Rebinding on the
+    // strength of one unsolicited byte is how a NAT remap becomes a hijack (§137.2).
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    h.relay.receive(keepalive(), ep(4001, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    // Neither does a *prefixed* keepalive, which the reference also treats as a bare bind.
+    h.relay.receive(relayDatagram(1001, 0, keepalive()), ep(4002, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+  });
+
+  test('a keepalive binds a free member without replaying punches', () => {
+    // The bound-but-nothing-else half of the same rule: on a shared IP the keepalive must bind
+    // a *different*, still-unbound member and must not replay anyone's cached punch.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    const b = h.addMember(1002, 1, '10.0.0.1');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1')); // replay registers lastPunch
+    const before = h.sent.length;
+    h.relay.receive(keepalive(), ep(4001, '10.0.0.1'));
+    expect(b.udpAddr).toEqual(ep(4001, '10.0.0.1'));
+    expect(h.sent.length - before).toBe(0);
+  });
+
+  test('a type-1 frame shorter than 4 bytes neither binds nor forwards', () => {
+    // The reference's guard is `len(inner) >= 4` (emu_server.py:1005): a frame with no opcode
+    // cannot be interpreted, so it must not have side effects either (§137.4).
+    for (const len of [1, 2, 3]) {
+      const h = harness();
+      const a = h.addMember(1001, 0, '10.0.0.1');
+      h.addMember(1002, 1, '10.0.0.2');
+      h.start();
+      const body = new Uint8Array(len);
+      body[0] = UDP_TYPE.action;
+      if (len > 1) body[1] = 0; // claims slot 0
+      h.relay.receive(udpEncodeFrame(body), ep(4000, '10.0.0.1'));
+      expect({ len, addr: a.udpAddr }).toEqual({ len, addr: null });
+      expect({ len, sent: h.sent.length }).toEqual({ len, sent: 0 });
+    }
+    // ...and 4 bytes does bind, which is the boundary.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(udpEncodeFrame(new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02])), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+  });
+
+  test('a prefixed punch with target uid 0 broadcasts to the whole room', () => {
+    // Token 0 is the wire's "no particular peer", and the reference's `_forward` tests
+    // `if target_token:` -- falsy means broadcast (emu_server.py:1060-1064). TS compared the
+    // literal 0 against member uids and delivered to nobody (§137.3).
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.addMember(1003, 2, '10.0.0.3');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    h.relay.receive(punch(0), ep(6000, '10.0.0.3'));
+    const before = h.sent.length;
+    h.relay.receive(relayDatagram(1001, 0, new Uint8Array([UDP_TYPE.punch, 1, 2])), ep(4000, '10.0.0.1'));
+    // Both other members, and never the sender.
+    expect(h.sent.slice(before).map((x) => x.to).sort((p, q) => p.port - q.port)).toEqual([
+      ep(5000, '10.0.0.2'),
+      ep(6000, '10.0.0.3'),
+    ]);
+  });
+
+  test('a prefixed punch with a real target uid unicasts to that peer only', () => {
+    // Token names a peer: only that peer, even when the *slot* is empty or is the sender's own.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    for (const slot of [1, 0, 7]) {
+      const before = h.sent.length;
+      h.relay.receive(relayDatagram(1001, 1002, new Uint8Array([UDP_TYPE.punch, 1, slot])), ep(4000, '10.0.0.1'));
+      expect({ slot, to: h.sent.slice(before).map((x) => x.to) }).toEqual({
+        slot,
+        to: [ep(5000, '10.0.0.2')],
+      });
+    }
+  });
+
+  test('a punch is relayed as the frame the client sent, not a reframed copy', () => {
+    // `_forward` takes an already-framed `out`. TS called the payload-level `forward`, which
+    // framed the 3-byte punch a second time and put `[4,0,1,1]` on the wire (§137.3).
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    h.relay.receive(punch(7), ep(4000, '10.0.0.1')); // absent slot -> broadcast
+    const sent = h.sent.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(udpDecodeDatagram(sent[0]!.payload)[0]).toEqual(new Uint8Array([UDP_TYPE.punch, 1, 7]));
+  });
+
+  test('an action with an invalid target uid is rejected before it binds', () => {
+    // The reference validates the token before `_bind` (emu_server.py:1011-1016). TS bound
+    // first and then forwarded with a token that matched nobody, so a rejected frame still
+    // moved the binding (§137.4).
+    for (const tgt of [999, 1001]) {
+      const h = harness();
+      const a = h.addMember(1001, 0, '10.0.0.1');
+      h.addMember(1002, 1, '10.0.0.2');
+      h.start();
+      const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 1, 44, 0, 100]);
+      h.relay.receive(relayDatagram(1001, tgt, inner), ep(4000, '10.0.0.1'));
+      expect({ tgt, addr: a.udpAddr }).toEqual({ tgt, addr: null });
+      expect({ tgt, sent: h.sent.length }).toEqual({ tgt, sent: 0 });
+      expect(h.drops.some((d) => d.includes('target uid'))).toBe(true);
+    }
+  });
+
   test('a punch naming an absent slot is broadcast, not dropped', () => {
     // `_deliver_punch` (emu_server.py:846-849) only unicasts when the target slot exists, is
     // not the sender, and has bound; every other case falls through to `_forward(None)`, a
@@ -412,10 +630,12 @@ describe('relay attribution', () => {
     const before = h.sent.length;
     h.relay.receive(punch(2), ep(4000, '10.0.0.1'));
     expect(h.sent.length - before).toBe(0);
-    // When the target finally binds, the cached punch reaches it.
+    // A keepalive binds the target but does not replay the punch -- the reference's keepalive
+    // branch is a bare `_bind` (`emu_server.py:944-950`). The punch stays in `lastPunch` and is
+    // replayed when the target next binds *through a punch*, which is the path below.
     h.relay.receive(keepalive(), ep(6000, '10.0.0.3'));
     expect(pending.udpAddr).toEqual(ep(6000, '10.0.0.3'));
-    expect(h.sent.slice(before).some((x) => x.to.port === 6000)).toBe(true);
+    expect(h.sent.slice(before).some((x) => x.to.port === 6000)).toBe(false);
   });
 
   test('a punch naming a uid outside the sender room is dropped', () => {
@@ -528,7 +748,7 @@ describe('UDP position tracking', () => {
   function posHarness(): PosHarness {
     const members = new Map<number, RelayMember>();
     const seen: Array<{ slot: number; px: number; py: number }> = [];
-    const member: RelayMember = { uid: 7, slot: 3, peerIp: '10.0.0.7', udpAddr: null };
+    const member: RelayMember = { uid: 7, slot: 3, peerIp: '10.0.0.7', udpAddr: null, udpTimeouts: 0, udpFallback: false };
     members.set(3, member);
     const room: RelayRoom = { roomNo: 1, started: true, members };
     const relay = new MtudpRelay({

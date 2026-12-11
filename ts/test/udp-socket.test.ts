@@ -80,8 +80,8 @@ describe('UDP relay over real sockets', () => {
     peers.push(a, b);
     // Both players are on 127.0.0.1, which is exactly the same-NAT case: neither can be
     // identified by IP alone, so the relay must use slot claims and complement elimination.
-    const memA: RelayMember = { uid: 1001, slot: 1, peerIp: '127.0.0.1', udpAddr: null };
-    const memB: RelayMember = { uid: 1002, slot: 2, peerIp: '127.0.0.1', udpAddr: null };
+    const memA: RelayMember = { uid: 1001, slot: 1, peerIp: '127.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
+    const memB: RelayMember = { uid: 1002, slot: 2, peerIp: '127.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
     members.set(1, memA);
     members.set(2, memB);
 
@@ -109,7 +109,7 @@ describe('UDP relay over real sockets', () => {
 
     const a = await peer();
     peers.push(a);
-    const memA: RelayMember = { uid: 1001, slot: 1, peerIp: '127.0.0.1', udpAddr: null };
+    const memA: RelayMember = { uid: 1001, slot: 1, peerIp: '127.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
     members.set(1, memA);
     a.send(udpEncodeFrame(new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x2a])), relayPort);
     expect(await until(() => memA.udpAddr !== null)).toBe(true);

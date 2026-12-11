@@ -22,6 +22,7 @@ import { parseFrame, peekFrameLength } from '../wire/frame.ts';
 import type { DecodedPacket } from '../wire/frame.ts';
 import { PacketWriter } from '../wire/packet.ts';
 import { SocketCipherState } from '../wire/socket-state.ts';
+import { normalizePeerIp } from './peer-ip.ts';
 
 export type Role = 'login' | 'channel';
 
@@ -210,14 +211,21 @@ export class Session {
   udpAddr: { address: string; port: number } | null = null;
 
   /**
-   * Source IP only, without the port.
+   * Source IP only, without the port or any brackets.
    *
-   * The relay must compare against an IP because a player's UDP endpoint uses a different
-   * port than this TCP connection, and NAT may rewrite it again.
+   * The relay compares this against the source address of each UDP datagram, because a
+   * player's TCP connection and its UDP endpoint have different ports and a NAT may rewrite
+   * them independently -- so the IP is the only field that is stable across both.
+   *
+   * Chopping at the last colon is right for IPv4 and wrong for IPv6, and this server binds
+   * `0.0.0.0` while the relay binds the same wildcard: a dual-stack listener reports peers as
+   * `[::1]:port` / `[::ffff:127.0.0.1]:port`, so the chopped value kept its brackets and
+   * matched no datagram. Attribution then failed on the very first step of every path, and the
+   * whole relay went quiet for those peers -- no error, no drop log, just nothing
+   * (`emu_server.py` compares `sockaddr[0]`, which the kernel already gives unbracketed, §137.6).
    */
   get peerIp(): string {
-    const i = this.peer.lastIndexOf(':');
-    return i < 0 ? this.peer : this.peer.slice(0, i);
+    return normalizePeerIp(this.peer);
   }
 
   /**
