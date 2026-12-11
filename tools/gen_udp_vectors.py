@@ -302,6 +302,64 @@ def scenarios() -> dict:
     S("punch_flag_ignored", TWO, _bind(TWO) + [
         {"from": ("10.0.0.1", 4000), "frames": [bytes([0, f, 1]).hex()]} for f in (0, 1, 2, 255)
     ])
+
+    # --- §138: found by a 600-scenario random sweep, not by reading --------------------
+    #
+    # 1. `_resolve_pending` must terminate. The reference recomputes the *unbound same-IP pool*
+    #    each pass and returns the moment it is empty (`emu_server.py:864-866`); the TS port
+    #    retried attribution per cached address instead and counted "attribution answered" as
+    #    progress. Attribution also answers from an already-bound endpoint and from a member on
+    #    that IP, neither of which the loop can change -- so once every cached address matched
+    #    something, `progressed` stayed true forever and the event loop never ran again.
+    #
+    #    This is the delta-minimised input from the sweep: one datagram from an endpoint that is
+    #    already bound, after a bind that leaves a member resolvable. The whole server hangs on
+    #    it -- no timer fires, no other player is served. A test that hangs is a test that
+    #    fails, which is what makes this catchable at all.
+    S("resolve_pending_terminates", [(0, 0, "10.0.0.1"), (122, 1, "10.0.0.1")], [
+        {"from": ("10.0.0.2", 4001), "frames": ["00000309000003090002ff"]},
+        {"from": ("10.0.0.1", 4000), "frames": ["0000000000000000000101"]},
+        {"from": ("10.0.0.2", 4000), "frames": ["01000009000000024601ea"]},
+        {"from": ("10.0.0.1", 4002), "frames": ["000101", "01000009000000019e0168"]},
+        {"from": ("10.0.0.2", 4000), "frames": ["000001"]},
+        {"from": ("10.0.0.1", 4002), "frames": ["0000007a0000007a04", "0000007a0000007a0000ff"]},
+        {"from": ("10.0.0.1", 4001),
+         "frames": ["000003090000007a0100000900000002010145", "000003090000007a0002ff"]},
+    ])
+    # 2. The cascade must bind the member whose cached endpoint becomes unique, and it must do
+    #    so *with* the address index updated -- a cascade that wrote `udp_addr` directly left the
+    #    endpoint invisible to the already-bound fast path, so the next frame from it was
+    #    attributed from scratch and lost (rnd0402).
+    S("cascade_then_bound_fastpath", THREE_ONEIP, [
+        {"from": ("10.0.0.1", 4002), "frames": [PUNCH(1)]},
+        {"from": ("10.0.0.1", 4001), "frames": [P(22, 0, action_op2(1, 300, 100))]},
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(2)]},
+        # Slot 2 was bound by the cascade above; this frame must reach it as a *bound* sender.
+        {"from": ("10.0.0.1", 4002), "frames": [PUNCH(1)]},
+    ])
+    # 3. A spoofed slot claim of **0**. `spoofed` is carried as the claimed uid, so a 0 sentinel
+    #    for "not a spoof" made "claimed uid 0" indistinguishable from "no claim", and the frame
+    #    was forwarded as though the endpoint owned slot 0. uid 0 is a legal uid.
+    S("spoof_prefix_uid_zero", [(0, 0, "10.0.0.1"), (111, 1, "10.0.0.1"), (222, 2, "10.0.0.1")], [
+        # uid 0 binds at :4000 by claiming itself.
+        {"from": ("10.0.0.1", 4000), "frames": [P(0, 0, PUNCH(1))]},
+        # uid 222 binds at :4002 the same way.
+        {"from": ("10.0.0.1", 4002), "frames": [P(222, 0, PUNCH(1))]},
+        # :4002 now claims uid **0** -- a uid bound to a different endpoint on the same IP.
+        # The claim must be rejected as an impersonation; a 0-valued "not a spoof" sentinel
+        # makes it indistinguishable from no claim and forwards it instead.
+        {"from": ("10.0.0.1", 4002), "frames": [P(0, 0, PUNCH(1))]},
+    ])
+    # 4. A targeted punch naming the sender's own uid is invalid (`_valid_target_token` excludes
+    #    `m is sender`). Rejecting it exits before the replay/`resolve_pending` follow-ups,
+    #    because the reference uses a plain `continue` (`emu_server.py:990-1000`) -- so a peer
+    #    whose cached punch would have been replayed does not get it.
+    S("punch_target_self_skips_replay", THREE_ONEIP, [
+        {"from": ("10.0.0.1", 4001), "frames": [PUNCH(0)]},
+        {"from": ("10.0.0.1", 4002), "frames": [PUNCH(0), PUNCH(1)]},
+        # Self-targeted punch from :4000, which has a punch cached for it from :4001.
+        {"from": ("10.0.0.1", 4000), "frames": [P(11, 11, PUNCH(1))]},
+    ])
     return scen
 
 

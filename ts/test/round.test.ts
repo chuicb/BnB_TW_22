@@ -1629,6 +1629,60 @@ describe('playersOn', () => {
     a.alive = false;
     expect(g.playersOn(a.row, a.col)).toBe(false);
   });
+
+  /**
+   * An out-of-map pixel position still occupies the edge cell.
+   *
+   * `cell_of_px` clamps, and the reference's UDP branch writes `player_pos` with **no** bound at
+   * all (`emu_server.py:1022-1031`), so a client reporting `py=1000` on a 13-row map occupies
+   * row 12 on both sides. The TS UDP path used to discard such a position outright (it bounded
+   * at `(width+1)*40`), which meant the far corner was "empty" for the throw/push/scatter rules
+   * here and "occupied" in the reference -- a gameplay difference decided by a malformed
+   * datagram. This pins the clamp, which is what makes both transports agree.
+   */
+  test('an out-of-map pixel position occupies the clamped edge cell', () => {
+    const g = round([0, 1]);
+    const a = g.players.get(0)!;
+    const b = g.players.get(1)!;
+    // Far past the bottom-right corner in pixel space.
+    const cell = g.cellOfPx(9999, 9999);
+    expect(cell).toEqual({ row: GRID_ROWS - 1, col: GRID_COLS - 1 });
+    // Route it the way the relay does: cell first, then `setPosition`.
+    g.setPosition(b.slot, cell.row, cell.col);
+    expect(g.playersOn(cell.row, cell.col)).toBe(true);
+    // And therefore b's slot is the one to exclude for a placement from that cell.
+    expect(g.playersOn(cell.row, cell.col, b.slot)).toBe(false);
+    expect(a.slot).not.toBe(b.slot);
+  });
+
+  /**
+   * The three consumers share this predicate, so a cell blocked for one is blocked for all.
+   *
+   * The reference routes op107's throw, op110's push and the scatter target through one
+   * `occupied_by_player`, and the push path was the odd one out here: it scanned `players`
+   * inline and excluded the *pusher's* slot while the other two did not. Two of those copies
+   * could have drifted without any test noticing, which is exactly what the shared call prevents.
+   */
+  test('scatter and the push destination consult the same predicate', () => {
+    const g = round([0, 1], 0x1234, bula);
+    const a = g.players.get(0)!;
+    const b = g.players.get(1)!;
+    // b stands on a's cell: no box, no bomb, just a live body.
+    b.row = a.row;
+    b.col = a.col;
+    expect(g.playersOn(a.row, a.col)).toBe(true);
+    // Scatter refuses the occupied cell, and accepts it once *everybody* has left -- which is
+    // what proves the rejection is the player and not some other property of the cell.
+    expect(g.canScatterTo(a.row, a.col)).toBe(false);
+    b.alive = false;
+    // b no longer counts, but `a` is still standing there -- and `canScatterTo` has no exclude
+    // slot, unlike the push/throw callers: an item must not land under anyone, the actor too.
+    expect(g.playersOn(a.row, a.col, b.slot)).toBe(true);
+    expect(g.playersOn(a.row, a.col, a.slot)).toBe(false);
+    expect(g.canScatterTo(a.row, a.col)).toBe(false);
+    a.alive = false;
+    expect(g.canScatterTo(a.row, a.col)).toBe(true);
+  });
 });
 
 /**

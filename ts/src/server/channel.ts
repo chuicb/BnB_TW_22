@@ -1963,17 +1963,24 @@ export class ChannelDispatcher implements Dispatcher {
    * The reference keeps one `player_pos` map fed from both transports; TCP 113 and UDP 0/1/2
    * both write it, and the proximity rules never learn which one moved the player. Routing the
    * UDP copy here keeps that property: `Round.setPosition` stays the single writer.
+   *
+   * Unlike the TCP path there is **no coordinate bound here, and that is the reference's own
+   * behaviour, not an omission.** `_track_position`'s UDP branch (`emu_server.py:1022-1031`)
+   * writes `px`/`py` straight into `room.player_pos` with no check, while the TCP 113 handler
+   * rejects `px >= GRID_COLS*40+40 or py >= GRID_ROWS*40+40` first (`emu_server.py:3563`, mirrored
+   * in `channel.ts`'s op113 case). The asymmetry is
+   * real and it is observable: `cell_of_px` clamps, so UDP `py=1000` on a 13-row map still
+   * *occupies* cell row 12 -- and `occupied_by_player` is what rejects an op107 throw, an op110
+   * push and a spawn placement. Bounding this path (the obvious "safety" fix, and what this
+   * method used to do) makes a malformed datagram the difference between "a player is standing
+   * on the far corner" and "nobody is", which is a gameplay decision this layer has no business
+   * making. The clamp in `cellOfPx` is what keeps the grid index in range.
    */
   applyRelayPosition(roomNo: number, slot: number, px: number, py: number): void {
     const room = this.lobby.get(roomNo);
     if (room === undefined) return;
     const round = this.games?.roundOf(room) ?? null;
     if (round === null) return;
-    // Same grid bound the TCP 113 path applies, for the same reason: a coordinate past the far
-    // edge would divide into a cell that does not exist. The reference's UDP branch omits this
-    // check, but it feeds the identical map, so copying the omission would only mean a malformed
-    // datagram decides when the map is indexed out of range.
-    if (px >= (round.map.width + 1) * 40 || py >= (round.map.height + 1) * 40) return;
     const cell = round.cellOfPx(px, py);
     round.setPosition(slot, cell.row, cell.col);
   }

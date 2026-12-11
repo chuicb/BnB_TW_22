@@ -1257,9 +1257,23 @@ export class Round {
   /**
    * sub_44B432's companion predicate: is a live player standing on this cell?
    *
-   * `excludeSlot` is not a convenience -- the reference's only three callers all pass the acting
-   * player, because a player is always standing on *some* cell and the throw/push target is
-   * checked against everyone else. A dead player occupies nothing.
+   * This is the port of the reference's `occupied_by_player` (`emu_server.py:706-712`), and it
+   * is the *only* copy of the rule. Its three callers are exactly the reference's three:
+   * op107's throw destination (`:2720`), op110's push destination (`:3017`) and the scatter
+   * target (`:3391`). Two of them used to scan `players` inline instead, which is how a fix
+   * applied to one silently misses the others -- the push path was additionally excluding the
+   * pusher and the others were not, a difference nobody could see from either call site.
+   *
+   * `excludeSlot` is not a convenience -- the reference passes the acting player on the throw and
+   * push sites, because a player is always standing on *some* cell and the target is checked
+   * against everyone else. Scatter passes nothing: an item must not land under anyone, the
+   * scatterer included. A dead player occupies nothing, and neither does a slot that is not in
+   * the reference's `members` map -- both of those live in `alive`, since `Round.players` only
+   * ever holds members of this round.
+   *
+   * The comparison is on `row`/`col`, which were produced by `cellOfPx` and therefore already
+   * clamped: a player who reported an out-of-map pixel position occupies the edge cell, exactly
+   * as the reference's clamped `cell_of_px` makes them.
    */
   playersOn(row: number, col: number, excludeSlot?: number): boolean {
     for (const p of this.players.values()) {
@@ -1303,9 +1317,7 @@ export class Round {
     if (tile !== undefined && tile.directional && !(tile.walkDirs ?? ALL_DIRS).some(Boolean)) {
       return false;
     }
-    for (const p of this.players.values()) {
-      if (p.alive && p.row === row && p.col === col) return false;
-    }
+    if (this.playersOn(row, col)) return false;
     return true;
   }
 
@@ -1725,9 +1737,10 @@ export class Round {
     }
     if (this.isSolid(toRow, toCol)) throw new RoundError('push target is blocked');
     if (this.bombsAt(toRow, toCol).length > 0) throw new RoundError('push target has a bomb');
-    for (const p of this.players.values()) {
-      if (p.alive && p.row === toRow && p.col === toCol) throw new RoundError('push target has a player');
-    }
+    // `playersOn` rather than an inline scan: this is the same predicate the reference calls
+    // `occupied_by_player` from all three sites (op107 `:2720`, op110 `:3017`, scatter `:3391`),
+    // and three hand-rolled copies is how one of them ends up skipping the dead check.
+    if (this.playersOn(toRow, toCol, slot)) throw new RoundError('push target has a player');
     if (!this.canWalk(fromRow, fromCol, dir)) throw new RoundError('passable tile refuses the push');
 
     // The pre-assigned drop travels with the box, which is why it is keyed by cell and has to

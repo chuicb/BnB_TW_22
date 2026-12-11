@@ -155,6 +155,19 @@ export class MtudpRelay {
     return `${addr.ip}:${addr.port}`;
   }
 
+  /**
+   * The started room that actually contains this member.
+   *
+   * Identity, not slot: `Room.roomNo` is only unique within a channel (spec L732), so a slot
+   * number means nothing across rooms, and the same member object cannot be in two rooms.
+   */
+  private roomOf(member: RelayMember): RelayRoom | null {
+    for (const room of this.startedRooms()) {
+      if (room.members.get(member.slot) === member) return room;
+    }
+    return null;
+  }
+
   private startedRooms(): RelayRoom[] {
     const rooms: RelayRoom[] = [];
     for (const room of this.host.relayRooms()) if (room.started) rooms.push(room);
@@ -343,11 +356,13 @@ export class MtudpRelay {
   private readPrefix(
     raw: Uint8Array,
     addr: Endpoint,
-  ): { senderUid: number | null; targetUid: number | null; inner: Uint8Array; spoofed: number } {
+  ): { senderUid: number | null; targetUid: number | null; inner: Uint8Array; spoofed: number | null } {
     const split = splitRelayPrefix(raw);
-    // `spoofed` carries the *claimed* uid (0 = not a spoof) so the caller can log what was
-    // claimed without re-parsing the frame it just parsed.
-    const plain = { senderUid: null, targetUid: null, inner: raw, spoofed: 0 };
+    // `spoofed` carries the *claimed* uid, or null when this is not a spoof. It must not use 0
+    // as the sentinel: uid 0 is a legal uid in this protocol (the fuzz generates members with
+    // uid 0, and so does a client that never registered), so "claimed 0" would read as
+    // "not a spoof" and a same-NAT impersonation would be forwarded.
+    const plain = { senderUid: null, targetUid: null, inner: raw, spoofed: null };
     if (split.header === null) return plain;
 
     const claimed = split.header.senderUid;
@@ -356,7 +371,7 @@ export class MtudpRelay {
 
     if (bound !== null) {
       if (claimed === bound.uid) {
-        return { senderUid: claimed, targetUid: split.header.targetUid, inner: split.inner, spoofed: 0 };
+        return { senderUid: claimed, targetUid: split.header.targetUid, inner: split.inner, spoofed: null };
       }
       // Claiming another member's uid from a different endpoint on the same IP is the same-NAT
       // impersonation this check exists for.
@@ -366,7 +381,7 @@ export class MtudpRelay {
       return plain;
     }
     if (claimedIsSomebody) {
-      return { senderUid: claimed, targetUid: split.header.targetUid, inner: split.inner, spoofed: 0 };
+      return { senderUid: claimed, targetUid: split.header.targetUid, inner: split.inner, spoofed: null };
     }
     return plain;
   }
@@ -392,7 +407,7 @@ export class MtudpRelay {
 
   private receiveFrame(raw: Uint8Array, addr: Endpoint): void {
     const prefix = this.readPrefix(raw, addr);
-    if (prefix.spoofed !== 0) {
+    if (prefix.spoofed !== null) {
       const bound = this.boundMemberAt(addr);
       this.drop(
         `prefixed uid spoof: claimed uid ${prefix.spoofed} from bound uid ${bound?.uid ?? '?'}`,
@@ -502,8 +517,11 @@ export class MtudpRelay {
 
     const excludeSlot = targetSlot < ROUND_START_CANDIDATES ? targetSlot : null;
     const sender = this.findSender(addr, null, senderUid, excludeSlot);
-    if (sender === null) {
-      if (senderUid === null) this.resolvePending(addr.ip);
+    const senderRoom = sender === null ? null : this.roomOf(sender);
+    if (sender === null || senderRoom === null) {
+      if (senderUid === null) {
+        for (const room of this.startedRooms()) this.resolvePending(addr.ip, room);
+      }
       return;
     }
 
@@ -512,15 +530,30 @@ export class MtudpRelay {
     // Committing is keyed on "was this punch cached against this address", which for a prefixed
     // punch is never -- the reference reads `pending_punch.get(addr) if sender_uid is None`.
     const cached = senderUid === null ? this.pendingPunch.get(key) : undefined;
+    let rejected = false;
     if (cached !== undefined && cached.size > 0) this.commitPunches(sender, addr);
     else {
       this.pendingPunch.delete(key);
-      if (targetUid !== null) this.routeTargetedPunch(sender, framed, targetUid, targetSlot, addr);
-      else this.deliverPunch(sender, framed, targetSlot);
+      if (targetUid !== null) {
+        // Rejecting a targeted punch exits the whole branch: no delivery, **and no replay / no
+        // resolve for the bind that just happened**. That is not an oversight in the reference
+        // -- it is a plain `continue` inside the else-branch, before the `if newly_bound` block
+        // (`emu_server.py:990-1000`) -- and the difference is observable: a peer whose cached
+        // punch would have been replayed never receives it, which is what the fuzz found
+        // (rnd0572: TS played a cached punch the oracle withheld).
+        //
+        // Reproducing the ordering faithfully means the bind above still moved the endpoint;
+        // only the two follow-ups are skipped.
+        rejected = !this.routeTargetedPunch(sender, framed, targetUid, targetSlot, addr);
+      } else this.deliverPunch(sender, framed, targetSlot);
     }
+    // A rejected targeted punch exits before the replay/resolve follow-ups, exactly as the
+    // reference's `continue` does -- but only when it took the else-branch. A punch that was
+    // *committed* from the cache never validates a token at all, so it always replays.
+    if (rejected) return;
     if (newlyBound) {
       this.replayPunchesTo(sender, addr);
-      this.resolvePending(addr.ip);
+      this.resolvePending(addr.ip, senderRoom);
     }
   }
 
@@ -538,10 +571,10 @@ export class MtudpRelay {
     targetUid: number,
     targetSlot: number,
     addr: Endpoint,
-  ): void {
+  ): boolean {
     if (!this.validTarget(sender, targetUid)) {
       this.drop(`punch with bad target uid ${targetUid}`, addr);
-      return;
+      return false;
     }
     let cache = this.lastPunch.get(sender.uid);
     if (cache === undefined) {
@@ -550,6 +583,7 @@ export class MtudpRelay {
     }
     cache.set(targetSlot, framed);
     this.forwardFramed(sender, framed, targetUid);
+    return true;
   }
 
   private handleAction(inner: Uint8Array, addr: Endpoint, senderUid: number | null, targetUid: number | null): void {
@@ -572,7 +606,12 @@ export class MtudpRelay {
       this.drop(`action with bad target uid ${targetUid}`, addr);
       return;
     }
-    this.bindIfUnbound(sender, addr);
+    const room = this.roomOf(sender);
+    if (room === null) {
+      this.drop(`action from a member in no started room (slot ${sender.slot})`, addr);
+      return;
+    }
+    this.bindIfUnbound(sender, addr, room);
     this.trackPosition(sender, inner);
     this.forward(sender, inner, targetUid);
   }
@@ -638,14 +677,14 @@ export class MtudpRelay {
    * frame that moves the endpoint. Skipping it on the rebind path silently dropped that punch
    * -- the client's hole punch for this round simply never arrived, with no drop log (§136).
    */
-  private bindIfUnbound(member: RelayMember, addr: Endpoint): void {
+  private bindIfUnbound(member: RelayMember, addr: Endpoint, room: RelayRoom): void {
     const newlyBound = member.udpAddr === null;
     if (!newlyBound && MtudpRelay.key(member.udpAddr!) === MtudpRelay.key(addr)) return;
     this.bind(member, addr);
     this.commitPunches(member, addr);
     if (!newlyBound) return;
     this.replayPunchesTo(member, addr);
-    this.resolvePending(addr.ip);
+    this.resolvePending(addr.ip, room);
   }
 
   /**
@@ -713,25 +752,61 @@ export class MtudpRelay {
   }
 
   /**
-   * Retry every cached endpoint on an IP after one of them binds.
+   * Cascade complement elimination after a bind shrinks the unbound same-IP pool.
    *
-   * Each bind removes a candidate from the unbound pool, so endpoints that were ambiguous a
-   * moment ago may now resolve uniquely. Looping is required because one resolution can make
-   * the next one decidable.
+   * Deliberately **not** implemented by re-running `findSender` over the cached addresses. That
+   * is the natural way to phrase it, but it is a different algorithm with observable
+   * differences, and it also does not terminate: `findSender` answers from three sources, and
+   * two of them (an already-bound endpoint at that address, a member on that IP) are
+   * independent of the unbound pool, so "the lookup returned somebody" is true forever once
+   * every cached address matches something. One datagram from an already-bound address then
+   * spun inside `receive()` and the event loop never ran again.
+   *
+   * The reference states it directly (`emu_server.py:862-880`): take the members of *this room*
+   * that are still unbound on *this IP*; if none, stop. For each cached endpoint on that IP,
+   * the sender is decidable exactly when the peers it did **not** punch -- `punches` is keyed
+   * by *target* slot -- has a single candidate left. Bind that one, commit its punches, replay
+   * the ones others cached for it, recompute the unbound pool, and go round again.
+   *
+   * The unbound pool shrinking is what guarantees termination: each outer pass either binds a
+   * member (irreversible) or exits.
+   *
+   * Note the bind here deliberately bypasses `bindIfUnbound`: the reference's `_resolve_pending`
+   * does the commit and the replay itself (`:875-878`) rather than going through the normal bind
+   * path, so reusing `bindIfUnbound` would double-replay. It must still go through `bind()`,
+   * though -- that is what keeps the `boundByAddr` index consistent, and an index miss here
+   * silently disabled the already-bound fast path for every cascaded bind (the frame that
+   * arrives from a cascaded endpoint would then be attributed all over again).
    */
-  private resolvePending(ip: string): void {
+  private resolvePending(ip: string, room: RelayRoom): void {
     let progressed = true;
     while (progressed) {
       progressed = false;
+      let unbound = MtudpRelay.unboundOn(room, ip);
+      if (unbound.length === 0) return;
       for (const key of [...this.pendingPunch.keys()]) {
-        if (!key.startsWith(`${ip}:`)) continue;
         const addr = MtudpRelay.parseKey(key);
-        const sender = this.findSender(addr, null, null);
-        if (sender === null) continue;
-        this.bindIfUnbound(sender, addr);
+        if (addr.ip !== ip) continue;
+        const punches = this.pendingPunch.get(key)!;
+        const possible = unbound.filter((m) => !punches.has(m.slot));
+        if (possible.length !== 1) continue;
+        const sender = possible[0]!;
+        this.bind(sender, addr);
+        this.commitPunches(sender, addr);
+        this.replayPunchesTo(sender, addr);
         progressed = true;
+        unbound = MtudpRelay.unboundOn(room, ip);
       }
     }
+  }
+
+  /** Members of `room` on `ip` that have not bound yet, in the reference's iteration order. */
+  private static unboundOn(room: RelayRoom, ip: string): RelayMember[] {
+    const out: RelayMember[] = [];
+    for (const member of room.members.values()) {
+      if (member.udpAddr === null && member.peerIp === ip) out.push(member);
+    }
+    return out;
   }
 
   private static parseKey(key: string): Endpoint {
