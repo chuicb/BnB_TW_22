@@ -755,6 +755,37 @@ describe('relay attribution', () => {
     expect([a.udpAddr, b.udpAddr, c.udpAddr]).toEqual([null, null, null]);
   });
 
+  /**
+   * Pruning drops what this member *cached*, not what others cached *for* it.
+   *
+   * `prune_endpoint_state` pops `last_punch[member.uid]` -- the punches this member sent and
+   * that have not been deliverable yet -- and nothing else. A punch another member sent *at* this
+   * slot (`last_punch[other][thisSlot]`) survives, because it is the other member's state and the
+   * rebinding member still needs to receive it. Clearing the whole `lastPunch` map would pass any
+   * test that only looks at the binding, and would silently lose a hole punch on every rebind.
+   */
+  test('pruning drops the member\'s own cached punches, not the ones cached for it', () => {
+    const h = harness();
+    const a = h.addMember(1011, 0, '10.0.0.1');
+    const b = h.addMember(1022, 1, '10.0.0.1');
+    h.start();
+
+    // :5001 punches slot 1 while slot 1 is unbound, so the punch is held for b's arrival.
+    h.relay.receive(punch(1), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+    expect(b.udpAddr).toBeNull();
+
+    // Pruning b must not discard the punch a cached for b.
+    h.relay.pruneMember(b);
+    h.sent.length = 0;
+    // b arrives from :5002; the held punch must now be replayed to it.
+    h.relay.receive(action(1, 0x2a), ep(5002));
+    expect(b.udpAddr).toEqual(ep(5002));
+    // At least one datagram reaches b: that is the held punch being replayed. (The action itself
+    // also goes out, which is why this is `toContain` rather than an exact list.)
+    expect(h.sent.map((x) => x.to)).toContainEqual(ep(5002));
+  });
+
   test('malformed datagrams are dropped whole and counted', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');
