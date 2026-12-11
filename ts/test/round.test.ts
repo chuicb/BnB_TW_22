@@ -1623,6 +1623,33 @@ describe('playersOn', () => {
     expect(g.playersOn(a.row, a.col, 0)).toBe(false);
   });
 
+  /**
+   * A departed player occupies nothing, and leaving is a *different* event from dying.
+   *
+   * The reference keeps two filters in `occupied_by_player` -- `s in dead_slots` and
+   * `s not in members` -- and TS has neither as a set: death sets `alive = false`, and leaving
+   * deletes the entry from `players` (`releaseSlot`, matching `leave_room` L4752). Both filters
+   * therefore have to collapse into `alive`, and they do only as long as `players` never holds a
+   * slot that is not a member. This pins both halves so a future "keep the player around for the
+   * scoreboard" change cannot silently make a ghost keep blocking a cell.
+   */
+  test('leaving is not the same as dying, and neither occupies a cell', () => {
+    const g = round([0, 1]);
+    const a = g.players.get(0)!;
+    const b = g.players.get(1)!;
+    const cell = { row: a.row, col: a.col };
+    // Dying keeps the entry but stops it counting.
+    b.row = cell.row;
+    b.col = cell.col;
+    b.alive = false;
+    expect(g.players.has(b.slot)).toBe(true);
+    expect(g.playersOn(cell.row, cell.col, a.slot)).toBe(false);
+    // Leaving removes the entry entirely.
+    g.releaseSlot(b.slot);
+    expect(g.players.has(b.slot)).toBe(false);
+    expect(g.playersOn(cell.row, cell.col, a.slot)).toBe(false);
+  });
+
   test('a dead player occupies nothing', () => {
     const g = round([0]);
     const a = g.players.get(0)!;
