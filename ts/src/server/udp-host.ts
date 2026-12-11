@@ -85,8 +85,15 @@ export class UdpRelayHost {
       port: this.opts.port,
       socket: {
         data: (_socket, data, port, address) => {
-          // Copy out of the reused receive buffer: the relay may keep a reference and the
-          // buffer is overwritten by the next datagram.
+          // A datagram can still be delivered after `stop()`, because close() only asks the
+          // kernel to stop and the callback is already queued. Relaying it then feeds a
+          // torn-down server: room lookups fail, and anything the relay writes goes out of a
+          // socket the caller believes is gone. The reference has the same guard for the same
+          // reason (`emu_server.py:903-904`: `if self.transport is None: return`).
+          //
+          // The payload is copied out of the reused receive buffer: the relay may keep a
+          // reference and the buffer is overwritten by the next datagram.
+          if (this.socket === null) return;
           this.relay.receive(new Uint8Array(data), { ip: normalizePeerIp(address), port });
         },
         // `error` is typed as `Error` but is not guaranteed: Bun reports some socket failures

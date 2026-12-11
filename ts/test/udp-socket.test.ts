@@ -127,4 +127,59 @@ describe('UDP relay over real sockets', () => {
     await relay.start();
     expect(relay.stats.received).toBe(0);
   });
+
+  test('a datagram that arrives after stop is not relayed', async () => {
+    // `close()` asks the kernel to stop; a callback already queued is still delivered. Relaying
+    // it then feeds a torn-down host -- room lookups fail and writes go out of a socket the
+    // caller believes is gone. The reference guards with `if self.transport is None: return`
+    // (`emu_server.py:903-904`), and Bun gives no ordering guarantee that makes it moot.
+    //
+    // The fake factory is what makes this testable at all: with a real socket there is nothing
+    // to fire after `stop()`, which is how the previous version of this test managed to assert
+    // nothing and still pass.
+    // Two members on one IP, so a punch from 127.0.0.1:4000 has somewhere to bind.
+    const room: RelayRoom = {
+      roomNo: 0,
+      started: true,
+      members: new Map<number, RelayMember>([
+        [0, { uid: 1001, slot: 0, peerIp: '127.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false }],
+        [1, { uid: 1002, slot: 1, peerIp: '127.0.0.2', udpAddr: null, udpTimeouts: 0, udpFallback: false }],
+      ]),
+    };
+    let deliver: ((data: Uint8Array, port: number, address: string) => void) | null = null;
+    const fake = {
+      port: 40000,
+      send: () => {},
+      close: () => {},
+    };
+    const host = new UdpRelayHost({ port: 0, host: '127.0.0.1', relayRooms: () => [room] },
+      async (init) => {
+        deliver = (data, port, address) =>
+          init.socket.data(fake as never, data as never, port, address);
+        return fake as never;
+      });
+    hosts.push(host);
+    await host.start();
+    expect(deliver).not.toBeNull();
+
+    // A punch that WOULD bind member 0 if it were processed.
+    host.stop();
+    deliver!(udpEncodeFrame(new Uint8Array([0, 1, 1])), 4000, '127.0.0.1');
+    expect(room.members.get(0)!.udpAddr).toBeNull();
+    expect(host.stats.received).toBe(0);
+
+    // Positive control: the same callback *before* stop does relay, so the guard is about
+    // ordering rather than about this fixture being inert.
+    const host2 = new UdpRelayHost({ port: 0, host: '127.0.0.1', relayRooms: () => [room] },
+      async (init) => {
+        deliver = (data, port, address) =>
+          init.socket.data(fake as never, data as never, port, address);
+        return fake as never;
+      });
+    hosts.push(host2);
+    await host2.start();
+    deliver!(udpEncodeFrame(new Uint8Array([0, 1, 1])), 4001, '127.0.0.1');
+    expect(host2.stats.received).toBe(1);
+  });
+
 });
