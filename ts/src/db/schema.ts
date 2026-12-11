@@ -43,9 +43,24 @@ CREATE TABLE IF NOT EXISTS cash_items (
 );`;
 
 /**
- * Rooms live in memory while the server runs; this table exists so a crash leaves enough
- * state to explain what was open, and so the lobby directory can page deterministically.
- * Only the persisted columns are here -- bombs, timers and sessions are process state.
+ * Rooms live in memory while the server runs.
+ *
+ * This table's comment used to claim two purposes, and only one of them was ever true:
+ *
+ *   "so a crash leaves enough state to explain what was open, and so the lobby directory can
+ *    page deterministically"
+ *
+ * The second half was false. `roomPage` sorts `lobby.directory(...)` in memory
+ * (`room.ts:322`, by `roomNo`) and never reads this table -- so the deterministic paging
+ * guarantee comes from that sort, not from SQLite. Nothing wrote to or read from this table at
+ * all: it was created by `openDatabase` and then untouched. §134.
+ *
+ * Kept, with the false claim removed, because the first half is a real property and it is the
+ * one an operator would want after a crash: the room directory is rebuilt from scratch on
+ * startup anyway (`rooms` is not consulted), so this table is evidence, not state. A row is
+ * written when a room is created and marked closed when it is destroyed; nothing reads it back.
+ *
+ * Only what survives a restart is here -- bombs, timers and sessions are process state.
  */
 const ROOMS = `
 CREATE TABLE IF NOT EXISTS rooms (

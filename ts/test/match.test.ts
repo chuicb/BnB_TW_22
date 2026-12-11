@@ -860,6 +860,38 @@ describe('C->S 113 / S->C 144 over the wire', () => {
     guest.end();
   });
 
+  test('a decided round writes one round_log row, and it names the winner', async () => {
+    // §134: `round_log` and `rooms` were declared in schema.ts and nothing wrote to them. The
+    // store methods are unit-tested, but a store method nobody calls is the same defect one
+    // level up -- `recordRoundResult`'s wiring had no test at all. This is the wiring: a real
+    // round, ended through the real path, leaves a row.
+    const { chief, guest, room } = await twoUp('audit');
+    const games = server!.channelDispatcher.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, { alive: boolean }>; effectiveTeam(s: number): number } | null;
+    };
+    const round = games.roundOf(room)!;
+    // Kill everyone but slot 0, so the round is decided with a nameable winner.
+    for (const [slot, p] of round.players) if (slot !== 0) p.alive = false;
+    const w = (round as unknown as { winner(): number | null }).winner();
+    games.finishRound(room, w);
+
+    // The row is written synchronously inside recordRoundResult, before the round tears down,
+    // so it is already there once finishRound returns.
+    const db = (server as unknown as { db: { query: (sql: string) => { all: (a: number) => Array<{ room_id: number; winners: string; team_mode: number }> } } }).db;
+    const rows = db
+      .query('SELECT room_id, winners, team_mode FROM round_log WHERE room_id = ? ORDER BY id')
+      .all(room.roomId) as Array<{ room_id: number; winners: string; team_mode: number }>;
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.room_id).toBe(room.roomId);
+    // The winner's slot is in the list. FFA here, so membership decides -- the reference's
+    // `won = s in alive`, not `team == winner`.
+    expect(rows[0]!.winners.split(',')).toContain('0');
+    expect(rows[0]!.team_mode).toBe(0);
+    chief.end();
+    guest.end();
+  });
+
   test('a mutual wipeout settles as a draw with no result credited', async () => {
     // Both players dead is a decided round with no winner. `winner()` returns DRAW (-1), which is
     // NOT null, so finishRound takes the delayed path and records a result where nobody is

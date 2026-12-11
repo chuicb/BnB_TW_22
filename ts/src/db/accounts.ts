@@ -138,6 +138,61 @@ export class AccountStore {
   }
 
   /**
+   * Record that a room opened.
+   *
+   * Evidence, not state: nothing reads `rooms` back. The lobby directory is rebuilt in memory at
+   * startup (`room.ts:322` sorts its own map by `roomNo`), so this row exists to answer "what was
+   * open when it crashed" and for nothing else. §134 found the table created and never touched,
+   * behind a comment claiming it made lobby paging deterministic -- which was false, because
+   * the paging sort never consults SQLite.
+   */
+  logRoomOpened(entry: {
+    roomId: number;
+    roomNo: number;
+    title: string;
+    world: number;
+    channel: number;
+    mapId: number;
+    mode: number;
+  }): void {
+    this.db.run(
+      `INSERT INTO rooms (room_id, room_no, title, chief_uid, world, channel, map_id, mode)
+       VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+      [entry.roomId, entry.roomNo, entry.title, entry.world, entry.channel, entry.mapId, entry.mode],
+    );
+  }
+
+  /** Mark a room closed. An UPDATE, so a room with no open row stays absent. */
+  logRoomClosed(roomId: number): void {
+    this.db.run('UPDATE rooms SET closed = 1 WHERE room_id = ?', [roomId]);
+  }
+
+  /**
+   * Append one completed-round record.
+   *
+   * The reference has no equivalent: its `_check_round_outcome` decides the round and
+   * immediately forgets it, keeping only the per-account totals that `applyRound` writes. That
+   * answers "how many wins does this player have" and not "what happened in the round that
+   * ended at 22:40", which is the question an audit trail exists for.
+   *
+   * `winners` is a comma-separated slot list because a team win credits several slots and the
+   * table is a log, not a join target.
+   */
+  logRound(entry: {
+    roomId: number;
+    mapId: number;
+    teamMode: boolean;
+    outcome: string;
+    winners: readonly number[];
+  }): void {
+    this.db.run(
+      `INSERT INTO round_log (room_id, map_id, team_mode, outcome, winners)
+       VALUES (?, ?, ?, ?, ?)`,
+      [entry.roomId, entry.mapId, entry.teamMode ? 1 : 0, entry.outcome, entry.winners.join(',')],
+    );
+  }
+
+  /**
    * Write one cash item's remaining count back to the account.
    *
    * A count of zero deletes the row rather than storing a zero: the reference's loadout filter

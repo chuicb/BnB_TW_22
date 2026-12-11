@@ -724,6 +724,69 @@ def section_duplicate_formulas() -> list[str]:
     return out
 
 
+def section_unused_tables() -> list[str]:
+    """Tables declared in ts/src/db/schema.ts that no code outside the schema ever touches.
+
+    §134's finding. `rooms` and `round_log` were created by `openDatabase` and then never
+    written or read by anything -- no INSERT, no SELECT, no test. A table nothing touches is not
+    a feature that works; its correctness is unknown rather than verified, and the comment above
+    it described a purpose (deterministic lobby paging) that was performed by an in-memory sort
+    instead.
+
+    The scan is textual on purpose: it looks for the table name as a whole word in any ts/src
+    file other than schema.ts, and for ts/test. A table name appearing nowhere is a table with
+    no producer and no consumer. Renaming the identifier to match is the fix, or deleting it.
+    """
+    schema = (ROOT / "ts/src/db/schema.ts")
+    if not schema.exists():
+        return ["ts/src/db/schema.ts is missing; cannot enumerate tables"]
+    text = schema.read_text(encoding="utf-8")
+    names = sorted(set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", text)))
+    if not names:
+        return []
+
+    # Production and test code are counted separately, and the production half is what decides.
+    # A table named only in a test is worse than an unused table: the test asserts rows exist
+    # that no production path ever writes, so it passes while proving nothing. §134's first
+    # version joined both blobs and reported nothing when the writers were deleted, because
+    # db.test.ts's own SELECT still named the table.
+    prod: list[str] = []
+    for f in sorted((ROOT / "ts/src").rglob("*.ts")):
+        if f.name == "schema.ts":
+            continue
+        prod.append(f.read_text(encoding="utf-8"))
+    prod_blob = "\n".join(prod)
+
+    test_blob = ""
+    tests_dir = ROOT / "ts/test"
+    if tests_dir.is_dir():
+        test_blob = "\n".join(f.read_text(encoding="utf-8") for f in sorted(tests_dir.glob("*.ts")))
+
+    def sql_use(blob: str, table: str) -> bool:
+        """True when `table` appears in an SQL position, not just as an English word.
+
+        A bare-word match is useless here and produced the §134 false negative: `rooms` occurs
+        twelve times in room.ts and once in assets.ts purely as prose ("across rooms", "the
+        rooms a world holds"). Deleting every writer still left the word all over the tree, so
+        the check reported nothing. The table name only counts next to a statement keyword.
+        """
+        t = re.escape(table)
+        return bool(
+            re.search(rf"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|FROM|DELETE\s+FROM|JOIN)\s+{t}\b", blob, re.I)
+        )
+
+    out: list[str] = []
+    for name in names:
+        in_prod = sql_use(prod_blob, name)
+        in_test = sql_use(test_blob, name)
+        if not in_prod:
+            where = "only tests query it" if in_test else "nothing queries it"
+            out.append(
+                f"table {name} is created by schema.ts but no production code writes or reads it ({where})"
+            )
+    return out
+
+
 SECTIONS = {
     "stale-maps": section_stale_maps,
     "phase-gates": section_phase_gates,
@@ -740,6 +803,7 @@ SECTIONS = {
     "phantom-test-refs": section_phantom_test_refs,
     "dead-constants": section_dead_constants,
     "duplicate-formulas": section_duplicate_formulas,
+    "unused-tables": section_unused_tables,
 }
 
 

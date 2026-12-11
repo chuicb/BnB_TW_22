@@ -168,6 +168,18 @@ export interface ChannelConfig {
     name: string,
   ) => { isTeam: boolean; teamCount: number; spawns: number } | undefined;
   /**
+   * Called once for each room that actually opens (not for a refused create).
+   *
+   * The `rooms` table in `schema.ts` declares that a row is written when a room opens and
+   * closed when it is destroyed, and until §134 nothing wrote either. This is the create half.
+   * Optional, like `mapByName`, because the dispatcher must stay usable without a database --
+   * the reference has no persistence at all, and a test that does not care about the audit
+   * table should not have to provide one.
+   */
+  readonly onRoomOpened?: (room: { roomId: number; roomNo: number; title: string }) => void;
+  /** The close half. Both destroy paths call `broadcastRoomRemove`, so this fires exactly once. */
+  readonly onRoomClosed?: (roomId: number) => void;
+  /**
    * Per-channel status words for S->C 12, indexed by channel.
    *
    * Only the low byte is compared (sub_59DBD9). 128 is special: the client then writes an extra
@@ -1466,6 +1478,9 @@ export class ChannelDispatcher implements Dispatcher {
       return null;
     }
     session.phase = 'prepare';
+    // Audit trail only: the lobby directory is rebuilt in memory at startup and never reads this
+    // back, so a failure here must not stop the room from opening.
+    this.cfg.onRoomOpened?.({ roomId: room.roomId, roomNo: room.roomNo, title: room.title });
     this.log(`[${session.peer}] created room id=${room.roomId} roomNo=${room.roomNo}`);
     roomCreateResult(session, room);
     // S->C 82 (the upsert) is what *adds* the row to every other lobby user's directory. The
@@ -2062,6 +2077,10 @@ export class ChannelDispatcher implements Dispatcher {
   }
 
   private broadcastRoomRemove(roomNo: number, roomId: number): void {
+    // Both destroy paths funnel through here, so this is the one place that has to mark the
+    // audit row closed. It runs before the viewer loop so a throw in the loop cannot leave the
+    // row saying the room is still open.
+    this.cfg.onRoomClosed?.(roomId);
     for (const s of this.sessions) {
       if (s.closed || !s.lobbyReady) continue;
       // Lobby viewers only, exactly like `broadcastRoomUpdate`: a player already seated in a room

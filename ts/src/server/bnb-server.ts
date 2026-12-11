@@ -305,6 +305,25 @@ export class BnbServer {
       },
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
+      // Audit rows for the `rooms` table. The table's own comment used to claim two purposes and
+      // only one was ever true; §134 wired both halves up. Nothing reads these back -- the
+      // lobby directory sorts in memory -- so they are evidence for an operator after a crash
+      // and are deliberately fire-and-forget on the gameplay path.
+      onRoomOpened: (room) => {
+        this.accounts.logRoomOpened({
+          roomId: room.roomId,
+          roomNo: room.roomNo,
+          title: room.title,
+          // The audit row records the map, not the world/channel: those are per-session and the
+          // room can be listed before a channel is chosen. 0 means "not yet known" rather than
+          // a real world -- a distinction the operator reading this table needs.
+          world: 0,
+          channel: 0,
+          mapId: defaultMap.id,
+          mode: 0,
+        });
+      },
+      onRoomClosed: (roomId) => this.accounts.logRoomClosed(roomId),
       ...(lobbyResources === undefined ? {} : { lobbyResources }),
       ...(cfg.channelStatuses === undefined ? {} : { channelStatuses: cfg.channelStatuses }),
       ...(mapNameById === undefined ? {} : { mapNameById }),
@@ -403,6 +422,21 @@ export class BnbServer {
         recordRoundResult: (room, round, winner) => {
           const alive = new Set(round.aliveSlots());
           const teamMode = round.teamMode;
+          // One audit row per decided round, before the per-account loop: the row records what
+          // the round *was*, and the loop below records what it paid each player. Written
+          // first so a failure mid-loop still leaves evidence the round happened. §134 --
+          // `round_log` existed in the schema and nothing ever wrote to it.
+          const winners = [...room.all()]
+            .filter((m) => (teamMode ? round.effectiveTeam(m.slot) === winner : alive.has(m.slot)))
+            .map((m) => m.slot)
+            .sort((a, b) => a - b);
+          this.accounts.logRound({
+            roomId: room.roomId,
+            mapId: room.mapId,
+            teamMode,
+            outcome: teamMode ? `team:${winner}` : `ffa:${winner}`,
+            winners,
+          });
           for (const m of room.all()) {
             const account = m.session.account;
             if (account === '') continue;

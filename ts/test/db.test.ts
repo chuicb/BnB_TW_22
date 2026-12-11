@@ -213,3 +213,70 @@ describe('pruning', () => {
     expect(store.get('acct0')).toBeNull();
   });
 });
+
+describe('the audit tables are written, not just declared', () => {
+  /**
+   * §134: `rooms` and `round_log` were created by `openDatabase` and then never written by
+   * anything, and no test asserted they existed. A table nothing touches is not a feature that
+   * works — its correctness is unknown, not verified. These assert the two writers.
+   */
+  test('a room can be logged open and then closed', () => {
+    store.logRoomOpened({ roomId: 7, roomNo: 3, title: 'T', world: 1, channel: 0, mapId: 298, mode: 0 });
+    const row = db.query<{ room_no: number; title: string; closed: number }, [number]>(
+      'SELECT room_no, title, closed FROM rooms WHERE room_id = ?',
+    ).get(7)!;
+    expect(row.room_no).toBe(3);
+    expect(row.title).toBe('T');
+    expect(row.closed).toBe(0);
+    store.logRoomClosed(7);
+    expect(
+      db.query<{ closed: number }, [number]>('SELECT closed FROM rooms WHERE room_id = ?').get(7)!.closed,
+    ).toBe(1);
+  });
+
+  test('closing a room that was never opened is a no-op, not an insert', () => {
+    // `onRoomClosed` fires from `broadcastRoomRemove`, which both destroy paths reach. A room
+    // destroyed without an open record (a refused create, or a reopen after restart) must not
+    // conjure a row with a NULL title.
+    const before = db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM rooms').get()!.n;
+    store.logRoomClosed(999_999);
+    expect(db.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM rooms').get()!.n).toBe(before);
+  });
+
+  test('a decided round appends one round_log row carrying the winners', () => {
+    store.logRound({ roomId: 7, mapId: 298, teamMode: false, outcome: 'ffa:2', winners: [2, 5] });
+    const row = db.query<{ map_id: number; team_mode: number; outcome: string; winners: string }, []>(
+      'SELECT map_id, team_mode, outcome, winners FROM round_log ORDER BY id DESC LIMIT 1',
+    ).get()!;
+    expect(row.map_id).toBe(298);
+    expect(row.team_mode).toBe(0);
+    expect(row.outcome).toBe('ffa:2');
+    expect(row.winners).toBe('2,5'); // comma-separated slots; a team win credits several
+    // A team round records the mode, which is what distinguishes the two credit rules.
+    store.logRound({ roomId: 7, mapId: 298, teamMode: true, outcome: 'team:1', winners: [0, 1] });
+    const t = db.query<{ team_mode: number; outcome: string }, []>(
+      'SELECT team_mode, outcome FROM round_log ORDER BY id DESC LIMIT 1',
+    ).get()!;
+    expect(t.team_mode).toBe(1);
+    expect(t.outcome).toBe('team:1');
+  });
+
+  test('the schema statements are all applied by openDatabase', () => {
+    // A statement that is in SCHEMA_STATEMENTS but never run would leave a table missing and
+    // every query above would throw; this makes the failure say so directly.
+    const names = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all()
+      .map((r) => r.name);
+    for (const t of ['accounts', 'cash_items', 'rooms', 'round_log']) {
+      expect(names).toContain(t);
+    }
+    const idx = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .all()
+      .map((r) => r.name);
+    for (const i of ['idx_accounts_uid', 'idx_accounts_last_seen', 'idx_rooms_world_channel', 'idx_round_log_room']) {
+      expect(idx).toContain(i);
+    }
+  });
+});
