@@ -114,6 +114,41 @@ describe('UDP send backpressure is not silently discarded', () => {
     host.stop();
   });
 
+  test('a thrown send is counted, logged and folded into dropped', async () => {
+    // The third outcome of a send, and the only untested one. Backpressure is `false` and is
+    // covered above; a *throw* is the ICMP-unreachable / invalid-address path, which during hole
+    // punching is routine -- so it must not abort the round, but it must not vanish either, or a
+    // relay whose every send throws looks exactly like a healthy one.
+    const sent: string[] = [];
+    const logs: string[] = [];
+    const host = new UdpRelayHost(
+      { port: 0, relayRooms: () => [], log: (m: string) => logs.push(m) },
+      async () =>
+        ({
+          port: 40000,
+          send() {
+            throw new Error('EAFNOSUPPORT');
+          },
+          close() {
+            sent.push('closed');
+          },
+        }) as never,
+    );
+    await host.start();
+    const before = host.stats.dropped;
+    // Reach the private send through the host contract the relay uses.
+    (host.mtudp as unknown as { host: { sendUdp(t: { ip: string; port: number }, d: Uint8Array): void } }).host.sendUdp(
+      { ip: '10.0.0.9', port: 7000 },
+      new Uint8Array([1]),
+    );
+    expect(host.socketStats.sendFailures).toBe(1);
+    expect(host.stats.dropped).toBe(before + 1);
+    expect(logs.join('')).toContain('failed');
+    // The host survives: `stop()` still closes the socket normally.
+    host.stop();
+    expect(sent).toEqual(['closed']);
+  });
+
   test('a drain delivered after stop() is harmless', async () => {
     // The `data` half of this is covered below ("a datagram that arrives after stop is not
     // relayed"); the `drain` half was not. It is a different handler with a different failure
