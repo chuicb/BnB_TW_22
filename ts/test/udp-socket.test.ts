@@ -7,7 +7,7 @@
  * and a mistake there produces a relay that looks fine in unit tests and forwards nothing.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { UdpRelayHost, type UdpSocketInit } from '../src/server/udp-host.ts';
+import { DEFAULT_BIND_HOST, UdpRelayHost, type UdpSocketInit } from '../src/server/udp-host.ts';
 import type { RelayMember, RelayRoom } from '../src/server/mtudp.ts';
 import { UDP_TYPE, udpDecodeDatagram, udpEncodeFrame } from '../src/wire/udp.ts';
 
@@ -437,5 +437,88 @@ describe('the TCP listeners bind dual-stack', () => {
     srv.stop();
     expect(results).toEqual(['ok', 'ok']);
     expect(accepted.sort()).toEqual(['127.0.0.1', '::1']);
+  });
+});
+
+/**
+ * The wildcard the relay binds is `::`, and the comment above `DEFAULT_BIND_HOST` claims that
+ * choice is load-bearing. This measures it instead of restating it.
+ *
+ * A relay serves peers whose address family it cannot choose, so a bad wildcard is not a
+ * cosmetic preference: a `0.0.0.0` socket refuses *every* IPv6 target with EAFNOSUPPORT, which
+ * the relay's `catch` counts as a send failure and logs -- a hole punch to an IPv6 peer that
+ * looks like an unreachable peer rather than an unsupported family. `::` accepts both.
+ *
+ * The probe uses `Bun.udpSocket`, the transport the relay itself uses, rather than reaching for
+ * `node:dgram`: this project typechecks against `bun-types` only, and a stand-in would be
+ * measuring the stand-in.
+ *
+ * The assertion is on the *family* verdict, not on delivery. `ECONNREFUSED` and `ENETUNREACH`
+ * are network answers (nothing listens on port 9; 2001:db8::/32 is documentation space), so
+ * they prove the address was accepted for routing. Only EAFNOSUPPORT proves it was not.
+ */
+describe('the relay wildcard accepts both address families', () => {
+  type SendErr = { code?: string } | null | undefined;
+
+  /**
+   * Send to three targets from a socket bound to `host` and collect the verdicts.
+   *
+   * Bun's `send` for this transport returns a boolean (backpressure) and reports failures
+   * through the socket's `error` handler, so the verdicts are captured there and correlated by
+   * the error message, which names the destination.
+   */
+  const probe = async (host: string): Promise<{ codes: string }> => {
+    const seen: string[] = [];
+    const sock = await (Bun as unknown as {
+      udpSocket: (o: unknown) => Promise<{
+        port: number;
+        send(d: Uint8Array, p: number, a: string): boolean;
+        close(): void;
+      }>;
+    }).udpSocket({
+      hostname: host,
+      port: 0,
+      socket: {
+        data: () => undefined,
+        error: (_s: unknown, err: SendErr) => {
+          seen.push(err?.code ?? 'unknown');
+        },
+      },
+    });
+    try {
+      // Documentation space and a closed local port: both fail fast and locally, so the test
+      // is not waiting on a network round trip.
+      for (const ip of ['::1', '2001:db8::1']) {
+        try {
+          sock.send(new Uint8Array([1]), 9, ip);
+        } catch (err) {
+          seen.push((err as SendErr)?.code ?? 'throw');
+        }
+      }
+      // Bun reports asynchronously through `error`; give the loop time to deliver.
+      await new Promise((r) => setTimeout(r, 300));
+    } finally {
+      sock.close();
+    }
+    return { codes: seen.join(',') };
+  };
+
+  test('DEFAULT_BIND_HOST is the dual-stack wildcard', () => {
+    expect(DEFAULT_BIND_HOST).toBe('::');
+  });
+
+  test('a `::` socket is not refused IPv6 targets', async () => {
+    const r = await probe(DEFAULT_BIND_HOST);
+    expect(r.codes).not.toContain('EAFNOSUPPORT');
+    // The probe must have produced a verdict at all, or `not.toContain` above would pass on an
+    // empty list -- the shape of a test that cannot fail.
+    expect(r.codes).not.toBe('');
+  });
+
+  test('a 0.0.0.0 socket is refused them, which is why `::` is used', async () => {
+    const r = await probe('0.0.0.0');
+    expect(r.codes).toContain('EAFNOSUPPORT');
+    // Measured: both IPv6 targets are refused, not one.
+    expect(r.codes.split(',').filter((c) => c === 'EAFNOSUPPORT')).toHaveLength(2);
   });
 });
