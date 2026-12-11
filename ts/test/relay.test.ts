@@ -786,6 +786,44 @@ describe('relay attribution', () => {
     expect(h.sent.map((x) => x.to)).toContainEqual(ep(5002));
   });
 
+  /**
+   * The IP sweep is scoped to the pruned member's own peer IP.
+   *
+   * `prune_endpoint_state` drops every cached *endpoint* on `member.peer_ip`, because a slot
+   * leaving or a round ending invalidates the elimination reasoning for that address. It must
+   * stop at the IP boundary: players on other NAT addresses have their own candidate sets and
+   * their own cached punches, and clearing those would drop a hole punch that nobody asked to
+   * forget. Too-narrow and too-broad are both wrong here, so this pins the edge.
+   */
+  test('pruning one member sweeps only its own peer IP', () => {
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.1');
+    const f = h.addMember(1055, 4, '10.0.0.9');
+    const g = h.addMember(1066, 5, '10.0.0.9');
+    h.start();
+
+    // .1's :5001 punches slot 1 -> ambiguity {0}, resolves via `exclude_slot`.
+    h.relay.receive(punch(1), ep(5001, '10.0.0.1'));
+    // .9's :5001 punches slot 0 -> {4,5} stays ambiguous, so it is *cached*. This is the entry
+    // the IP sweep must not touch.
+    h.relay.receive(punch(0), ep(5001, '10.0.0.9'));
+    expect(a.udpAddr).toEqual(ep(5001, '10.0.0.1'));
+    expect([f.udpAddr, g.udpAddr]).toEqual([null, null]);
+
+    // Prune a member of .1. An unscoped sweep would also drop the cached .9 punch.
+    h.relay.pruneMember(a);
+    expect(a.udpAddr).toBeNull();
+
+    // .9's slot 4 now names itself by uid from a *new* port, which leaves {5} as the only
+    // candidate for the cached :5001. If the cache survived, slot 5 binds to :5001.
+    // `relayDatagram` builds `[myUid][peerUid][inner]` and frames the whole thing once, which is
+    // the only shape the client sends.
+    h.relay.receive(relayDatagram(1055, 0, new Uint8Array([UDP_TYPE.action, 4, 0, 0x2a])), ep(5002, '10.0.0.9'));
+    expect(f.udpAddr).toEqual(ep(5002, '10.0.0.9'));
+    expect(g.udpAddr).toEqual(ep(5001, '10.0.0.9'));
+  });
+
   test('malformed datagrams are dropped whole and counted', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');
