@@ -455,6 +455,28 @@ describe('relay attribution', () => {
     expect(c.udpAddr).toBeNull();
   });
 
+  test('every relayed frame is counted once per recipient', () => {
+    // `forwarded` exists for exactly one reason, stated at its declaration: a fan-out mistake
+    // is invisible in the reference's observable behaviour (same payload, same peer), so only a
+    // counter makes "sent twice" show up in a test instead of in a sniffer. Nothing asserted
+    // it -- deleting all three increment sites left all 883 tests green, which makes the
+    // counter's own doc-comment false.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const afterPunches = h.relay.stats.forwarded;
+    expect(afterPunches).toBeGreaterThan(0);
+
+    // One targeted action from 1001 to 1002: exactly one recipient, so exactly one increment.
+    const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 0x01, 0x2c, 0x00, 0x64]);
+    h.relay.receive(relayDatagram(1001, 1002, inner), ep(4000, '10.0.0.1'));
+    expect(h.relay.stats.forwarded).toBe(afterPunches + 1);
+    expect(h.sent.length).toBeGreaterThan(0);
+  });
+
   test('a prefix whose uid and slot disagree from a fresh endpoint is dropped', () => {
     // The 8-byte prefix carries the sender's uid; a type-1 frame carries its senderSlot. When
     // both are present they must agree -- they are two halves of one identity. Disagreement
