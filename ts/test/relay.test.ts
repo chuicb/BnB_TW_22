@@ -484,6 +484,88 @@ describe('relay attribution', () => {
     expect(h.sent.length - before).toBe(0);
   });
 
+  test('a type-0 punch shorter than 3 bytes cannot bind an endpoint', () => {
+    // The type-1 boundary above has a twin, and it was not tested: `handlePunch` reads
+    // `inner[2]` as the target slot, so a 2-byte punch has no slot at all. The reference's
+    // guard is `ptype == 0 and len(inner) >= 3` (`emu_server.py:952`), i.e. such a frame falls
+    // through to "malformed inner" and is dropped.
+    //
+    // This is not a cosmetic difference. With the guard loosened to `< 2`, the probe below
+    // *binds* the member: an undefined `inner[2]` becomes `targetSlot`, the punch is cached
+    // under it, and complement elimination then resolves the only unbound member on the IP --
+    // so a 2-byte frame whose contents the relay cannot interpret has moved a player's
+    // endpoint. Attribution must be a side effect only of frames that were understood.
+    for (const len of [1, 2]) {
+      const h = harness();
+      const a = h.addMember(1001, 0, '10.0.0.1');
+      h.addMember(1002, 1, '10.0.0.2');
+      h.start();
+      const body = new Uint8Array(len);
+      body[0] = UDP_TYPE.punch;
+      h.relay.receive(udpEncodeFrame(body), ep(4000, '10.0.0.1'));
+      expect({ len, addr: a.udpAddr }).toEqual({ len, addr: null });
+      expect({ len, drops: h.drops.length }).toEqual({ len, drops: 1 });
+      expect(h.drops[0]).toContain('short punch');
+    }
+    // 3 bytes is the boundary and does bind.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).not.toBeNull();
+  });
+
+  test('the cached-endpoint table stays bounded, as MAX_PENDING_PUNCH requires', () => {
+    // `MAX_PENDING_PUNCH = 256` is the reference's own bound (`emu_server.py:140`) and the
+    // comment above it says the oldest quarter is evicted. Nothing checked that: with the cap
+    // disabled, 400 distinct source endpoints leave 400 cached entries instead of 208.
+    //
+    // The hole this closes is an attacker, not a client -- random source ports would otherwise
+    // grow the map without bound -- so the assertion has to be on the *table*, not on any one
+    // punch being delivered.
+    const h = harness();
+    h.addMember(1001, 0, '10.9.9.9');
+    h.start();
+    const frame = punch(0);
+    for (let i = 0; i < 400; i++) {
+      h.relay.receive(frame, { ip: `10.7.${i >> 8}.${i & 255}`, port: 4000 });
+    }
+    const cached = h.relay.stats.cachedEndpoints;
+    // The bound is the assertion, not an exact figure: eviction is chunked (a quarter at a
+    // time), so the table oscillates below the cap rather than sitting on it.
+    expect(cached).toBeLessThan(256);
+    expect(cached).toBeGreaterThan(0);
+  });
+
+  test('a rebind drops the index entry for the address it left', () => {
+    // `bind` is keyed by address. When a NAT remaps a player to a new source port, the old key
+    // must go: left behind it still points at that member, so a *different* peer arriving on
+    // the vacated port is attributed to them (the spoof shape `pruneMember` exists to prevent)
+    // -- and the leak is visible without any of that, as an index that grows per remap.
+    const h = harness();
+    const a = h.addMember(111, 0, '10.0.0.1');
+    h.addMember(222, 1, '10.0.0.1');
+    h.start();
+    const prefixed = (uid: number, x: number): Uint8Array => {
+      const inner = new Uint8Array([UDP_TYPE.action, 0, 0, 0, 0, x]);
+      const raw = new Uint8Array(8 + inner.length);
+      new DataView(raw.buffer).setUint32(0, uid);
+      raw.set(inner, 8);
+      return udpEncodeFrame(raw);
+    };
+    h.relay.receive(prefixed(111, 1), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toEqual({ ip: '10.0.0.1', port: 4000 });
+    const afterBind = h.relay.stats.cachedEndpoints;
+    h.relay.receive(prefixed(111, 2), ep(5001, '10.0.0.1'));
+    expect(a.udpAddr).toEqual({ ip: '10.0.0.1', port: 5001 });
+    // The binding moved *and* the old address stopped being an index entry.
+    expect(h.relay.stats.cachedEndpoints).toBe(afterBind);
+    // Which is what stops a stranger on the vacated port from being taken for this member.
+    h.relay.receive(prefixed(999, 3), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toEqual({ ip: '10.0.0.1', port: 5001 });
+  });
+
   test('a type-1 frame shorter than 4 bytes neither binds nor forwards', () => {
     // The reference's guard is `len(inner) >= 4` (emu_server.py:1005): a frame with no opcode
     // cannot be interpreted, so it must not have side effects either (§137.4).

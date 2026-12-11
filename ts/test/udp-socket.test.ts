@@ -7,7 +7,7 @@
  * and a mistake there produces a relay that looks fine in unit tests and forwards nothing.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { UdpRelayHost } from '../src/server/udp-host.ts';
+import { UdpRelayHost, type UdpSocketInit } from '../src/server/udp-host.ts';
 import type { RelayMember, RelayRoom } from '../src/server/mtudp.ts';
 import { UDP_TYPE, udpDecodeDatagram, udpEncodeFrame } from '../src/wire/udp.ts';
 
@@ -112,6 +112,33 @@ describe('UDP send backpressure is not silently discarded', () => {
     // `dropped` is the operator-facing number and it must move: a refused send is a lost frame.
     expect(host.stats.dropped).toBe(before + 1);
     host.stop();
+  });
+
+  test('a drain delivered after stop() is harmless', async () => {
+    // The `data` half of this is covered below ("a datagram that arrives after stop is not
+    // relayed"); the `drain` half was not. It is a different handler with a different failure
+    // mode: it only bumps a counter, so a late one must be a no-op rather than a throw raised
+    // *inside* a socket callback, where it surfaces far from its cause.
+    let init: UdpSocketInit | null = null;
+    const host = new UdpRelayHost({ port: 0, relayRooms: () => [] }, (i) => {
+      init = i;
+      return Promise.resolve({
+        port: 40000,
+        send: () => true,
+        close: () => undefined,
+      });
+    });
+    await host.start();
+    const before = host.stats.received;
+    host.stop();
+    expect(init).not.toBeNull();
+    const drainSeen = host.socketStats.drainSeen;
+    const drain = init!.socket.drain;
+    expect(drain).toBeDefined();
+    expect(() => drain!(init!.socket as never)).not.toThrow();
+    // A counter, not a state change: nothing about the torn-down host moved.
+    expect(host.socketStats.drainSeen).toBeGreaterThanOrEqual(drainSeen);
+    expect(host.stats.received).toBe(before);
   });
 
   test('an accepted datagram is not counted as a drop', async () => {
