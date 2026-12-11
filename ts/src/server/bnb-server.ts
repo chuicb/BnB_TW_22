@@ -423,6 +423,11 @@ export class BnbServer {
         catalog: assets.items,
         bombers: assets.bombers,
         relay: () => (this.udp === null ? null : relayEndpoint(cfg.redirectIp, this.udp.port ?? 0)),
+        // Round start must forget every member's endpoint, not just the ones who left. The
+        // reference prunes the whole room there (`emu_server.py:4336-4341`); without it the
+        // relay keeps last match's bindings and cached punches, and the first punch of the new
+        // match is resolved against a slot set that no longer exists.
+        pruneRelay: (member) => this.udp?.mtudp.pruneMember(member),
         allowSolo: cfg.allowSolo === true,
         fuseFallbackMs: cfg.fuseFallbackMs,
         bubbleBackstopMs: cfg.bubbleBackstopMs,

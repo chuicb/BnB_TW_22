@@ -7,6 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { GameChannels } from '../src/server/game-channel.ts';
+import { GameAssets } from '../src/server/assets.ts';
 import { Lobby } from '../src/server/room.ts';
 import { Session } from '../src/server/session.ts';
 
@@ -148,5 +149,79 @@ describe('UDP timeout accounting', () => {
     a.udpFallback = true;
     expect({ a: a.udpTimeouts, b: b.udpTimeouts }).toEqual({ a: 1, b: 0 });
     expect({ a: a.udpFallback, b: b.udpFallback }).toEqual({ a: true, b: false });
+  });
+});
+
+/**
+ * Round start forgets every member's relay endpoint, not just the ones who left.
+ *
+ * The reference prunes the whole room at `start_round` (`emu_server.py:4336-4341`) and again
+ * when a member departs. TS only did the second, which leaves exactly the rooms that never
+ * lose a player -- a rematch among the same people -- holding last match's bindings. The
+ * failure is quiet: `boundByAddr` still maps the old `ip:port` to a member, so a client that
+ * comes back on a different port leaves a stale entry that its cached punches were also
+ * collected against.
+ *
+ * The room is walked *before* the load phase, at `tryStart`, because that is where the
+ * reference does it (`reset_round_state` runs before S->C 109/113/182). `startRound` would work
+ * too but is private, and the public path is what a caller actually exercises.
+ */
+describe('round start prunes relay endpoints', () => {
+  // A real map, because `tryStart` refuses a room whose map will not open (code 1) and that
+  // refusal happens *before* the prune -- a fake `MapData` would have to satisfy ~25 fields and
+  // would prove nothing the archive does not prove exactly.
+  const assets = GameAssets.open(new URL('../../', import.meta.url).pathname);
+  const realMap = () => assets.mapByName('Village00');
+
+  test('every member is pruned, not only the one who left', () => {
+    const pruned: number[] = [];
+    const games = new GameChannels({
+      loadMap: realMap,
+      catalog: assets.items,
+      bombers: assets.bombers,
+      relay: () => ({ ip: 0x7f000001, port: 9000 }),
+      log: () => {},
+      now: () => Date.now(),
+      schedule: () => ({ cancel: () => {} }),
+      pruneRelay: (m: { uid: number }) => pruned.push(m.uid),
+    } as never);
+    const lobby = new Lobby();
+    const a = new Session('channel', 'a');
+    const b = new Session('channel', 'b');
+    a.uid = 11;
+    b.uid = 22;
+    const room = lobby.create({
+      session: a, title: 't', mapId: 0, mapName: 'Village00', charId: 0, world: 0, channel: 0,
+    });
+    if (room === null) throw new Error('room cap reached');
+    room.add(b, 1, 0);
+    room.memberAt(1)!.ready = true;
+    room.memberAt(0)!.udpAddr = { ip: '10.0.0.1', port: 4000 };
+    room.memberAt(1)!.udpAddr = { ip: '10.0.0.2', port: 4001 };
+    expect(games.tryStart(a, room)).toBe(true);
+    // Both, and once each: the prune runs for the room, not for "whoever asked".
+    expect(pruned.sort((x, y) => x - y)).toEqual([11, 22]);
+  });
+
+  test('a hand-built deps without the hook still starts', () => {
+    // The hook is optional; most suites construct GameDeps by hand. Omitting it must not turn a
+    // legal start into a crash -- the cost is a stale binding, not a broken room.
+    const games = new GameChannels({
+      loadMap: realMap,
+      catalog: assets.items,
+      bombers: assets.bombers,
+      relay: () => null,
+      log: () => {},
+      now: () => Date.now(),
+      schedule: () => ({ cancel: () => {} }),
+    } as never);
+    const lobby = new Lobby();
+    const a = new Session('channel', 'a');
+    a.uid = 11;
+    const room = lobby.create({
+      session: a, title: 't', mapId: 0, mapName: 'Village00', charId: 0, world: 0, channel: 0,
+    });
+    if (room === null) throw new Error('room cap reached');
+    expect(games.tryStart(a, room, true)).toBe(true);
   });
 });

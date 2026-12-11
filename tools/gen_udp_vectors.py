@@ -224,6 +224,64 @@ def scenarios() -> dict:
                         (44, 3, "10.0.0.3")],
       _bind([(11, 0, "10.0.0.1"), (22, 1, "10.0.0.2"), (33, 2, "10.0.0.1"), (44, 3, "10.0.0.3")]))
 
+    # --- complement-elimination cascade -----------------------------------------------
+    # `_resolve_pending` (`emu_server.py:862-883`) is the one part of attribution that is a
+    # *loop*: binding one endpoint shrinks the unbound pool, which can make a second cached
+    # endpoint unambiguous, and so on. It is easy to write a version that resolves one level and
+    # stops, and the scenario that catches it needs a resolution chain, not a single step.
+    #
+    # Three members on one IP, each punching one slot so nobody is ever the unique candidate.
+    THREE_ONEIP = [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.1"), (33, 2, "10.0.0.1")]
+    S("cascade_one_ip", THREE_ONEIP, [
+        # :4000 punches slot 1 -> candidates {0,2}, ambiguous, cached.
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1)]},
+        # :4001 punches slot 2 -> candidates {0,1}, cached.
+        {"from": ("10.0.0.1", 4001), "frames": [PUNCH(2)]},
+        # :4002 punches slot 0 AND 1 -> seen {0,1}, leaving {2}; binds slot 2 and cascades.
+        {"from": ("10.0.0.1", 4002), "frames": [PUNCH(0), PUNCH(1)]},
+    ])
+    # Two of the three reveal themselves by uid, so the remaining cached endpoint becomes the
+    # unique candidate and the cascade has to reach it without any punch from its own port.
+    S("cascade_via_uid", THREE_ONEIP, [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1)]},
+        {"from": ("10.0.0.1", 4001), "frames": [P(22, 0, action_op2(1, 300, 100))]},
+        {"from": ("10.0.0.1", 4002), "frames": [P(33, 0, action_op2(2, 300, 100))]},
+    ])
+    # Four on one IP: two cached, then a bind that leaves exactly one ambiguity at a time.
+    S("cascade_four", [(11, 0, "10.0.0.1"), (22, 1, "10.0.0.1"), (33, 2, "10.0.0.1"),
+                       (44, 3, "10.0.0.1")], [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1)]},
+        {"from": ("10.0.0.1", 4001), "frames": [PUNCH(0)]},
+        {"from": ("10.0.0.1", 4002), "frames": [PUNCH(0), PUNCH(1)]},
+        {"from": ("10.0.0.1", 4003), "frames": [PUNCH(0)]},
+    ])
+    # Punching every occupied slot but one identifies the sender even with no other evidence.
+    S("cascade_exhaustive", THREE_ONEIP, [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(1), PUNCH(2)]},
+    ])
+    # A punch at a slot nobody occupies excludes nobody, so it must not resolve anything.
+    S("cascade_absent_slot", THREE_ONEIP, [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(7)]},
+        {"from": ("10.0.0.1", 4001), "frames": [PUNCH(7)]},
+    ])
+
+    # A bound endpoint that names a *different* member's slot: the reference rejects the frame
+    # at the exact-endpoint step (`emu_server.py:806-808`) rather than re-attributing it to the
+    # slot it claimed. That is what stops one member's endpoint from writing another's position.
+    S("bound_claims_other_slot", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(1, 900, 100)]},
+        {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 300, 100)]},
+    ])
+    # Same rule on the prefix path: a wrong slot next to a correct uid.
+    S("bound_prefix_bad_slot", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [P(11, 0, action_op2(1, 900, 100))]},
+    ])
+    # Punches carry no slot, so a bound endpoint is identified by address alone even when the
+    # punch addresses a slot that is its own.
+    S("bound_punch_self_slot", TWO, _bind(TWO) + [
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(0)]},
+    ])
+
     # --- positions -----------------------------------------------------------------
     S("positions", TWO, _bind(TWO) + [
         {"from": ("10.0.0.1", 4000), "frames": [action_op2(0, 300, 100)]},

@@ -804,3 +804,46 @@ describe('UDP position tracking', () => {
     expect(h.seen).toEqual([]);
   });
 });
+
+describe('the bound index cannot outlive the binding', () => {
+  /**
+   * `boundByAddr` is a TS-only cache -- the reference compares `member.udp_addr == addr` at every
+   * step (`emu_server.py:801-809`) and therefore cannot drift. Here, anything that clears
+   * `udpAddr` without telling the relay (a room reset, a settle path, a future caller of
+   * `pruneMember`) used to leave an address that still looked bound: `boundMemberAt` returned a
+   * member whose field was null, and attribution then skipped complement elimination entirely.
+   */
+  test('an entry whose member is no longer bound is dropped, not trusted', () => {
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    expect(h.relay.stats.cachedEndpoints).toBe(2);
+
+    // Something outside the relay forgets the binding. The index entry is now a lie.
+    (a as RelayMember).udpAddr = null;
+    // The next punch from that address must go through complement elimination again: with one
+    // bound member (B) and one unbound (A) on 10.0.0.1, it resolves to A rather than being
+    // attributed to the stale entry.
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toEqual({ ip: '10.0.0.1', port: 4000 });
+    expect(h.relay.stats.cachedEndpoints).toBe(2); // no duplicate entry accumulated
+  });
+
+  test('pruneMember clears the index by member, not by the nullable field', () => {
+    // The exact bug a round-start prune exposed: `settleRound` nulls `udpAddr`, so a prune that
+    // keys off that field deletes nothing.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    (a as RelayMember).udpAddr = null; // as the settle path would leave it
+    h.relay.pruneMember(a);
+    expect(h.relay.stats.cachedEndpoints).toBe(1); // only B remains
+  });
+});

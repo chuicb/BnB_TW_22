@@ -112,6 +112,16 @@ export interface RelayStats {
    * fan-out mistake show up in a test rather than in a sniffer.
    */
   readonly bytesSent: number;
+  /**
+   * Endpoints the relay is currently holding state for: bound ones plus unbound ones whose
+   * punches are cached awaiting complement elimination.
+   *
+   * `bound` is cumulative and can only go up, so it cannot answer "is anything left over from
+   * the last match". This can, and it is the only externally visible consequence of
+   * `prune_endpoint_state`, which otherwise leaves no trace: the reference just drops two dict
+   * entries (`emu_server.py:884-890`).
+   */
+  readonly cachedEndpoints: number;
 }
 
 /**
@@ -137,7 +147,7 @@ export class MtudpRelay {
   constructor(private readonly host: RelayHost) {}
 
   get stats(): RelayStats {
-    return { ...this.counters };
+    return { ...this.counters, cachedEndpoints: this.boundByAddr.size + this.pendingPunch.size };
   }
 
   /** Endpoint key. IPv4 literals only -- the client addresses peers by dotted quad. */
@@ -363,7 +373,21 @@ export class MtudpRelay {
 
   /** The member bound to this exact endpoint, ignoring any slot claim. */
   private boundMemberAt(addr: Endpoint): RelayMember | null {
-    return this.boundByAddr.get(MtudpRelay.key(addr)) ?? null;
+    const key = MtudpRelay.key(addr);
+    const member = this.boundByAddr.get(key);
+    if (member === undefined) return null;
+    // An index entry whose member is no longer bound at that address is stale: drop it and
+    // report nothing. `boundByAddr` is a TS-only cache -- the reference has no such map and
+    // compares `member.udp_addr == addr` directly (`emu_server.py:801-809`), so it cannot drift.
+    // Here, any code that clears `udpAddr` (`settleRound`, a room reset, a future `pruneMember`
+    // caller that does not also tell the relay) would otherwise leave an address that still
+    // *looks* bound: the lookup would return a member whose `udpAddr` is null, and `handlePunch`
+    // would treat the frame as attributed and skip complement elimination entirely.
+    if (member.udpAddr === null) {
+      this.boundByAddr.delete(key);
+      return null;
+    }
+    return member;
   }
 
   private receiveFrame(raw: Uint8Array, addr: Endpoint): void {
@@ -779,12 +803,21 @@ export class MtudpRelay {
     });
   }
 
-  /** Drop all cached state for a departing member, plus same-IP unbound endpoints. */
+  /**
+   * Drop all cached state for a departing member, plus same-IP unbound endpoints.
+   *
+   * Called both when a member leaves and, per the reference, for every member at round start.
+   * The index is keyed by *address*, so it must be cleaned by scanning for this member rather
+   * than by trusting `member.udpAddr`: by the time a round ends the settle path has already
+   * nulled that field, and an `if (member.udpAddr !== null)` guard then skips the delete and
+   * leaves the index entry behind -- pointing at a member that no longer claims any endpoint.
+   * The next datagram from that address was then attributed to it with `udpAddr === null`,
+   * which looks bound to `boundMemberAt` and unbound to everyone else (§137.10).
+   */
   pruneMember(member: RelayMember): void {
     this.lastPunch.delete(member.uid);
-    if (member.udpAddr !== null) {
-      this.boundByAddr.delete(MtudpRelay.key(member.udpAddr));
-      this.pendingPunch.delete(MtudpRelay.key(member.udpAddr));
+    for (const [key, entry] of [...this.boundByAddr]) {
+      if (entry === member) this.boundByAddr.delete(key);
     }
     // Every endpoint on the same IP is now less resolvable, not more: cached punches for
     // them were collected against a slot set that no longer exists.

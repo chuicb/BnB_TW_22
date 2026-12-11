@@ -230,6 +230,15 @@ export interface GameDeps {
   /** Tell the lobby directory the room's stage changed (S->C 83 mask 0x01 | 0x80). */
   broadcastRoomUpdate?: (room: Room, mask: number) => void;
   /**
+   * Drop a member's relay endpoint and everything cached against it.
+   *
+   * The reference calls `prune_endpoint_state` for every member at round start
+   * (`emu_server.py:4336-4341`) as well as on departure. Optional for the same reason as the
+   * rest: hand-built test deps. When it is absent the room simply keeps its bindings, which is
+   * what the pre-§137 code did everywhere.
+   */
+  pruneRelay?: (member: RoomMember) => void;
+  /**
    * Persist a decided round's result.
    *
    * Spec L6344 gives the numbers (win: wins+1, exp+100, lucci+50*max(1,mult), and the grade
@@ -435,6 +444,17 @@ export class GameChannels {
     const g = this.game(room);
     g.loadAcked.clear();
     g.loadRequested.clear();
+    // Drop every member's relay endpoint and its cached punches before the new match.
+    // `reset_round_state` does this for the whole room (`emu_server.py:4336-4341`), here, at the
+    // start of the load phase -- unlike `relayLinks`, which `send_round_start` clears later.
+    // The two resets are at different points on purpose: the edges describe who has been *told*
+    // to prefix traffic and are only meaningful once S->C 135 exists, while a stale endpoint is
+    // already dangerous during loading, when new punches start arriving.
+    //
+    // TS pruned only on departure, which leaves exactly the rooms that never lose a player --
+    // the normal case for a rematch among friends, which then runs a whole match with the
+    // previous match's bindings.
+    for (const m of room.all()) this.deps.pruneRelay?.(m);
     // A seed of 0 is legal for the LCG but reads as "unset" in the reference, which would
     // re-roll per client and desynchronise the drops.
     g.itemSeed = (Math.random() * 0x100000000) >>> 0 || 1;

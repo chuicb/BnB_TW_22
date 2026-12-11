@@ -20,6 +20,7 @@ import { DRAW, GRID_COLS } from '../src/game/round.ts';
 import { TYPE_ID_CP_NIDDLE, TYPE_ID_RESCUE_COIN } from '../src/game/loadout.ts';
 import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
+import { udpEncodeFrame } from '../src/wire/udp.ts';
 import { Client, loginToChannel } from './harness.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -1923,6 +1924,74 @@ describe('UDP fallback negotiation 147 / 149 / 146 / 148', () => {
     chief.end();
     guest.end();
   }, 25_000);
+
+  test('a second match does not inherit the first match UDP endpoints', async () => {
+    // A rematch among the same people is the case TS got wrong: nobody leaves, so nothing pruned
+    // the members' `udpAddr`. The old `boundByAddr` entry survives, and the first punch of match
+    // two is resolved against a binding from match one -- including any cached punch collected
+    // against a slot set that no longer exists.
+    //
+    // The prune is at `reset_round_state` (`emu_server.py:4336-4341`), so it must be observable
+    // *before* the new round's S->C 135 rather than after.
+    const ports = await startWithRelay();
+    const { cli: chief, roomNo } = await createRoom(ports, `udpr${Date.now() % 100000}`);
+    const guest = await joinRoom(ports, `udpr2${Date.now() % 100000}`, roomNo);
+    ready(guest, 1);
+    ready(chief, 0);
+    await chief.until(182);
+    await guest.until(182);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    // Bind both players the way real traffic does: through the relay, on the wire. Assigning
+    // `udpAddr` directly is not enough -- `boundByAddr` (and therefore the punch cache) is only
+    // populated by `receive`, so a test that writes the field by hand leaves the relay empty and
+    // then passes without the fix, which is exactly what the first two versions of this did.
+    const relay = server!.udp!.mtudp;
+    // A punch datagram is `[len][type, flag, targetSlot][crc8]`: 1-byte length, then the frame,
+    // then a CRC. Hand-writing those bytes twice was wrong twice (2 bytes, then a stale length),
+    // so the test uses the same encoder the relay path uses.
+    const punchDatagram = (slot: number) => udpEncodeFrame(new Uint8Array([0, 1, slot]));
+    // Both players are on 127.0.0.1 here (the harness logs in over loopback), so attribution is
+    // complement elimination: neither punch can bind until both have arrived, because with two
+    // unbound members on one IP a single punch leaves two candidates. Sending them from
+    // different *IPs* would look simpler and would never resolve anything -- that was the third
+    // wrong version of this test.
+    relay.receive(punchDatagram(1), { ip: '127.0.0.1', port: 4000 });
+    relay.receive(punchDatagram(0), { ip: '127.0.0.1', port: 4001 });
+    expect(room.memberAt(0)!.udpAddr).toEqual({ ip: '127.0.0.1', port: 4000 });
+    expect(room.memberAt(1)!.udpAddr).toEqual({ ip: '127.0.0.1', port: 4001 });
+    const afterTraffic = relay.stats.cachedEndpoints;
+    expect(afterTraffic).toBeGreaterThan(0); // there is something to prune
+
+    // End the match with both still seated, then start a second one through the real path.
+    const games = server!.channelDispatcher.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+    };
+    games.finishRound(room, 0);
+    await Bun.sleep(ROUND_END_DELAY_MS + 1200);
+    expect(room.members.size).toBe(2);
+
+    ready(guest, 1);
+    ready(chief, 0);
+    await chief.until(182);
+    await guest.until(182);
+    // Assert *before* the ack that produces S->C 135: the endpoint and its cache must already be
+    // gone when the new round's punches can arrive.
+    expect([room.memberAt(0)!.udpAddr, room.memberAt(1)!.udpAddr]).toEqual([null, null]);
+    // Nothing from match one survived: no binding, no cached punch. Compared against the count
+    // that existed *before* the round ended, because the live server's own socket also binds
+    // players as their real traffic arrives, so "0" is the wrong absolute answer.
+    expect(relay.stats.cachedEndpoints).toBe(0);
+    ackLoad(chief);
+    ackLoad(guest);
+    await chief.until(135);
+    expect([room.memberAt(0)!.udpAddr, room.memberAt(1)!.udpAddr]).toEqual([null, null]);
+    chief.end();
+    guest.end();
+  }, 30_000);
 
   test('148 is recorded and never echoed', async () => {
     // S->C 148 is an unrelated kill/result UI. Echoing this would paint a fabricated kill

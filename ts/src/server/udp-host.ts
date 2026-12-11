@@ -89,7 +89,12 @@ export class UdpRelayHost {
           // buffer is overwritten by the next datagram.
           this.relay.receive(new Uint8Array(data), { ip: normalizePeerIp(address), port });
         },
-        error: (_socket, error) => this.log(`[udp] socket error: ${error.message}`),
+        // `error` is typed as `Error` but is not guaranteed: Bun reports some socket failures
+        // with no argument at all, and `error.message` on `undefined` throws *inside the socket
+        // callback*, which surfaces as an unhandled rejection far from the real cause. A log
+        // line is the whole purpose of this handler, so it must not be the thing that crashes.
+        error: (_socket, error) =>
+          this.log(`[udp] socket error: ${(error as Error | undefined)?.message ?? 'unknown'}`),
       },
     });
     // With port 0 the OS picks the port; S->C 135 must advertise what was actually bound.
