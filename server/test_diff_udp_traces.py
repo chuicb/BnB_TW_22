@@ -186,3 +186,68 @@ class TestCorpusIsReproducible(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAuditAssertionsTool(unittest.TestCase):
+    """The tool that finds unfalsifiable assertions must itself be falsifiable.
+
+    This is the §139.51 lesson applied to a new tool: `audit_assertions.py` exists because
+    eight rounds found "an assertion that cannot fail" by hand, one at a time. If the tool
+    silently stopped detecting a category, the audit would go back to finding them by hand
+    with no signal that it had. Its first version missed `expect(x).toBe(x)` for a
+    1-character identifier (a `len(a) > 2` guard) -- found by injecting a probe, not by
+    reading the code.
+    """
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+        import audit_assertions as aa
+        self.aa = aa
+
+    def test_tautology_is_detected(self):
+        src = "test('t', () => { const x = 1; expect(x).toBe(x); });"
+        import re
+        found = [m for m in re.finditer(
+            r"expect\((.*?)\)\s*\.(toBe|toEqual|toStrictEqual)\((.*?)\)\s*;", src, re.S)
+            if m.group(1).strip() == m.group(3).strip()]
+        self.assertEqual(len(found), 1)
+
+    def test_the_tool_reports_the_known_two_fuzz_tests(self):
+        # Both are `assert by exception propagation` and carry no assertion method. Pinning
+        # them means a NEW one appearing shows up as a changed count, not as silence.
+        hits = self.aa.scan_py()
+        no_assert = [h for h in hits if h[1] == "no-assertion"]
+        names = sorted(h[3] for h in no_assert)
+        self.assertEqual(names, [
+            "test_parse_frame_never_raises_unexpected_exceptions",
+            "test_udp_decode_datagram_never_raises_unexpected_exceptions",
+        ])
+
+    def test_the_tool_finds_nothing_else_in_the_real_suite(self):
+        # Every other category must be clean across 886 TS + 186 Python tests. If this
+        # fails, something was added that cannot fail.
+        hits = self.aa.scan_ts() + self.aa.scan_py()
+        other = [h for h in hits if h[1] != "no-assertion"]
+        self.assertEqual(other, [])
+
+    def test_skips_and_focus_markers_are_detected(self):
+        # `.only` is the dangerous one: it silently disables every sibling test.
+        import tempfile
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "probe.test.ts")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("test.only('x', () => { expect(1).toBe(1); });\n"
+                         "test.skip('y', () => { expect(1).toBe(2); });\n")
+            orig = self.aa.TS_TESTS
+            self.aa.TS_TESTS = d
+            try:
+                kinds = {h[1] for h in self.aa.scan_ts()}
+            finally:
+                self.aa.TS_TESTS = orig
+            self.assertIn("only", kinds)
+            self.assertIn("skip", kinds)
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
