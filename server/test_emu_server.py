@@ -2675,6 +2675,49 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             proto.last_punch.clear()
             srv.rooms.pop(9601, None)
 
+    async def test_mtudp_only_a_round_start_slot_is_cached(self):
+        """`target_slot < 10` guards both the cache and the exclusion, and no test reached it.
+
+        Widening the threshold to 16 left all 168 Python tests green, and the same widening on
+        the TS side left its 878 green -- the guard was untested on both sides of the port, in a
+        file that is the differential's ground truth.
+
+        The boundary is visible in `pending_punch` alone, with two unbound members on one IP so
+        the frame stays ambiguous: slots 2 and 9 cache, slots 10 and 12 do not. Slots 0 and 1
+        are held by those members, so naming either excludes it and resolves the other on the
+        spot -- the exclusion working, which is why the sweep below starts at 2.
+        """
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+
+            def cached_for(target_slot):
+                proto.pending_punch.clear()
+                proto.last_punch.clear()
+                room = emu.Room(room_id=9003, room_no=0, title="t", chief_uid=1, map_id=298)
+                room.started = True
+                for uid, slot in ((11, 0), (22, 1)):
+                    sess = emu.Session(None, f"10.0.0.1:{4000 + slot}")
+                    sess.uid, sess.slot = uid, slot
+                    sess.nick = f"u{uid}"
+                    sess.udp_addr = None
+                    sess.room_id, sess.phase = room.room_id, "game"
+                    room.members[slot] = sess
+                srv.rooms[9003] = room
+                proto.datagram_received(
+                    bc.udp_encode_frame(bytes((0, 1, target_slot))), ("10.0.0.1", 5000))
+                return len(proto.pending_punch)
+
+            try:
+                self.assertGreater(cached_for(2), 0)
+                self.assertGreater(cached_for(9), 0)
+                self.assertEqual(cached_for(10), 0)
+                self.assertEqual(cached_for(12), 0)
+            finally:
+                proto.pending_punch.clear()
+                proto.last_punch.clear()
+                srv.rooms.pop(9003, None)
+
     async def test_mtudp_prune_drops_cached_state_it_owns(self):
         """`prune_endpoint_state` must drop three things, and only `last_punch` was covered.
 

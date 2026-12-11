@@ -8,6 +8,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { MtudpRelay, type Endpoint, type RelayMember, type RelayRoom } from '../src/server/mtudp.ts';
+import { ROUND_START_CANDIDATES } from '../src/server/packets.ts';
 import { UDP_TYPE, udpDecodeDatagram, udpEncodeFrame } from '../src/wire/udp.ts';
 
 interface Harness {
@@ -555,6 +556,40 @@ describe('relay attribution', () => {
     h.start();
     h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
     expect(a.udpAddr).not.toBeNull();
+  });
+
+  test('only a punch that names a round-start slot is cached and excluded', () => {
+    // `targetSlot < ROUND_START_CANDIDATES` (10) guards two things at once: whether an
+    // unambiguous punch is cached, and whether its slot is excluded from that endpoint's own
+    // complement-elimination candidate set. Both sides of the port had this untested --
+    // widening the threshold by 6 left all 878 TS tests and all 168 Python tests green.
+    //
+    // The boundary is visible in the cache alone, with two unbound members on the IP so the
+    // frame stays ambiguous and nothing binds. Slots 0 and 1 are deliberately not tested: both
+    // are held by these members, so naming either excludes it and leaves the other as the sole
+    // candidate -- it binds on the spot instead of caching. That is the exclusion working, not a
+    // counterexample, and it is why the boundary below starts at 2.
+    //
+    //   slot 5, 9 (< 10)  -> cached
+    //   slot 10, 12 (>= 10) -> not cached
+    //
+    // ROUND_START_CANDIDATES is the reference's own 10 (`emu_server.py:967`); it is the number
+    // of slots a round reassigns at start, so a punch naming anything outside that table cannot
+    // be talking about this round's peers.
+    const cachedFor = (targetSlot: number): string[] => {
+      const h = harness();
+      h.addMember(1001, 0, '10.0.0.1');
+      h.addMember(1002, 1, '10.0.0.1');
+      h.start();
+      h.relay.receive(punch(targetSlot), ep(5000));
+      return Object.keys(h.relay.caches.pending);
+    };
+    expect(ROUND_START_CANDIDATES).toBe(10);
+    expect(cachedFor(2)).not.toHaveLength(0);
+    expect(cachedFor(9)).not.toHaveLength(0);
+    // One past the table: nothing cached. A `<=`/off-by-one or a widened threshold flips this.
+    expect(cachedFor(10)).toHaveLength(0);
+    expect(cachedFor(12)).toHaveLength(0);
   });
 
   test('the cached-endpoint table stays bounded, as MAX_PENDING_PUNCH requires', () => {
