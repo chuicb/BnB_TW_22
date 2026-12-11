@@ -126,13 +126,28 @@ export class MtudpRelay {
    * no trustworthy sender, and guessing would deliver someone's input to the wrong player.
    */
   private findBound(addr: Endpoint, senderSlot: number | null): RelayMember | null {
+    return this.lookupBound(addr, senderSlot).member;
+  }
+
+  /**
+   * Bound-member lookup that distinguishes "no member" from "spoof rejected".
+   *
+   * The distinction is load-bearing. `findBound` returning null used to mean "unbound", and
+   * `findSender` responded by trying the next attribution path -- so a frame from an
+   * already-bound endpoint that claimed *another* member's slot was logged as a spoof and
+   * then attributed to the member whose slot it claimed, binding the attacker's endpoint to
+   * the victim. Reproduced: alice bound on 10.0.0.1:4000 sent a type-1 frame naming carol's
+   * slot 2, and carol ended up with `udpAddr = 10.0.0.1:4000`. A spoof rejection must be
+   * terminal, which is what the reference's `return None, None` does (`emu_server.py:794`).
+   */
+  private lookupBound(
+    addr: Endpoint,
+    senderSlot: number | null,
+  ): { member: RelayMember | null; spoofed: boolean } {
     const bound = this.boundByAddr.get(MtudpRelay.key(addr));
-    if (bound === undefined) return null;
-    if (senderSlot !== null && bound.slot !== senderSlot) {
-      this.host.onDrop?.(`spoofed slot ${senderSlot} from bound slot ${bound.slot}`, addr);
-      return null;
-    }
-    return bound;
+    if (bound === undefined) return { member: null, spoofed: false };
+    if (senderSlot !== null && bound.slot !== senderSlot) return { member: null, spoofed: true };
+    return { member: bound, spoofed: false };
   }
 
   /**
@@ -146,9 +161,15 @@ export class MtudpRelay {
     senderUid: number | null,
     excludeSlot: number | null = null,
   ): RelayMember | null {
-    // 1) already bound
-    const bound = this.findBound(addr, senderSlot);
-    if (bound !== null) return bound;
+    // 1) already bound. A *rejected* claim (bound endpoint naming someone else's slot) ends
+    //    attribution here: continuing would attribute the frame to the member whose slot was
+    //    claimed and bind the attacker's endpoint to that victim.
+    const bound = this.lookupBound(addr, senderSlot);
+    if (bound.spoofed) {
+      this.drop(`spoofed slot ${senderSlot} from a bound endpoint`, addr);
+      return null;
+    }
+    if (bound.member !== null) return bound.member;
 
     // 2) explicit uid from the 8-byte relay prefix, or 3) a type-1 slot claim.
     for (const room of this.startedRooms()) {
@@ -189,6 +210,22 @@ export class MtudpRelay {
     return null;
   }
 
+  /**
+   * The member holding `slot`, when a *prefix-less* type-1 frame claims it.
+   *
+   * Unbound only, and that restriction is the reference's: step 2's slot branch is
+   * `member.slot == sender_slot and member.udp_addr is None and member.peer_ip == addr[0]`
+   * (`emu_server.py:817-820`). A moved endpoint arriving without the 8-byte prefix therefore
+   * stays unattributable -- there is no slot to trust and no uid to match, and guessing would
+   * deliver one player's input to another.
+   *
+   * Rebinding after a NAT remap goes through a *different* path: the 8-byte relay prefix,
+   * whose uid branch (`member.uid == sender_uid and member.peer_ip == addr[0]`) does NOT
+   * require an unbound member, so a known uid arriving from a new port is attributed and
+   * rebound. Making this function accept bound members instead would have attributed
+   * prefix-less traffic the reference drops, and would have removed the guard that keeps
+   * `findSender`'s spoof rejection from falling through (see `lookupBound`).
+   */
   private memberBySlot(room: RelayRoom, slot: number, ip: string): RelayMember | null {
     for (const member of room.members.values()) {
       if (member.slot === slot && member.udpAddr === null && member.peerIp === ip) return member;
@@ -196,11 +233,37 @@ export class MtudpRelay {
     return null;
   }
 
-  /** Bind an endpoint to a member. Idempotent; records the endpoint for O(1) lookup. */
+  /**
+   * Bind an endpoint to a member, rebinding when the endpoint has *changed*.
+   *
+   * The reference does not treat a bind as permanent: every type-1 branch is
+   * `newly_bound = sender.udp_addr is None; if sender.udp_addr != addr: self._bind(...)`
+   * (`emu_server.py:1014-1016`). A NAT that remaps the source port mid-match -- which is
+   * ordinary behaviour for a rebinding timer, and certain across a relay switch -- therefore
+   * moves the member to the new endpoint.
+   *
+   * This used to `return` as soon as `udpAddr !== null`, and the consequence was worse than a
+   * stale port: once the endpoint moved, the *new* address matched nothing, `memberBySlot`
+   * refuses bound members by design, and the next type-1 action frame was dropped as
+   * "unattributable" -- so the player's input stopped for the rest of the match while every
+   * other rule kept running. Reproduced before the fix (§136).
+   *
+   * Rebinding must also clear the old address's index entry: `findBound` is keyed by address,
+   * and leaving the stale key would let a *different* peer later arriving on that port be
+   * attributed to this member (the same spoof shape `pruneMember` exists to prevent).
+   */
   private bind(member: RelayMember, addr: Endpoint): void {
-    if (member.udpAddr !== null) return;
+    const previous = member.udpAddr;
+    const nextKey = MtudpRelay.key(addr);
+    if (previous !== null) {
+      const prevKey = MtudpRelay.key(previous);
+      if (prevKey === nextKey) return; // same endpoint: nothing to do
+      // Only drop the old key if it still points at this member; another member could have
+      // taken the address in between and must not be unindexed.
+      if (this.boundByAddr.get(prevKey) === member) this.boundByAddr.delete(prevKey);
+    }
     member.udpAddr = addr;
-    this.boundByAddr.set(MtudpRelay.key(addr), member);
+    this.boundByAddr.set(nextKey, member);
     this.counters = { ...this.counters, bound: this.counters.bound + 1 };
   }
 
@@ -361,10 +424,31 @@ export class MtudpRelay {
     }
   }
 
+  /**
+   * Bind, or move the binding when the endpoint changed.
+   *
+   * The old version returned early for an already-bound member, which is right for an
+   * unchanged endpoint and wrong for a moved one: the reference re-binds on
+   * `sender.udp_addr != addr` and treats only `sender.udp_addr is None` as "newly bound".
+   * The two are different flags there, and they drive different work:
+   *
+   *   newly_bound -> replay the punches others cached for this member, and cascade complement
+   *                  elimination over the newly-known endpoint.
+   *   rebind      -> nothing of that: the member was already reachable, so no other peer is
+   *                  waiting on this bind, and no unbound pool shrank.
+   *
+   * But **committing the punches cached against this address is not conditional on either**.
+   * The reference performs it for every attributable frame, before the `newly_bound` block
+   * (`emu_server.py:996-1000`), so a punch cached before a remap is still delivered by the
+   * frame that moves the endpoint. Skipping it on the rebind path silently dropped that punch
+   * -- the client's hole punch for this round simply never arrived, with no drop log (§136).
+   */
   private bindIfUnbound(member: RelayMember, addr: Endpoint): void {
-    if (member.udpAddr !== null) return;
+    const newlyBound = member.udpAddr === null;
+    if (!newlyBound && MtudpRelay.key(member.udpAddr!) === MtudpRelay.key(addr)) return;
     this.bind(member, addr);
     this.commitPunches(member, addr);
+    if (!newlyBound) return;
     this.replayPunchesTo(member, addr);
     this.resolvePending(addr.ip);
   }
@@ -403,10 +487,24 @@ export class MtudpRelay {
     }
     cache.set(targetSlot, framed);
     const target = this.findBySlotInSameRoom(sender, targetSlot);
-    if (target !== null && target !== sender && target.udpAddr !== null) {
-      this.host.sendUdp(target.udpAddr, framed);
-      this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
+    if (target !== null && target !== sender) {
+      // Cache above unconditionally, deliver only if the target can already receive. A peer
+      // that has not bound yet gets this punch replayed on bind (`replayPunchesTo`).
+      if (target.udpAddr !== null) {
+        this.host.sendUdp(target.udpAddr, framed);
+        this.counters = { ...this.counters, forwarded: this.counters.forwarded + 1 };
+      }
+      return;
     }
+    // No such slot, or the punch addressed the sender's own slot: the reference falls through
+    // to a broadcast (`_deliver_punch`, emu_server.py:846-849, else-branch -> `_forward(None)`)
+    // rather than dropping the datagram. Two reachable cases:
+    //   * a client punches a slot the room does not have (stale roster from a leaver), and
+    //   * a client punches its own slot, which is how it probes whether the relay will end up
+    //     hairpinning its traffic.
+    // Silently discarding both told such a client nothing at all, so it kept retrying against
+    // a relay that had already given up on it (§136).
+    this.forward(sender, framed, null);
   }
 
   private findBySlotInSameRoom(sender: RelayMember, slot: number): RelayMember | null {

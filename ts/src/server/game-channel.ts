@@ -175,8 +175,23 @@ export interface GameDeps {
   readonly esfn?: Uint8Array | null;
   catalog: ItemCatalog;
   bombers: BomberCatalog;
-  /** Relay endpoint advertised in S->C 135, or null to tell clients to go peer-to-peer. */
-  relay(): { ip: number; port: number } | null;
+  /**
+   * Relay endpoint advertised in S->C 135, or null to tell clients to go peer-to-peer.
+   *
+   * **Two encodings of one address**, because S->C 135 carries both on purpose:
+   *
+   *   `ip`      reference writes `struct.unpack("<I", inet_aton(ip))`, i.e. the address bytes
+   *             reversed; TS equivalent is `ipToNetworkU32`
+   *   `peerIp`  reference writes `struct.unpack(">I", inet_aton(ip))`, i.e. the address bytes
+   *             in order; TS equivalent is `ipToWireU32`
+   *
+   * The helper *names* in `protocol/ip.ts` describe the value's shape, not which field wants
+   * it, and two rounds of comments in this project have attached them to the wrong fields.
+   * The assignment above was settled by diffing emitted bytes for `10.20.30.40` against
+   * `bnb_inspect.py:1355-1362` (which decodes the two fields as `<I` and `>I`), not by
+   * reading a docstring. `ipToNetworkU32` previously had no production caller at all.
+   */
+  relay(): { ip: number; peerIp: number; port: number } | null;
 
   /**
    * Permit a one-player round and a single-populated-team round.
@@ -601,7 +616,7 @@ export class GameChannels {
     const relay = this.deps.relay();
     const peers = new Map<number, Array<{ ip: number; port: number }>>();
     if (relay !== null) {
-      for (const m of room.all()) peers.set(m.slot, [{ ip: relay.ip, port: relay.port }]);
+      for (const m of room.all()) peers.set(m.slot, [{ ip: relay.peerIp, port: relay.port }]);
     }
     // One "Game/Ghost" per occupied slot, spawned before any 135 so the objects exist when the
     // first C->S 126 contact report could arrive. Every member is told about every slot,

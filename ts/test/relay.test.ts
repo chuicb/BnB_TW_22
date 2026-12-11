@@ -15,6 +15,8 @@ interface Harness {
   readonly room: RelayRoom;
   readonly sent: Array<{ to: Endpoint; payload: Uint8Array }>;
   readonly drops: string[];
+  /** `[slot, px, py]` per decoded UDP position, in arrival order. */
+  readonly positions: Array<[number, number, number]>;
   addMember(uid: number, slot: number, ip: string): RelayMember;
   start(): void;
 }
@@ -31,16 +33,19 @@ function harness(): Harness {
   };
   const sent: Array<{ to: Endpoint; payload: Uint8Array }> = [];
   const drops: string[] = [];
+  const positions: Array<[number, number, number]> = [];
   const relay = new MtudpRelay({
     relayRooms: () => [room],
     sendUdp: (to, datagram) => sent.push({ to, payload: datagram }),
     onDrop: (reason) => drops.push(reason),
+    onPosition: (_room, slot, px, py) => positions.push([slot, px, py]),
   });
   return {
     relay,
     room,
     sent,
     drops,
+    positions,
     addMember(uid, slot, ip) {
       const member: RelayMember = { uid, slot, peerIp: ip, udpAddr: null };
       members.set(slot, member);
@@ -239,6 +244,178 @@ describe('relay attribution', () => {
     const inner = new Uint8Array([UDP_TYPE.action, 1, 0x00, 0x10]);
     h.relay.receive(relayDatagram(1002, 1001, inner), ep(5001));
     expect(h.drops.some((d) => d.includes('spoof'))).toBe(true);
+  });
+
+  test('a spoof rejection is terminal: the claimed slot does not get bound to the attacker', () => {
+    // The spoof check existed but the rejection was not final. `findBound` returned null for
+    // "bound endpoint claiming another slot", which `findSender` read as "unbound" and
+    // answered by trying the next attribution path -- the claimed slot. Net effect: alice
+    // (slot 0, bound on 10.0.0.1:4000) sent a frame naming carol's slot 2, and carol's
+    // endpoint became 10.0.0.1:4000. Every frame the attacker then sent was attributed to
+    // carol, and every frame bound for carol was delivered to the attacker. The reference's
+    // `return None, None` on the same check is terminal (§136).
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    const carol = h.addMember(1003, 2, '10.0.0.1');
+    h.start();
+    h.relay.receive(punch(2), ep(4000, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+
+    // A type-1 frame from that bound endpoint naming slot 2.
+    const inner = new Uint8Array([UDP_TYPE.action, 2, 0x00, 0x02, 0, 0, 0, 0x01, 0x2c, 0x00, 0x64]);
+    h.relay.receive(udpEncodeFrame(inner), ep(4000, '10.0.0.1'));
+
+    expect(carol.udpAddr).toBeNull();
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    expect(h.drops.some((d) => d.includes('spoof'))).toBe(true);
+    expect(h.sent).toHaveLength(0);
+  });
+
+  test('a NAT that remaps its source port keeps its binding', () => {
+    // The reference rebinds on `sender.udp_addr != addr` and treats only `udp_addr is None` as
+    // newly-bound (emu_server.py:1008-1016), so a client whose source port changes mid-match
+    // keeps playing. TS returned early for *any* bound member, so the new endpoint matched
+    // nothing, `memberBySlot` refuses bound members by design, and every action frame from that
+    // player was dropped as unattributable for the rest of the match -- input stops, everything
+    // else keeps running. Reproduced before the fix (§136).
+    //
+    // The frame must carry the 8-byte relay prefix. That is what a real client sends once it
+    // has switched to relay mode, and it is the only path the reference lets rebind: the
+    // prefix's uid branch (`member.uid == sender_uid and member.peer_ip == addr[0]`) has no
+    // unbound requirement, while the prefix-less slot branch does. An earlier version of this
+    // test sent a bare type-1 from the new port -- the reference drops those too, so it was
+    // asserting behaviour the oracle does not have.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    // The two punches above are forwarded too, so count from here rather than from zero.
+    const before = h.sent.length;
+
+    // Same client, new source port, same uid in the prefix.
+    const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 0x01, 0x2c, 0x00, 0x64]);
+    h.relay.receive(relayDatagram(1001, 1002, inner), ep(4001, '10.0.0.1'));
+
+    expect(a.udpAddr).toEqual(ep(4001, '10.0.0.1'));
+    expect(h.drops).toEqual([]);
+    // The action still reaches the peer, and the position still lands.
+    expect(h.sent.length - before).toBe(1);
+    expect(h.sent.at(-1)!.to).toEqual(ep(5000, '10.0.0.2'));
+    expect(h.positions).toEqual([[0, 300, 100]]);
+    // And the stale address must not stay indexed: the old port is free, so a different peer
+    // arriving on it is not attributed to `a`.
+    h.relay.receive(keepalive(), ep(4000, '10.0.0.9'));
+    expect(a.udpAddr).toEqual(ep(4001, '10.0.0.1'));
+  });
+
+  test('a punch cached before a remap is delivered by the frame that remaps', () => {
+    // Committing the punches cached against an address is NOT part of the "newly bound" work:
+    // the reference does it for every attributable frame, before the `newly_bound` block
+    // (emu_server.py:996-1000). A version of `bindIfUnbound` that committed only on the
+    // first bind left the rebind path silently discarding the punch -- no drop log, the punch
+    // just never arrived (§136).
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    const b = h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2')); // binds b
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1')); // binds a, punches b
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    expect(b.udpAddr).toEqual(ep(5000, '10.0.0.2'));
+
+    // Alice's port moves; the prefixed punch she sends from the new port must reach bob.
+    const before = h.sent.length;
+    const prefix = new Uint8Array(11);
+    const dv = new DataView(prefix.buffer);
+    dv.setUint32(0, 1001);
+    dv.setUint32(4, 1002);
+    prefix[8] = UDP_TYPE.punch;
+    prefix[9] = 1;
+    prefix[10] = 1; // target slot 1 = bob
+    h.relay.receive(udpEncodeFrame(prefix), ep(4001, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4001, '10.0.0.1'));
+    expect(h.sent.length - before).toBe(1);
+    expect(h.sent.at(-1)!.to).toEqual(ep(5000, '10.0.0.2'));
+  });
+
+  test('a prefix-less frame from a remapped port stays unattributable', () => {
+    // The complement of the test above, and the reason `memberBySlot` must keep its
+    // `udpAddr === null` test. Without the prefix there is no uid to match and no unbound slot
+    // to claim, so the reference cannot attribute the frame (`_find_sender` step 2,
+    // emu_server.py:817-820) and neither may we. Relaxing `memberBySlot` to accept bound
+    // members made this frame rebind the member -- correct-looking, but the oracle drops it,
+    // and the relaxation also re-opened the spoof fall-through fixed in §136.2.
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    const inner = new Uint8Array([UDP_TYPE.action, 0, 0x00, 0x02, 0, 0, 0, 0x01, 0x2c, 0x00, 0x64]);
+    h.relay.receive(udpEncodeFrame(inner), ep(4001, '10.0.0.1'));
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1')); // unchanged
+    expect(h.sent.length - before).toBe(0);
+    expect(h.drops.some((d) => d.includes('unattributable'))).toBe(true);
+  });
+
+  test('a punch naming an absent slot is broadcast, not dropped', () => {
+    // `_deliver_punch` (emu_server.py:846-849) only unicasts when the target slot exists, is
+    // not the sender, and has bound; every other case falls through to `_forward(None)`, a
+    // broadcast to the room. TS returned without sending anything. The reachable case is a
+    // stale roster: a client punches a slot whose member has left, gets silence, and retries
+    // forever against a relay that has already stopped answering (§136).
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    expect(a.udpAddr).toEqual(ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(5), ep(4000, '10.0.0.1')); // slot 5 does not exist
+    expect(h.sent.length - before).toBe(1);
+    expect(h.sent.at(-1)!.to).toEqual(ep(5000, '10.0.0.2'));
+  });
+
+  test('a punch naming the sender own slot is broadcast, not dropped', () => {
+    // Same else-branch. A client punches its own slot to find out whether the relay hairpins;
+    // the reference answers with a broadcast to everyone but the sender.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    h.relay.receive(punch(0), ep(4000, '10.0.0.1'));
+    expect(h.sent.length - before).toBe(1);
+    expect(h.sent.at(-1)!.to).toEqual(ep(5000, '10.0.0.2'));
+    // ...and never to the sender itself.
+    expect(h.sent.slice(before).some((x) => x.to.port === 4000)).toBe(false);
+  });
+
+  test('a punch naming a slot that exists but has not bound is cached, not broadcast', () => {
+    // The boundary between the two branches: a real peer that simply has not punched yet must
+    // NOT trigger the broadcast, or one lagging client would receive everyone else's punches
+    // as traffic. It gets the cached punch replayed when it does bind.
+    const h = harness();
+    h.addMember(1001, 0, '10.0.0.1');
+    h.addMember(1002, 1, '10.0.0.2');
+    const pending = h.addMember(1003, 2, '10.0.0.3');
+    h.start();
+    h.relay.receive(punch(1), ep(4000, '10.0.0.1'));
+    h.relay.receive(punch(0), ep(5000, '10.0.0.2'));
+    const before = h.sent.length;
+    h.relay.receive(punch(2), ep(4000, '10.0.0.1'));
+    expect(h.sent.length - before).toBe(0);
+    // When the target finally binds, the cached punch reaches it.
+    h.relay.receive(keepalive(), ep(6000, '10.0.0.3'));
+    expect(pending.udpAddr).toEqual(ep(6000, '10.0.0.3'));
+    expect(h.sent.slice(before).some((x) => x.to.port === 6000)).toBe(true);
   });
 
   test('a punch naming a uid outside the sender room is dropped', () => {

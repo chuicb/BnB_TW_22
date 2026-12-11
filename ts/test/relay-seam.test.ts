@@ -226,9 +226,13 @@ describe('the UDP relay and the authoritative state agree', () => {
     // Now the same endpoint claims a *different* slot -- what the next occupant of slot 1 looks
     // like to a binding that was never pruned.
     const wrongSlot = buildRelayDatagram(guestId, 0, 0);
-    const before = relay.counters.dropped;
+    reasons.length = 0;
     relay.receive(wrongSlot, addr);
-    expect(relay.counters.dropped).toBe(before + 1);
+    // Assert the reason, not a count. There are two drops now and both are wanted: the spoof
+    // rejection, then the attribution that it makes impossible. Counting them made this test
+    // fail for a change that *improved* the refusal (§136).
+    expect(reasons.some((r) => r.includes('spoof'))).toBe(true);
+    expect(reasons.some((r) => r.includes('unattributable'))).toBe(true);
     void chief;
   }, 20_000);
 });

@@ -432,8 +432,14 @@ export interface RoundStartInit {
   /** Round length in seconds; the client multiplies by 1000. Sent twice for timer1/timer2. */
   roundSeconds: number;
   /**
-   * Relay address, in `ipToWireU32` form -- i.e. the dotted-quad read in order, the same
-   * encoding S->C 7 uses. NOT the same as the candidate IPs below.
+   * Relay address. The reference writes `struct.unpack("<I", inet_aton(ip))` here, so the four
+   * address bytes land on the wire **reversed** (10.20.30.40 -> `281e140a`). Build it with
+   * `ipToNetworkU32`, which produces exactly that value.
+   *
+   * The helpers in `protocol/ip.ts` are named for the *value* they return, not for the field
+   * that wants them, and this comment previously claimed the other helper -- which is the
+   * mistake it now warns about. Settle any doubt by diffing emitted bytes against
+   * `bnb_inspect.py:1355`, which decodes this field as `<I` and the candidates as `>I`.
    */
   relayIp: number;
   /** Relay port, or 0 to tell the client match traffic is peer-to-peer only. */
@@ -441,10 +447,11 @@ export interface RoundStartInit {
   /**
    * Slot -> candidate endpoints. Missing or empty means the slot is not advertised.
    *
-   * `ip` is a big-endian network-order u32 (127.0.0.1 -> 0x7f000001), which is a *different*
-   * convention from `relayIp`: the candidates are passed straight to sub_693B50 with no
-   * htonl, while the relay address above is byte-swapped. Sending the same encoding in both
-   * places makes the client punch the wrong address and the match never starts.
+   * `ip` is the plain network-order value -- `struct.unpack(">I", inet_aton(ip))`, the address
+   * bytes in order (10.20.30.40 -> `0a141e28`, which `ipToWireU32` produces). The reference
+   * passes the candidates straight to sub_693B50 with no htonl, while the relay address above
+   * goes through htonl. Sending the same encoding in both places makes the client punch the
+   * wrong host.
    */
   peers: ReadonlyMap<number, ReadonlyArray<{ ip: number; port: number }>>;
 }

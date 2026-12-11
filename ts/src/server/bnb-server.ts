@@ -15,7 +15,33 @@ import { LoginDispatcher } from './login.ts';
 import type { StageBResources } from './handshake.ts';
 import { TcpServer } from './tcp.ts';
 import { sendStageA } from './handshake.ts';
-import { ipToWireU32 } from '../protocol/ip.ts';
+import { ipToNetworkU32, ipToWireU32 } from '../protocol/ip.ts';
+
+/**
+ * Build the S->C 135 relay advertisement for one address.
+ *
+ * The packet carries the *same* address twice under two different encodings, and getting them
+ * the wrong way round is silent: the client punches an address whose bytes are reversed, logs
+ * no error, and never reaches its peers.
+ *
+ * Values are fixed by the reference's emitted bytes rather than by the helper names, which
+ * describe the value's shape and not which field consumes it:
+ *
+ *   `relayIp`     `struct.unpack("<I", inet_aton(ip))`  -> 10.20.30.40 becomes 0x281e140a
+ *   candidates    `struct.unpack(">I", inet_aton(ip))`  -> 10.20.30.40 becomes 0x0a141e28
+ *
+ * (emu_server.py:4507-4510; bnb_inspect.py:1355-1362 decodes the two fields as `<I` and `>I`.)
+ * Exported so a test can pin the encoding without starting a server -- `redirectIp` is
+ * loopback in every suite, and `127.0.0.1` encodes identically both ways, so an end-to-end
+ * capture cannot distinguish them no matter how it is written.
+ */
+export function relayEndpoint(redirectIp: string, port: number): {
+  ip: number;
+  peerIp: number;
+  port: number;
+} {
+  return { ip: ipToNetworkU32(redirectIp), peerIp: ipToWireU32(redirectIp), port };
+}
 import { UdpRelayHost } from './udp-host.ts';
 import { GameChannels } from './game-channel.ts';
 import { GameAssets, loadSsiPayload } from './assets.ts';
@@ -396,7 +422,7 @@ export class BnbServer {
         esfn: cfg.assetRoot === undefined ? null : loadSsiPayload(cfg.assetRoot, 'esfn.ssd'),
         catalog: assets.items,
         bombers: assets.bombers,
-        relay: () => (this.udp === null ? null : { ip: ipToWireU32(cfg.redirectIp), port: this.udp.port ?? 0 }),
+        relay: () => (this.udp === null ? null : relayEndpoint(cfg.redirectIp, this.udp.port ?? 0)),
         allowSolo: cfg.allowSolo === true,
         fuseFallbackMs: cfg.fuseFallbackMs,
         bubbleBackstopMs: cfg.bubbleBackstopMs,

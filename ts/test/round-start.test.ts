@@ -29,6 +29,7 @@ import {
   roundStart,
 } from '../src/server/packets.ts';
 import { Session } from '../src/server/session.ts';
+import { relayEndpoint } from '../src/server/bnb-server.ts';
 
 interface Sent {
   opcode: number;
@@ -81,6 +82,29 @@ describe('S->C 135', () => {
     expect(r.u32()).toBe(0x0a141e28); // relay ip, reading order
     expect(r.u16()).toBe(9000); // relay port
     expect(r.u8()).toBe(1); // udpMode: relay is present
+  });
+
+  test('relayEndpoint gives the two fields the encodings the reference emits', () => {
+    // Splitting this from the packet test is the point. A test that supplies BOTH fields to
+    // `roundStart()` cannot catch a producer that fills them from the wrong helper -- it only
+    // re-asserts its own arguments. And the live server always runs with `redirectIp:
+    // '127.0.0.1'`, whose two encodings coincide, so no end-to-end capture can see it either.
+    // So the producer is the unit under test, with an address where the two differ.
+    //
+    // Expected values are the reference's emitted bytes for 10.20.30.40:
+    //   relayIp     struct.unpack("<I", inet_aton(ip)) -> 0x281e140a
+    //   candidates  struct.unpack(">I", inet_aton(ip)) -> 0x0a141e28
+    // cross-checked against bnb_inspect.py:1355-1362 (`<I` for the relay, `>I` for candidates).
+    const ep = relayEndpoint('10.20.30.40', 4000);
+    expect(ep.ip).toBe(0x281e140a); // relay address: address bytes reversed
+    expect(ep.peerIp).toBe(0x0a141e28); // candidate: address bytes in order
+    expect(ep.ip).not.toBe(ep.peerIp); // a single shared encoding is the defect
+    expect(ep.port).toBe(4000);
+    // Loopback separates them too (0x0100007f vs 0x7f000001) -- `127.0.0.1` is not a
+    // palindrome, so it is *not* the blind spot §12.1 claimed it was. Recorded because that
+    // claim has now been repeated twice in this project's notes and is simply false.
+    expect(relayEndpoint('127.0.0.1', 1).ip).toBe(0x0100007f);
+    expect(relayEndpoint('127.0.0.1', 1).peerIp).toBe(0x7f000001);
   });
 
   test('the peer table is always ten entries even in a two-player room', () => {
