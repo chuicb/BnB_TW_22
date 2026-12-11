@@ -52,6 +52,7 @@ import type { BomberCatalog } from '../game/items.ts';
 import type { MapGroup } from '../game/mapgroup.ts';
 import { GRID_COLS, GRID_ROWS } from '../game/round.ts';
 import { S2C_MODE } from './session.ts';
+import { handleRegistration, isRegistrationOp } from './registration.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
 import type { StageBResources } from './handshake.ts';
@@ -221,6 +222,14 @@ export interface ChannelConfig {
    * chief's choice cannot be honoured and the round starts on whatever the room last showed.
    */
   readonly mapGroups?: readonly MapGroup[];
+  /**
+   * Reserve an account row for a freshly registered id.
+   *
+   * C->S 3/4/12 are answered on an unauthenticated channel socket as well as on the login leg
+   * (`emu_server.py:1805`), and the reference's `profile_for(clean)` there is what gives the new
+   * id a uid. Without the hook the dialog reports success and the first login then fails.
+   */
+  readonly ensureAccount?: (account: string) => void;
 }
 
 /** Fallback delay for the deferred prepare-room flush; mirrors PREPARE_SYNC_DELAY_SEC. */
@@ -348,6 +357,18 @@ export class ChannelDispatcher implements Dispatcher {
       // S->C replies use the server mode, not the client one: writing C2S's 2 here would
       // encrypt the reply with the wrong stream and the client could not decode it.
       session.send(new PacketWriter(5, S2C_MODE).u8(0));
+      return;
+    }
+    if (isRegistrationOp(opcode)) {
+      // The reference answers the new-user registration dialog from *this* window too
+      // (`emu_server.py:1805`, inside `if not sess.logged_in` and before `assert logged_in`).
+      // The port only ever wired it into the login dispatcher, so a client that opens the
+      // "create account" dialog on a freshly accepted channel socket -- which is where the
+      // server-select screen puts it -- was told the opcode was ignored and blocked forever.
+      handleRegistration(
+        { session, opcode, ensureAccount: this.cfg.ensureAccount, log: (m) => this.log(m) },
+        r,
+      );
       return;
     }
     if (opcode !== 6) {

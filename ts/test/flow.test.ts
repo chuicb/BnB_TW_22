@@ -93,6 +93,49 @@ describe('login -> redirect', () => {
     c.end();
   });
 
+  test('the registration dialog is answered on the channel leg too, before C->S 6', async () => {
+    // The reference dispatches C->S 3/4/12 from two places, not one: the login stage, and
+    // `dispatch_channel` under `if not sess.logged_in` (emu_server.py:1805). The port only ever
+    // wired the first, so on a freshly accepted channel socket -- which is where the server-select
+    // screen opens the "create account" dialog -- the three opcodes fell into dispatchAuth's
+    // catch-all and the dialog blocked forever. §88 fixed the login half and recorded the defect
+    // as closed; half of it was still there.
+    const ports = await start({});
+
+    // A channel socket that has NOT redeemed a ticket. Stage A is all that is needed to send a
+    // decodable mode-2 frame: it carries keyA, which is what the check byte is derived from.
+    // Stage B is deliberately *not* attempted -- the reference's channel role starts in
+    // `channel_auth` and never answers C->S 0 (`emu_server.py:1492` gives the login role
+    // `stage_b_normal` and every other role `channel_auth`), so waiting for the four resource
+    // frames here would hang on a reply that does not exist on either side.
+    const ch = await Client.connect(ports.channelPort);
+    await ch.next(0, true);
+
+    ch.send(new PacketWriter(3, 2).string('chanreg'));
+    expect(new PacketReader((await ch.until(5)).pkt.payload, 3).u8()).toBe(0);
+    // The check must not reserve the name: same rule on both legs, because it is the same code.
+    expect(server!.database.query('SELECT COUNT(*) AS n FROM accounts WHERE account = ?').get('chanreg'))
+      .toEqual({ n: 0 });
+
+    ch.send(new PacketWriter(4, 2).string('chanreg2').string('secret').string('')
+      .string('').string(''));
+    expect(new PacketReader((await ch.until(6)).pkt.payload, 3).u8()).toBe(0);
+    // And the submit must, or the dialog reports success and the first login of that id fails.
+    expect(server!.database.query('SELECT COUNT(*) AS n FROM accounts WHERE account = ?').get('chanreg2'))
+      .toEqual({ n: 1 });
+
+    ch.send(new PacketWriter(12, 2).u8(1).string('chanreg3').string('a').string('b')
+      .string('c').string('d').u32(0).u32(0));
+    expect(new PacketReader((await ch.until(6)).pkt.payload, 3).u8()).toBe(0);
+
+    // An opcode that is neither registration nor C->S 6 is still ignored: the new branch must not
+    // turn the auth gate into a pass-through.
+    ch.send(new PacketWriter(70, 2).u8(0));
+    await Bun.sleep(120);
+    expect(ch.has(70)).toBe(false);
+    ch.end();
+  });
+
   test('the redirect creates exactly one redeemable ticket', async () => {
     const ports = await start({});
     const c = await stageAandB(ports.loginPort);

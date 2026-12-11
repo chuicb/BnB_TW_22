@@ -329,6 +329,13 @@ export class BnbServer {
       ...(mapNameById === undefined ? {} : { mapNameById }),
       ...(mapIdByName === undefined ? {} : { mapIdByName }),
       ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),
+      // The reference answers the registration dialog on the channel leg too, *before* C->S 6
+      // (`emu_server.py:1805`), and its `profile_for` there is what gives the new id a uid. Same
+      // hook the login dispatcher gets, for the same reason: without it the dialog reports
+      // success and the first login of that account then fails.
+      ensureAccount: (account) => {
+        this.accounts.ensure(account, account, Math.floor(Date.now() / 1000));
+      },
     });
 
     this.login = new TcpServer({

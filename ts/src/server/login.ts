@@ -19,6 +19,7 @@
 import { PacketReader, PacketWriter } from '../wire/packet.ts';
 import { encodeChannelList } from '../wire/channel-list.ts';
 import { replyStageB, sendStageA } from './handshake.ts';
+import { handleRegistration, isRegistrationOp } from './registration.ts';
 import type { StageBResources } from './handshake.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
@@ -159,43 +160,18 @@ export class LoginDispatcher implements Dispatcher {
       case 3:
       case 4:
       case 12: {
-        // Registration: the dialog blocks until the matching result arrives, so an unhandled
-        // opcode leaves the user staring at a dead "create account" window forever.
-        //
-        //   C->S 3  NewUser_CheckId        str accountId [, u8]     -> S->C 5 (0 free, 1 taken)
-        //   C->S 4  NewUser_RegisterSubmit 5 x str + u8             -> S->C 6 (0 ok, 1 taken, 2 fail)
-        //   C->S 12 Login_RegisterAccount  u8 1 + 5 x str + 2 x u32 -> S->C 6
-        //
-        // The first string in each form is the account id; the remaining four are display
-        // fields this server does not store. Only printable ASCII survives, and an id that
-        // filters down to nothing is a failure rather than an account named "".
-        let account = '';
-        try {
-          if (opcode === 3) {
-            if (r.remaining > 0) account = r.string().trim().slice(0, 32);
-          } else {
-            if (opcode === 12 && r.remaining > 0) r.u8(); // leading 1
-            for (let i = 0; i < 5; i++) {
-              if (r.remaining === 0) break;
-              const v = r.string().trim().slice(0, 32);
-              if (account === '') account = v;
-            }
-          }
-        } catch {
-          session.send(new PacketWriter(opcode === 3 ? 5 : 6, S2C_MODE).u8(2));
-          return;
-        }
-        const clean = [...account].filter((c) => c >= ' ' && c < '\x7f').join('').slice(0, 32);
-        if (clean === '') {
-          this.log(`[${session.peer}] C->S ${opcode} registration rejected: empty/invalid account`);
-          session.send(new PacketWriter(opcode === 3 ? 5 : 6, S2C_MODE).u8(2));
-          return;
-        }
-        // C->S 3 is only a *check*: it must not create the account, or every abandoned
-        // "is this name free?" query would reserve it.
-        if (opcode !== 3) this.cfg.ensureAccount?.(clean);
-        this.log(`[${session.peer}] C->S ${opcode} registration acct=${JSON.stringify(clean)} code=0`);
-        session.send(new PacketWriter(opcode === 3 ? 5 : 6, S2C_MODE).u8(0));
+        // Shapes and reply codes live in registration.ts: the reference dispatches these three
+        // opcodes from *two* stages and both must answer identically. This is the login-stage
+        // site (`select_channel`); channel.ts answers them on an unauthenticated channel socket.
+        handleRegistration(
+          {
+            session,
+            opcode: isRegistrationOp(opcode) ? opcode : 3,
+            ensureAccount: this.cfg.ensureAccount,
+            log: (m) => this.log(m),
+          },
+          r,
+        );
         return;
       }
 

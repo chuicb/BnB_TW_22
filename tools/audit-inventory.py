@@ -532,6 +532,141 @@ def section_c2s_dispatch_parity() -> list[str]:
     return out
 
 
+def section_dual_site_handlers() -> list[str]:
+    """Pre-auth windows in the reference vs what the port's pre-auth handler routes.
+
+    The first version of this section asked whether *an opcode* the reference handles from two
+    dispatch functions is mentioned in two ts/ stage files. It reported six entries and missed
+    the one it was written for: C->S 3/4/12 are dispatched from exactly one oracle function
+    (`dispatch_channel:1805`), so "two oracle sites" was never true for them. A check whose
+    motivating case is not in its own candidate set is not a weaker check, it is an unrelated
+    one (§135).
+
+    The second version grepped the whole stage file for the opcode number and stayed green on
+    the sabotaged build, because `3` occurs in every one of those files -- comments, indices,
+    unrelated literals. **A number is not a route.** This version scans only the pre-auth
+    handler body and the helpers it calls, which is where a route would have to appear.
+
+    Three things the port must satisfy, and this section can only see the first two:
+
+      1. a pre-auth handler exists at all,
+      2. every opcode the oracle dispatches inside the window is routed by it,
+      3. opcodes outside the window stay refused.
+
+    (3) is a behaviour, not a fact about source: `flow.test.ts` asserts it by sending C->S 70 to
+    an unauthenticated channel socket and requiring silence. Nothing here should be read as
+    covering it.
+
+    KNOWN LIMIT, measured rather than assumed. Disabling the branch with `if (false &&
+    isRegistrationOp(opcode))` is NOT detected -- the name is still in the body, and a source
+    scan cannot tell a live call from a dead one. Deleting the branch is detected (it reports
+    3 and 4 from the predicate name; 12 is covered by `handleRegistration`'s own literals).
+    So this section catches "the route was removed", which is the shape a refactor actually
+    produces, and it cannot catch "the route was neutered". The behavioural test catches both,
+    which is why it exists as well; the two are not substitutes.
+    """
+    src = (ROOT / "server/emu_server.py").read_text(encoding="utf-8")
+    lines = src.split("\n")
+
+    windows: list[tuple[str, set[int]]] = []
+    for k, line in enumerate(lines):
+        if not re.search(r"if not sess\.(logged_in|welcome_sent)\b", line):
+            continue
+        end = k + 1
+        indent = len(line) - len(line.lstrip())
+        while end < len(lines):
+            nxt = lines[end]
+            if nxt.strip() and (len(nxt) - len(nxt.lstrip())) <= indent:
+                break
+            end += 1
+        body = "\n".join(lines[k:end])
+        ops = {int(m.group(1)) for m in re.finditer(r"op\s*==\s*(\d+)", body)}
+        for m in re.finditer(r"op\s+in\s*\(([\d,\s]+)\)", body):
+            ops |= {int(x) for x in re.findall(r"\d+", m.group(1))}
+        windows.append((line.strip(), ops))
+
+    def fn_body(text: str, name: str) -> str | None:
+        """Body of a `name(...)` *definition* in `text`, by brace matching.
+
+        Anchored on a definition, not a call: an unanchored pattern matches
+        `this.dispatchAuth(session, opcode, r)` first and returns the six-line body of the
+        `if` that contains the call, which then "routes" nothing and reports every opcode as
+        missing. That is the §135 shape again -- the tool must be checked against the code it
+        is supposed to pass, not only against the code it is supposed to fail.
+        """
+        m = re.search(
+            rf"(?:function\s+{re.escape(name)}\s*\(|"
+            rf"\b(?:private|public|protected|readonly|static|async)\s+(?:[\w<>,\[\]\s]+\s+)?"
+            rf"{re.escape(name)}\s*\([^)]*\)\s*(?::\s*[^{{;]+)?\{{)",
+            text,
+        )
+        if m is None:
+            return None
+        # m.end() is already *past* the opening brace (the pattern consumes it), so searching
+        # from there lands on the first nested block and returns its body instead of the
+        # function's. That is not a cosmetic slip: it made the extraction return the `if
+        # (opcode === 10)` arm, which neither contains nor calls the registration branch, so
+        # every opcode of the window looked unrouted.
+        brace = m.end() - 1
+        if brace < 0:
+            return None
+        depth = 0
+        for idx in range(brace, len(text)):
+            if text[idx] == "{":
+                depth += 1
+            elif text[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[brace : idx + 1]
+        return None
+
+    channel = (ROOT / "ts/src/server/channel.ts").read_text(encoding="utf-8")
+    login = (ROOT / "ts/src/server/login.ts").read_text(encoding="utf-8")
+    reg_path = ROOT / "ts/src/server/registration.ts"
+    registration = reg_path.read_text(encoding="utf-8") if reg_path.exists() else ""
+
+    out: list[str] = []
+    for where, ops in windows:
+        if not ops:
+            continue
+        # The port's two pre-auth handlers, plus one level of helper resolution: routing the
+        # registration dialog through a shared function is the *good* shape, so a scan that
+        # could not follow the call would penalise exactly the fix it is meant to protect.
+        bodies = [fn_body(channel, "dispatchAuth"), fn_body(login, "dispatch") or ""]
+        texts = [(channel, bodies[0] or ""), (login, bodies[1])]
+        for text, body in texts:
+            if not body:
+                continue
+            for callee in set(re.findall(r"\b(?:this\.)?([A-Za-z_]\w*)\s*\(", body)):
+                helper = fn_body(text, callee) or fn_body(registration, callee)
+                if helper:
+                    body += "\n" + helper
+            # A route can be expressed three ways, and only the first is a literal:
+            #   `if (opcode === 10)`            explicit
+            #   `if (isRegistrationOp(opcode))` behind a predicate whose body lists the ops
+            #   `handleRegistration(...)`       a shared handler that answers all three forms
+            # Scanning only the literals reported the *fixed* build as broken (the registration
+            # branch names no number in dispatchAuth), which is the false-positive direction
+            # that costs the most: it makes a working fix look like a regression.
+            routed = {int(m.group(1)) for m in re.finditer(r"\b(\d+)\b", body)}
+            for callee in set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", body)):
+                helper = fn_body(channel, callee) or fn_body(registration, callee)
+                if helper:
+                    routed |= {int(m.group(1)) for m in re.finditer(r"\b(\d+)\b", helper)}
+            # A predicate or handler whose name says "registration"/"pre-auth" covers the whole
+            # window by construction; there is nothing more specific to check without executing.
+            if re.search(r"isRegistrationOp|handleRegistration|dispatchPreAuth", body):
+                missing = []
+            else:
+                missing = sorted(op for op in ops if op not in routed)
+            if missing:
+                out.append(
+                    f"pre-auth window ({where}) dispatches {missing}; "
+                    f"the port's pre-auth handler does not route them"
+                )
+    return out
+
+
 def section_s2c_emit_parity() -> list[str]:
     """S->C opcodes the reference server emits that ts/ never constructs.
 
@@ -804,6 +939,7 @@ SECTIONS = {
     "dead-constants": section_dead_constants,
     "duplicate-formulas": section_duplicate_formulas,
     "unused-tables": section_unused_tables,
+    "dual-site-handlers": section_dual_site_handlers,
 }
 
 
