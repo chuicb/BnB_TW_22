@@ -25,6 +25,22 @@ export function ipToNetworkU32(ip: string): number {
   return ((d << 24) | (c << 16) | (b << 8) | a) >>> 0;
 }
 
+/**
+ * True when `ip` is a dotted-quad IPv4 literal, i.e. something the 4-byte wire fields can hold.
+ *
+ * Not a general address validator: it answers exactly the question `ipToNetworkU32` needs, so a
+ * caller that must reject IPv6 can ask before it throws mid-packet.
+ */
+export function isIpv4(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((p) => {
+    if (p === '' || !/^\d{1,3}$/.test(p)) return false;
+    const n = Number.parseInt(p, 10);
+    return n >= 0 && n <= 255;
+  });
+}
+
 function partsOf(ip: string): [number, number, number, number] {
   const parts = ip.split('.').map((p) => Number.parseInt(p, 10));
   if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {

@@ -13,7 +13,7 @@ import { ChannelDispatcher } from './channel.ts';
 import type { Ticket } from './channel.ts';
 import { LoginDispatcher } from './login.ts';
 import type { StageBResources } from './handshake.ts';
-import { TcpServer } from './tcp.ts';
+import { DEFAULT_TCP_BIND_HOST, TcpServer } from './tcp.ts';
 import { sendStageA } from './handshake.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../protocol/ip.ts';
 
@@ -81,6 +81,14 @@ export interface BnbServerConfig {
   readonly defaultMapName?: string;
   /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
   readonly udpPort?: number;
+  /**
+   * Bind address for the UDP relay, independent of `host` (which is the TCP bind).
+   *
+   * Defaults to `::` -- dual-stack -- because an IPv4-only wildcard can neither receive from nor
+   * send to an IPv6 peer. Passing `0.0.0.0` here restores the old IPv4-only behaviour for
+   * operators who want it; it is no longer the default (§139.17).
+   */
+  readonly udpHost?: string;
 
   /**
    * Allow a chief to start alone (the reference's `--allow-solo`).
@@ -222,7 +230,7 @@ export class BnbServer {
     const base = named ?? DEFAULT_CHANNELS;
     const channels = cfg.channels
       ?? (cap === undefined ? base : base.map((c) => ({ ...c, capacity: cap })));
-    const hostname = cfg.host ?? '0.0.0.0';
+    const hostname = cfg.host ?? DEFAULT_TCP_BIND_HOST;
     // One shared instance: both listeners answer C->S 9 from it, and two copies would let them
     // disagree about whether the client's cached channel blob is current.
     const resources = cfg.resources ?? { payloads: new Map(), versions: new Map() };
@@ -396,7 +404,11 @@ export class BnbServer {
         ? null
         : new UdpRelayHost({
             port: cfg.udpPort,
-            host: hostname,
+            // NOT `hostname`: that is the TCP bind, whose default was chosen for the listeners.
+            // The relay has its own default (`::`, dual-stack) because an IPv4-only wildcard
+            // cannot receive from or send to an IPv6 peer -- see `udp-host.ts` and §139.17. An
+            // explicit `cfg.udpHost` wins; otherwise the relay's own default applies.
+            ...(cfg.udpHost !== undefined ? { host: cfg.udpHost } : {}),
             relayRooms: () => this.channelDispatcher.relayRooms(),
             onPosition: (room, slot, px, py) =>
               this.channelDispatcher.applyRelayPosition(room.roomNo, slot, px, py),

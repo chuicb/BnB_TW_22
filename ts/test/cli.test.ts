@@ -114,6 +114,16 @@ describe('toServerConfig translates without dropping or inverting', () => {
     expect(toServerConfig(parseCli(['--login-ip', '10.1.1.1', '--redirect-ip', '10.2.2.2'])).redirectIp).toBe('10.2.2.2');
   });
 
+  test('an IPv6 relay address is rejected at startup, not mid-match', () => {
+    // The relay address rides S->C 7 / S->C 135 in a 4-byte field, so `::1` cannot be encoded.
+    // Before this check the throw happened inside `relayEndpoint` while the first 135s were being
+    // written, i.e. some members had already been told the round started and the rest never were.
+    expect(() => toServerConfig(parseCli(['--login-ip', '::1']))).toThrow(/IPv4/);
+    expect(() => toServerConfig(parseCli(['--login-ip', '10.1.1.1', '--redirect-ip', '::1']))).toThrow(/IPv4/);
+    // The IPv4 form still passes, and so does every other flag combination the CLI defaults to.
+    expect(toServerConfig(parseCli([])).redirectIp).toBe(CLI_DEFAULTS.loginIp);
+  });
+
   test('seconds become milliseconds and negatives are clamped to 0 (= disabled)', () => {
     // `server.fuse_fallback = max(0.0, args.fuse_fallback)` at :6084.
     const o = toServerConfig(parseCli(['--fuse-fallback', '4.5', '--bubble-timeout', '-1']));

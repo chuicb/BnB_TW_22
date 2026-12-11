@@ -20,6 +20,7 @@ import { parseArgs } from 'node:util';
 import { BnbServer } from './server/bnb-server.ts';
 import type { BnbServerConfig } from './server/bnb-server.ts';
 import { DEFAULT_MAP_ID } from './server/bnb-server.ts';
+import { isIpv4 } from './protocol/ip.ts';
 
 /** The reference's `DEFAULT_CHANNEL_CAPACITY` (emu_server.py:352). */
 const DEFAULT_CHANNEL_CAPACITY = 300;
@@ -171,6 +172,15 @@ export function parseCli(argv: readonly string[]): CliOptions {
  */
 export function toServerConfig(o: CliOptions, extra: { assetRoot?: string; log?: (m: string) => void } = {}): BnbServerConfig {
   const redirectIp = o.redirectIp ?? o.loginIp;
+  // The relay address reaches the client inside S->C 7 and S->C 135 as a 4-byte field
+  // (`inet_aton` / `ipToNetworkU32`), so an IPv6 literal cannot be represented at all -- it used
+  // to surface as a thrown `invalid IPv4 address` in the middle of round start, after some
+  // members had already received their 135. Reject it here instead, where the operator can see it
+  // and nothing has been sent. This is about the *advertised* address only; the listeners bind
+  // dual-stack, so IPv6 clients are unaffected.
+  if (!isIpv4(redirectIp)) {
+    throw new Error(`--redirect-ip/--login-ip must be an IPv4 literal, got ${JSON.stringify(redirectIp)} (the relay address is a 4-byte wire field)`);
+  }
   return {
     host: o.host,
     loginPort: o.port,

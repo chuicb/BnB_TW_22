@@ -9,21 +9,44 @@
  * Two Bun-specific details matter:
  *   * `socket.send` is synchronous and throws on an unreachable address; a single bad
  *     endpoint must not take the relay down, so failures are counted and swallowed.
- *   * the socket must be bound to 0.0.0.0, not localhost, or peers behind another NAT
- *     candidate cannot reach it.
+ *   * the socket must be bound to a wildcard, not localhost, or peers behind another NAT
+ *     candidate cannot reach it. **Which wildcard is not a detail**: `0.0.0.0` is IPv4-only, so
+ *     an IPv6 peer cannot even reach it (`ENETUNREACH`) and no reply can be sent to one
+ *     (`EAFNOSUPPORT`). `::` is dual-stack: measurably, a `::` socket sends to both
+ *     `127.0.0.1` and `::1`, while a `0.0.0.0` socket sends to neither IPv6 form, including the
+ *     IPv4-mapped `::ffff:127.0.0.1`.
  */
 import { MtudpRelay, type Endpoint, type RelayHost, type RelayRoom, type RelayStats } from './mtudp.ts';
 import { normalizePeerIp } from './peer-ip.ts';
 
 export interface UdpHostOptions {
   port: number;
-  /** Bind address. Defaults to 0.0.0.0 -- a relay on 127.0.0.1 is unreachable. */
+  /**
+   * Bind address. Defaults to `::`, which is dual-stack on Linux/Bun and therefore reaches both
+   * address families.
+   *
+   * It used to default to `0.0.0.0`. That is IPv4-only, and it silently contradicted the rest of
+   * this module: `normalizePeerIp` exists specifically so an IPv6 peer's datagram source matches
+   * its session address (§139.8.1), but a `0.0.0.0` socket can neither receive from an IPv6 peer
+   * nor send to one. Attribution was fixed while the transport underneath it could not carry the
+   * traffic. An operator who needs IPv4-only can pass `0.0.0.0` explicitly.
+   */
   host?: string;
   relayRooms: () => Iterable<RelayRoom>;
   /** Forwarded to the relay; see `RelayHost.onPosition`. */
   onPosition?: (room: RelayRoom, slot: number, px: number, py: number) => void;
   log?: (msg: string) => void;
 }
+
+/**
+ * Wildcard bind address for the relay socket.
+ *
+ * `::` (not `0.0.0.0`): a dual-stack socket sends to and receives from both families, which is
+ * what a relay serving arbitrary peers needs. Measured on Bun: a `::` socket delivers to
+ * `127.0.0.1` and `::1`; a `0.0.0.0` socket delivers to IPv4 only and throws EAFNOSUPPORT for
+ * every IPv6 target, including IPv4-mapped literals.
+ */
+export const DEFAULT_BIND_HOST = '::';
 
 export interface UdpSocketLike {
   readonly port: number;
@@ -112,7 +135,7 @@ export class UdpRelayHost {
   async start(): Promise<number> {
     if (this.boundPort !== null) return this.boundPort;
     this.socket = await this.factory({
-      hostname: this.opts.host ?? '0.0.0.0',
+      hostname: this.opts.host ?? DEFAULT_BIND_HOST,
       port: this.opts.port,
       socket: {
         data: (_socket, data, port, address) => {

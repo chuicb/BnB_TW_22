@@ -43,8 +43,23 @@ export interface Dispatcher {
   onOpen?(session: Session): void;
 }
 
+/**
+ * Wildcard bind for the TCP listeners.
+ *
+ * `::` rather than `0.0.0.0`: a dual-stack listener accepts IPv4 and IPv6, and a `0.0.0.0`
+ * listener rejects every IPv6 client at connect time. Measured on Bun (see §139.17).
+ */
+export const DEFAULT_TCP_BIND_HOST = '::';
+
 export interface TcpServerOptions {
   readonly port: number;
+  /**
+   * Bind address. Defaults to `::` (dual-stack).
+   *
+   * It used to default to `0.0.0.0`, which accepts IPv4 only: measured, an IPv6 client's connect
+   * to a `0.0.0.0` listener fails outright, so the game could not be reached at all over IPv6 --
+   * on the login and channel listeners, not just the relay. `::` accepts both families on Bun.
+   */
   readonly hostname?: string;
   readonly role: Role;
   readonly dispatcher: Dispatcher;
@@ -72,7 +87,7 @@ export class TcpServer {
   start(): void {
     if (this.listener !== null) throw new Error('listener already started');
     this.listener = Bun.listen<Session>({
-      hostname: this.opts.hostname ?? '0.0.0.0',
+      hostname: this.opts.hostname ?? DEFAULT_TCP_BIND_HOST,
       port: this.opts.port,
       socket: {
         open: (socket) => this.open(socket),
@@ -83,7 +98,7 @@ export class TcpServer {
         },
       },
     });
-    this.log(`listening on ${this.opts.hostname ?? '0.0.0.0'}:${this.listener.port} (${this.opts.role})`);
+    this.log(`listening on ${this.opts.hostname ?? DEFAULT_TCP_BIND_HOST}:${this.listener.port} (${this.opts.role})`);
     // A peer can announce a frame body it never finishes sending, which parks every later byte
     // behind an incomplete frame in `Session.ingest`. Sweeping is the only way to notice: there
     // is no read timeout on the socket itself, so without this the session waits forever and the

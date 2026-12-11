@@ -125,6 +125,83 @@ describe('UDP send backpressure is not silently discarded', () => {
   });
 });
 
+/**
+ * An IPv6 peer must be able to reach the relay, and the relay must be able to answer.
+ *
+ * The bind address used to default to `0.0.0.0`, which is IPv4-only: measured, an IPv6 peer's
+ * send to such a socket throws `ENETUNREACH`, and the socket cannot send to any IPv6 target
+ * (`EAFNOSUPPORT`) -- not even the IPv4-mapped literal `::ffff:127.0.0.1`. That silently
+ * contradicted `normalizePeerIp`, which exists precisely so an IPv6 peer's datagram source
+ * matches its session address (§139.8.1). Attribution was fixed while the transport underneath
+ * it could not carry the traffic.
+ *
+ * `::` is dual-stack: measured on Bun it sends to both `127.0.0.1` and `::1`.
+ */
+describe('IPv6 peers are reachable', () => {
+  const v6Peer = async () => {
+    const received: Uint8Array[] = [];
+    const socket = await (Bun as unknown as {
+      udpSocket: (o: unknown) => Promise<{
+        port: number;
+        send(d: Uint8Array, p: number, a: string): boolean;
+        close(): void;
+      }>;
+    }).udpSocket({
+      hostname: '::1',
+      port: 0,
+      socket: { data: (_s: unknown, d: Uint8Array) => received.push(new Uint8Array(d)), error: () => {} },
+    });
+    return {
+      port: socket.port,
+      send: (d: Uint8Array, p: number) => socket.send(d, p, '::1'),
+      received,
+      close: () => socket.close(),
+    };
+  };
+
+  test('a punch from an IPv6 peer binds it, and a second peer receives the forward', async () => {
+    const members = new Map<number, RelayMember>();
+    const room: RelayRoom = { roomNo: 0, started: true, members };
+    // No `host` option: the point is the default.
+    const relay = new UdpRelayHost({ port: 0, relayRooms: () => [room] });
+    const relayPort = await relay.start();
+    const a = await v6Peer();
+    const b = await v6Peer();
+    try {
+      const memA: RelayMember = { uid: 1001, slot: 1, peerIp: '::1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
+      const memB: RelayMember = { uid: 1002, slot: 2, peerIp: '::1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
+      members.set(1, memA);
+      members.set(2, memB);
+
+      // Both peers claim their own slot, which is the only reliable binding evidence.
+      const claim = (uid: number, slot: number) => {
+        const frame = new Uint8Array(12);
+        const dv = new DataView(frame.buffer);
+        dv.setUint32(0, uid);
+        dv.setUint32(4, 0);
+        frame.set([UDP_TYPE.action, slot, 0x00, 0x2a], 8);
+        return udpEncodeFrame(frame);
+      };
+      a.send(claim(1001, 1), relayPort);
+      expect(await until(() => memA.udpAddr !== null)).toBe(true);
+      expect(memA.udpAddr).toEqual({ ip: '::1', port: a.port } as never);
+
+      // B must bind before A's frame has anywhere to go: the relay forwards only to a bound
+      // endpoint (`udpAddr !== null`), which is the reference's rule too.
+      b.send(claim(1002, 2), relayPort);
+      expect(await until(() => memB.udpAddr !== null)).toBe(true);
+
+      // A's frames now reach B: the send path works for an IPv6 destination.
+      a.send(claim(1001, 1), relayPort);
+      expect(await until(() => b.received.length > 0)).toBe(true);
+    } finally {
+      relay.stop();
+      a.close();
+      b.close();
+    }
+  });
+});
+
 describe('UDP relay over real sockets', () => {
   const hosts: UdpRelayHost[] = [];
   const peers: Peer[] = [];
@@ -137,9 +214,12 @@ describe('UDP relay over real sockets', () => {
   test('a punch from one peer reaches the other, and its source port is learned', async () => {
     const members = new Map<number, RelayMember>();
     const room: RelayRoom = { roomNo: 0, started: true, members };
+    // No `host`: this runs on the default dual-stack bind, where an IPv4 datagram arrives with a
+    // *mapped* source (`::ffff:127.0.0.1`). `normalizePeerIp` must collapse that back to the
+    // `127.0.0.1` the TCP side recorded, or the bind comparison at `mtudp.ts:241` never matches
+    // and the relay silently drops every frame for IPv4 players (§139.17).
     const relay = new UdpRelayHost({
       port: 0,
-      host: '127.0.0.1',
       relayRooms: () => [room],
     });
     hosts.push(relay);
@@ -252,4 +332,48 @@ describe('UDP relay over real sockets', () => {
     expect(host2.stats.received).toBe(1);
   });
 
+});
+
+describe('the TCP listeners bind dual-stack', () => {
+  // Placed here with the UDP/IPv6 test because it is the same defect one layer up: `0.0.0.0`
+  // accepts IPv4 only, so an IPv6 client is refused at connect time on the *login* and *channel*
+  // listeners -- the front door -- not merely on the relay.
+  test('a default TcpServer accepts both an IPv4 and an IPv6 client', async () => {
+    const { TcpServer } = await import('../src/server/tcp.ts');
+    const srv = new TcpServer({
+      port: 0,
+      role: 'login',
+      dispatcher: { dispatch: () => undefined } as never,
+      log: () => undefined,
+    } as never);
+    srv.start();
+    const port = srv.port ?? 0;
+    expect(port).toBeGreaterThan(0);
+
+    const accepted: string[] = [];
+    const dial = async (host: string): Promise<string> => {
+      try {
+        const sock = await Bun.connect({
+          hostname: host,
+          port,
+          socket: {
+            data: () => undefined,
+            open: () => accepted.push(host),
+            close: () => undefined,
+            error: () => undefined,
+          },
+        } as never);
+        sock.end();
+        return 'ok';
+      } catch (err) {
+        return `failed: ${(err as Error).message}`;
+      }
+    };
+
+    // Drained so both `open` callbacks run before the assertion.
+    const results = [await dial('127.0.0.1'), await dial('::1')];
+    srv.stop();
+    expect(results).toEqual(['ok', 'ok']);
+    expect(accepted.sort()).toEqual(['127.0.0.1', '::1']);
+  });
 });
