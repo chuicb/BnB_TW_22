@@ -243,6 +243,55 @@ describe('round start prunes relay endpoints', () => {
     expect(pruned.sort((x, y) => x - y)).toEqual([11, 22]);
   });
 
+  test('the reset is lopsided: end clears the flag but keeps the timeout count', () => {
+    // `emu_server.py:4341-4345` (reset_round_state) clears `udp_addr`, `udp_fallback` *and*
+    // `udp_timeouts`; `:4584-4585` (end_round) clears only the first two. The asymmetry is the
+    // reference's, and it is load-bearing for diagnosis: the counter says how bad the round that
+    // just ended was, so a prepare-room view still shows it, and only the next round forgets.
+    // Treating the pair symmetrically is the tidier-looking change that destroys that number.
+    const pending: Array<() => void> = [];
+    const games = new GameChannels({
+      loadMap: realMap,
+      catalog: assets.items,
+      bombers: assets.bombers,
+      relay: () => ({ ip: 0x7f000001, port: 9000 }),
+      log: () => {},
+      now: () => Date.now(),
+      // Capture the scheduled callbacks instead of dropping them: the load handshake is timer
+      // driven, and a fake that never fires would let `acknowledgeLoad` no-op while the test
+      // still passed for the wrong reason.
+      schedule: (fn: () => void) => { pending.push(fn); return { cancel: () => {} }; },
+      pruneRelay: () => {},
+    } as never);
+    const lobby = new Lobby();
+    const a = new Session('channel', 'a');
+    a.uid = 11;
+    const room = lobby.create({
+      session: a, title: 't', mapId: 0, mapName: 'Village00', charId: 0, world: 0, channel: 0,
+    });
+    if (room === null) throw new Error('room cap reached');
+    room.memberAt(0)!.ready = true;
+    expect(games.tryStart(a, room, true)).toBe(true);
+    // S->C 182 must go out before the ack is legitimate; that send is on its own timer.
+    while (pending.length > 0) pending.shift()!();
+    // `finishRound` needs `g.round`, which only exists once the load handshake completes, so the
+    // ack has to be driven for real rather than faked.
+    games.acknowledgeLoad(a, room, true);
+    const m = room.memberAt(0)!;
+    m.udpTimeouts = 3;
+    m.udpFallback = true;
+    m.udpAddr = { ip: '10.0.0.1', port: 4000 };
+    // `null` winner = an abandoned round, which settles immediately instead of waiting out the
+    // four-second animation delay -- the timer path is not what this test is about.
+    games.finishRound(room, null);
+    // `udpAddr` is the other half of the reset: end_round *does* clear it (`:4584`), so only the
+    // timeout count survives. Asserted as a tuple because `toMatchObject` would silently accept
+    // a non-null address by ignoring the extra fields.
+    expect<[number, boolean, { ip: string; port: number } | null]>(
+      [m.udpTimeouts, m.udpFallback, m.udpAddr],
+    ).toEqual([3, false, null]);
+  });
+
   test('a hand-built deps without the hook still starts', () => {
     // The hook is optional; most suites construct GameDeps by hand. Omitting it must not turn a
     // legal start into a crash -- the cost is a stale binding, not a broken room.
