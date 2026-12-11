@@ -167,12 +167,15 @@ describe('UDP send backpressure is not silently discarded', () => {
     const before = host.stats.received;
     host.stop();
     expect(init).not.toBeNull();
-    const drainSeen = host.socketStats.drainSeen;
     const drain = init!.socket.drain;
     expect(drain).toBeDefined();
+    const drainSeen = host.socketStats.drainSeen;
+    // Exact, not `>=`: comparing the counter against itself cannot fail, and the earlier
+    // version did exactly that -- deleting `this.drainSeen++` from the handler left it green.
+    // A drain event is the one thing this handler exists to record, so it must move by one.
     expect(() => drain!(init!.socket as never)).not.toThrow();
-    // A counter, not a state change: nothing about the torn-down host moved.
-    expect(host.socketStats.drainSeen).toBeGreaterThanOrEqual(drainSeen);
+    expect(host.socketStats.drainSeen).toBe(drainSeen + 1);
+    // A counter, not a state change: nothing else about the torn-down host moved.
     expect(host.stats.received).toBe(before);
   });
 
@@ -199,6 +202,25 @@ describe('UDP send backpressure is not silently discarded', () => {
  *
  * `::` is dual-stack: measured on Bun it sends to both `127.0.0.1` and `::1`.
  */
+describe('start() is idempotent', () => {
+  test('a second start() reuses the bound socket instead of binding a new one', async () => {
+    // `start()` is awaited from several places (the room layer, the S->C 135 reply) and the
+    // guard is what makes the second call a no-op. Without it each await builds a second
+    // socket and overwrites `this.socket`, orphaning the first: its port is never closed and
+    // the relay silently splits across two sockets, so half the traffic goes nowhere.
+    let calls = 0;
+    const host = new UdpRelayHost({ port: 0, relayRooms: () => [] }, () => {
+      calls++;
+      return Promise.resolve({ port: 40000 + calls, send: () => true, close: () => undefined });
+    });
+    const first = await host.start();
+    const second = await host.start();
+    expect({ calls, first, second }).toEqual({ calls: 1, first, second: first });
+    expect(host.port).toBe(first);
+    host.stop();
+  });
+});
+
 describe('IPv6 peers are reachable', () => {
   const v6Peer = async () => {
     const received: Uint8Array[] = [];
