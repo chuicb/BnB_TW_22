@@ -1106,6 +1106,39 @@ describe('UDP position tracking', () => {
     h.relay.receive(frame(3, 2, [0, 0, 0, 0x01]), { ip: '10.0.0.7', port: 5000 });
     expect(h.seen).toEqual([]);
   });
+
+  test('every layout has its own length gate, and a short frame reports nothing', () => {
+    // Only op 2 was pinned above. The other two gates were not, and the failure mode is not a
+    // throw: `inner[8]` on a short frame is `undefined`, `undefined << 8` is `0`, so the relay
+    // reports position (0, 0) -- a *legal* cell, which every proximity rule then believes.
+    // The reference has the same three gates (`emu_server.py:1019-1031`) and simply does not
+    // write `player_pos` for a short frame, so "reports nothing" is the oracle's behaviour too.
+    //
+    // Each case is one byte short of its own layout: op 0 needs 9, op 1 needs 12, op 2 needs 11.
+    for (const [op, payload] of [
+      [0, [0, 0, 0, 0]], // 8 bytes total
+      [1, [0, 3, 0, 0, 0x00, 0xc8, 0x01]], // 11 bytes total
+      [2, [0, 0, 0, 0x01, 0xa0, 0x00]], // 10 bytes total
+    ] as Array<[number, number[]]>) {
+      const h = posHarness();
+      h.relay.receive(frame(3, op, payload), { ip: '10.0.0.7', port: 5000 });
+      expect({ op, seen: h.seen }).toEqual({ op, seen: [] });
+    }
+  });
+
+  test('op 0 masks x and y to 10 bits each', () => {
+    // `(raw >>> 4) & 0x3FF`, not a bare shift. Without the mask the high bits of y bleed into
+    // x, and the relay reports a cell far outside the grid -- which `cellOfPx` then clamps to
+    // the edge, silently moving the player to a corner.
+    const h = posHarness();
+    const raw = ((0x3ff << 4) | (0x3ff << 14)) >>> 0; // both fields saturated
+    h.relay.receive(
+      frame(3, 0, [0, raw & 0xff, (raw >>> 8) & 0xff, (raw >>> 16) & 0xff, (raw >>> 24) & 0xff]),
+      { ip: '10.0.0.7', port: 5000 },
+    );
+    expect(h.seen).toEqual([{ slot: 3, px: 0x3ff, py: 0x3ff }]);
+  });
+
 });
 
 describe('the bound index cannot outlive the binding', () => {
