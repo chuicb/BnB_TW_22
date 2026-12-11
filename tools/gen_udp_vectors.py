@@ -447,6 +447,28 @@ def scenarios() -> dict:
         # to the room) is the only thing that can reach uid 30.
         {"from": ("::1:4000", 5000), "frames": [P(21, 22, action_op0(3, 360, 180))]},
     ])
+    # A member that MOVES: same uid, same IP, new port. The oracle compares `udp_addr != addr`
+    # and rebinds (`emu_server.py:1041-1042`), so the old endpoint stops resolving immediately.
+    #
+    # This scenario does NOT discriminate the §139.9.1 index check, and the reason is worth
+    # recording: TS's `bind()` already deletes the previous key on the same call
+    # (`mtudp.ts:307-309`), so a move cannot leave a stale entry. The index check added in
+    # §139.9.1 is belt-and-braces over an invariant, not a fix for a reachable bug. What this
+    # scenario pins is the move semantics themselves: the abandoned endpoint must stop being
+    # attributed, and the member must end up at the new one.
+    S("member_moves_endpoint", [
+        (11, 1, "10.0.0.1"), (22, 2, "10.0.0.2"),
+    ], [
+        # uid 11 binds :4000, then moves to :4001 by claiming itself again.
+        {"from": ("10.0.0.1", 4000), "frames": [P(11, 0, PUNCH(2))]},
+        {"from": ("10.0.0.1", 4001), "frames": [P(11, 0, PUNCH(2))]},
+        # A punch arriving from the ABANDONED :4000 must not be attributed to uid 11 any more.
+        # uid 22 binds first so there is somewhere for a misattributed punch to go: uid 11
+        # always addresses slot 2, whose member is bound, so an incorrect attribution produces a
+        # send to :5000 and a correct one produces nothing at all.
+        {"from": ("10.0.0.2", 5000), "frames": [P(22, 0, PUNCH(1))]},
+        {"from": ("10.0.0.1", 4000), "frames": [PUNCH(2)]},
+    ])
     # Attribution itself must be room-local: two players on the same IP but in different rooms
     # are not candidates for each other's punches, even though the IP is identical.
     S("two_rooms_same_ip_attribution", [

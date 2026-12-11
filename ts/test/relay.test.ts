@@ -834,9 +834,14 @@ describe('relay attribution', () => {
    * attributed to somebody who is no longer there -- the attribution the index exists to get
    * right, silently inverted.
    *
-   * Reachable without any index bug: any write to `udpAddr` that does not also update the index
-   * (a direct assignment, `pruneMember` from an unexpected caller) leaves exactly this state.
-   * This pins the invariant rather than the call sites that happen to maintain it today.
+   * Honest classification: this is currently **unreachable through production code**. `bind()` is
+   * the only writer of a non-null `udpAddr` (`mtudp.ts:310`) and it deletes the previous key on
+   * the same call (`:307-309`); every clearing site sets null. So the check is belt-and-braces,
+   * not a fix for a live defect -- it is here because the invariant is cheap to state and the
+   * cost of being wrong about "unreachable" is a silently inverted attribution.
+   *
+   * The test therefore reaches the state the way a future caller would: by writing the field.
+   * Its value is that it fails if the check is loosened back to the null-only form.
    */
   test('an index entry whose member moved away is not trusted', () => {
     const h = harness();
