@@ -944,6 +944,45 @@ describe('relay attribution', () => {
   });
 
   /**
+   * Pruning drops the punches this member *sent*, so they cannot be replayed to whoever takes
+   * the slot next.
+   *
+   * This is the other half of the test above, and it was the unasserted half. Deleting
+   * `lastPunch.delete(member.uid)` from `pruneMember` left all 875 tests green, because every
+   * existing prune test asks what prune *keeps*. The leak is not a stale map entry that sits
+   * there costing bytes: `replayPunchesTo` walks the room on the next bind and hands the entry
+   * to the slot's new occupant, so player B receives a hole punch that player A aimed at a
+   * slot A no longer holds. On a shared NAT that is the wrong endpoint being told to punch at
+   * the wrong peer, with nothing in the logs to say so.
+   *
+   * `emu_server.py:886` pops it for the same reason.
+   */
+  test('pruning drops the punches the member sent, so no one replays them later', () => {
+    const h = harness();
+    const a = h.addMember(1011, 0, '10.0.0.1');
+    const b = h.addMember(1022, 1, '10.0.0.1');
+    h.start();
+    // a binds and punches slot 1 while b is still unbound: cached as lastPunch[1011][1].
+    h.relay.receive(punch(1), ep(5001));
+    expect(a.udpAddr).toEqual(ep(5001));
+    // The cached form is the *framed* payload (length byte + inner + crc), ready to resend.
+    expect(h.relay.caches.last).toEqual({ '1011': { '1': '040001014a' } });
+    // a is pruned but remains in the room -- that is what makes the stale entry reachable,
+    // because `replayPunchesTo` walks `room.members`, not the binding index.
+    h.relay.pruneMember(a);
+    expect(h.relay.caches.last).toEqual({});
+    // b arrives; only its own bind/action may reach it.
+    h.sent.length = 0;
+    h.relay.receive(action(1, 0x2a), ep(5002));
+    expect(b.udpAddr).toEqual(ep(5002));
+    // The stale punch is `[0,1,1]` (type punch, flag 1, slot 1). It must not appear.
+    const replayed = h.sent
+      .filter((x) => x.to.port === 5002)
+      .flatMap((x) => [...udpDecodeDatagram(x.payload)]);
+    expect(replayed.some((f) => f[0] === UDP_TYPE.punch)).toBe(false);
+  });
+
+  /**
    * The IP sweep is scoped to the pruned member's own peer IP.
    *
    * `prune_endpoint_state` drops every cached *endpoint* on `member.peer_ip`, because a slot

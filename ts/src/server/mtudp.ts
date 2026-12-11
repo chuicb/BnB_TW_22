@@ -985,7 +985,16 @@ export class MtudpRelay {
    */
   pruneMember(member: RelayMember): void {
     this.lastPunch.delete(member.uid);
-    if (member.udpAddr !== null) this.pendingPunch.delete(MtudpRelay.key(member.udpAddr));
+    // The `pendingPunch` entry for this member's own endpoint is dropped by the IP sweep two
+    // lines below -- every path that binds a member requires `addr.ip === member.peerIp`
+    // (`memberByUid`, `memberBySlot` and the complement walk all filter on it), so
+    // `parseKey(udpAddr).ip === peerIp` always holds and the sweep always reaches it. Deleting
+    // this line is therefore an *equivalent mutant*: measured, all 876 tests stay green.
+    //
+    // Kept anyway, because it states the reference's shape (`emu_server.py:888-889` pops the
+    // exact address and then sweeps the IP) and because the day a bind path stops requiring the
+    // IP match, this line is the one that still holds. What would be wrong is a test asserting
+    // it: that test could not fail, and this audit has deleted enough of those (§139.23).
     // Every endpoint on the same IP is now less resolvable, not more: cached punches for
     // them were collected against a slot set that no longer exists.
     //
