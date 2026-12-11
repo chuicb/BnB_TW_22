@@ -457,6 +457,57 @@ describe('the TCP listeners bind dual-stack', () => {
  * are network answers (nothing listens on port 9; 2001:db8::/32 is documentation space), so
  * they prove the address was accepted for routing. Only EAFNOSUPPORT proves it was not.
  */
+/**
+ * A bind that fails must leave the host in a state you can retry from.
+ *
+ * §139.13.4 kept "OS port exhaustion" as an unknown, and it still is -- but the part that
+ * actually matters for this code is not *whether* a bind can fail, it is what the object does
+ * when it does. `EADDRINUSE` is the same shape as exhaustion (`EMFILE`/`EADDRNOTAVAIL`): the
+ * factory rejects, `await start()` throws, and no socket is installed.
+ *
+ * The hazard is a half-initialised host. `start()` assigns `this.socket` from the factory and
+ * `boundPort` from it afterwards, so a rejection before the assignment has to leave *both*
+ * unset; if `boundPort` were set first, the host would advertise a port it does not own and
+ * every S->C 135 would point players at a socket serving someone else. Measured here rather
+ * than reasoned about, because the ordering is one edit away from inverting.
+ */
+describe('a failed bind leaves the host retryable', () => {
+  const hostAt = (port: number): UdpRelayHost =>
+    new UdpRelayHost({
+      port,
+      host: '127.0.0.1',
+      rooms: () => [],
+      log: () => {},
+    } as never);
+
+  test('the second host on a taken port rejects, and stays unbound', async () => {
+    const first = hostAt(0);
+    const port = await first.start();
+    expect(port).toBeGreaterThan(0);
+    const second = hostAt(port);
+    await expect(second.start()).rejects.toThrow();
+    // The half-initialised-state check: no port advertised, and the relay object is intact
+    // (the room layer prunes through it whether or not a socket came up).
+    expect(second.port).toBeNull();
+    expect(typeof second.mtudp.receive).toBe('function');
+    first.stop();
+    second.stop();
+  });
+
+  test('the same host can bind once the port is free', async () => {
+    const first = hostAt(0);
+    const port = await first.start();
+    const second = hostAt(port);
+    await expect(second.start()).rejects.toThrow();
+    // Retrying the *failed* object must work: the rejection left nothing latched.
+    first.stop();
+    const rebound = await second.start();
+    expect(rebound).toBeGreaterThan(0);
+    expect(second.port).toBe(rebound);
+    second.stop();
+  });
+});
+
 describe('the relay wildcard accepts both address families', () => {
   type SendErr = { code?: string } | null | undefined;
 
