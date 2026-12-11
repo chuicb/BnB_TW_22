@@ -2675,6 +2675,63 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             proto.last_punch.clear()
             srv.rooms.pop(9601, None)
 
+    async def test_mtudp_nine_byte_frame_is_prefixed_only_when_it_is_a_keepalive(self):
+        """A 9-byte frame is prefixed only if its last byte is the keepalive type.
+
+        `emu_server.py:921-922` is two clauses, not one:
+
+            (len >= 10 and byte8 in (0,1,4)) or (len == 9 and byte8 == 4)
+
+        The second clause exists because a prefixed 1-byte keepalive is exactly 9 bytes --
+        the shortest prefixed form there is. Relaxing the first clause to `>= 9` therefore
+        swallows that exception: a 9-byte *raw* frame whose byte 8 happens to be 0 or 1 is
+        re-read as an 8-byte prefix plus a 1-byte inner, and the whole frame is discarded
+        because the inner is too short to be anything.
+
+        Measured, on `000000160000000001` (9 bytes, byte 8 = 1) with two unbound members on
+        the IP: correctly read, it is a raw punch that binds slot 1; read with `>= 9`, it binds
+        nobody. The oracle's own suite did not notice -- `>= 9` left all 169 tests green --
+        and neither did the TS suite for the mirror-image edit, so both sides are pinned here
+        and in `relay.test.ts`.
+
+        The asymmetry is the reference's and is not cosmetic: the extra byte in `>= 10` is
+        exactly what distinguishes "8 bytes of prefix + at least 2 bytes of frame" from
+        "a raw frame that happens to be 9 bytes long".
+        """
+        async with RunningServer() as srv:
+            proto = srv.udp_transport.get_protocol()
+            self.assertIsInstance(proto, emu.MtudpRelayProtocol)
+            proto.pending_punch.clear()
+            proto.last_punch.clear()
+
+            room = emu.Room(room_id=9004, room_no=0, title="t", chief_uid=1, map_id=298)
+            room.started = True
+            members = []
+            for uid, slot in ((11, 0), (22, 1)):
+                sess = emu.Session(None, f"10.0.0.1:{4000 + slot}")
+                sess.uid, sess.slot = uid, slot
+                sess.nick = f"u{uid}"
+                sess.udp_addr = None
+                sess.room_id, sess.phase = room.room_id, "game"
+                room.members[slot] = sess
+                members.append(sess)
+            srv.rooms[9004] = room
+
+            try:
+                # 9-byte frame, byte 8 == 1 (action-shaped). Under `>= 9` its first 8 bytes are
+                # eaten as a prefix and the remaining single byte is thrown away.
+                proto.datagram_received(
+                    bc.udp_encode_frame(bytes.fromhex("000000160000000001")), ("10.0.0.1", 4000))
+                # Read correctly this is a raw punch naming slot 0, which excludes slot 0 and
+                # leaves slot 1 as the only candidate.
+                self.assertEqual(members[1].udp_addr, ("10.0.0.1", 4000))
+                self.assertIsNone(members[0].udp_addr)
+                self.assertIn(22, proto.last_punch)
+            finally:
+                proto.pending_punch.clear()
+                proto.last_punch.clear()
+                srv.rooms.pop(9004, None)
+
     async def test_mtudp_only_a_round_start_slot_is_cached(self):
         """`target_slot < 10` guards both the cache and the exclusion, and no test reached it.
 

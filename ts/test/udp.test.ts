@@ -64,6 +64,23 @@ describe('UDP framing vs oracle', () => {
     expect(() => udpDecodeDatagram(good.subarray(0, good.length - 2))).toThrow(PacketCodecError);
   });
 
+  test('a frame whose declared length runs past the datagram is rejected, not clipped', () => {
+    // `subarray` clamps, so without the length check a truncated frame is *silently accepted*
+    // and its clipped bytes are handed back as a frame. The existing truncation test removes
+    // the CRC byte from an otherwise valid datagram, which trips the CRC instead and therefore
+    // never reaches this branch -- deleting the length check left all 879 TS tests green.
+    //
+    // This input is the one that matters: `03 09 00` declares a 3-byte body (needs 4 bytes
+    // total) but only 3 are present, *and* its CRC residue is already 0. So there is no second
+    // line of defence -- the length check is the only thing that rejects it, and without it the
+    // decoder returns a bogus frame `09`.
+    const truncated = Uint8Array.from(Buffer.from('030900', 'hex'));
+    expect(() => udpDecodeDatagram(truncated)).toThrow(PacketCodecError);
+    // And the same shape at a non-zero offset, so the check is not merely `length > 0`.
+    const prefixed = Uint8Array.from(Buffer.from('0204f004' + '0900', 'hex'));
+    expect(() => udpDecodeDatagram(prefixed)).toThrow(PacketCodecError);
+  });
+
   test('a zero length byte is malformed', () => {
     expect(() => udpDecodeDatagram(new Uint8Array([0]))).toThrow(PacketCodecError);
   });

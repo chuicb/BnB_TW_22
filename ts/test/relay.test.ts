@@ -592,6 +592,34 @@ describe('relay attribution', () => {
     expect(cachedFor(12)).toHaveLength(0);
   });
 
+  test('a 9-byte frame is prefixed only when its last byte is a keepalive', () => {
+    // `splitRelayPrefix` has two clauses and they are not interchangeable:
+    //
+    //   len == 9  and byte8 == keepalive   -> prefixed (the shortest prefixed form: 8 bytes of
+    //                                         prefix + a 1-byte keepalive)
+    //   len >= 10 and byte8 in {0,1,4}     -> prefixed
+    //
+    // Relaxing the second to `>= 9` swallows the first clause's exception: a 9-byte *raw* frame
+    // whose byte 8 happens to be 0 or 1 gets re-read as a prefix plus a 1-byte inner, and is
+    // then discarded because the inner is too short to interpret. Measured: `>= 9` left all 879
+    // TS tests green (and the oracle's 169, for the mirror edit), so neither side had a witness.
+    //
+    // The frame below is a raw punch naming slot 0, which excludes that slot and leaves slot 1
+    // as the only candidate for an unbound member on the IP.
+    const h = harness();
+    const a = h.addMember(11, 0, '10.0.0.1');
+    const b = h.addMember(22, 1, '10.0.0.1');
+    h.start();
+    h.relay.receive(
+      udpEncodeFrame(Uint8Array.from(Buffer.from('000000160000000001', 'hex'))),
+      ep(4000),
+    );
+    expect(b.udpAddr).toEqual(ep(4000));
+    expect(a.udpAddr).toBeNull();
+    // And the punch reached slot 0's cache rather than being thrown away unparsed.
+    expect(Object.keys(h.relay.caches.last)).toEqual(['22']);
+  });
+
   test('the cached-endpoint table stays bounded, as MAX_PENDING_PUNCH requires', () => {
     // `MAX_PENDING_PUNCH = 256` is the reference's own bound (`emu_server.py:140`) and the
     // comment above it says the oldest quarter is evicted. Nothing checked that: with the cap
