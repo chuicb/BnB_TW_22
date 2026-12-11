@@ -63,6 +63,15 @@ def main(argv: list[str] | None = None) -> int:
         for key in ("bound", "positions"):
             if a[key] != b[key]:
                 problems.append(f"  {key}: oracle={a[key]}  ts={b[key]}")
+        # Cache state, when both sides emit it. Output-only comparison cannot see a
+        # cache-scope mistake until a *later* frame consumes the stale entry -- every relay
+        # defect §139.9-.11 found was exactly that shape, and §139.26 found another one
+        # (a punch cached before attribution was committed on the punch path but not the
+        # action path) that no send trace had ever shown.
+        for step_i, (sa, sb) in enumerate(zip(a["trace"], b["trace"])):
+            for key in ("pending", "last"):
+                if key in sa and key in sb and sa[key] != sb[key]:
+                    problems.append(f"  step {step_i} cache {key}: oracle={sa[key]}  ts={sb[key]}")
         if problems:
             diffs += 1
             if not args.quiet:

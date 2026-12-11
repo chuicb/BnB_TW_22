@@ -150,6 +150,35 @@ export class MtudpRelay {
     return { ...this.counters, cachedEndpoints: this.boundByAddr.size + this.pendingPunch.size };
   }
 
+  /**
+   * The two punch caches, for a differential that compares *state* and not only output.
+   *
+   * Every relay defect §139.9-.11 found was a cache-scope mistake, and each one was invisible
+   * until a *later* step happened to consume the stale entry. The differential compares
+   * sends/bound/positions only, so an implementation that keeps the wrong thing cached and
+   * never gets asked about it looks identical to a correct one. Emitting the caches makes the
+   * divergence visible at the step where it happens.
+   *
+   * Shape: endpoint (or uid) -> target slot -> the framed datagram, hex-encoded so it
+   * compares structurally rather than by Uint8Array identity. Read-only copies; the relay does
+   * not hand out its maps.
+   */
+  get caches(): {
+    pending: Record<string, Record<string, string>>;
+    last: Record<string, Record<string, string>>;
+  } {
+    const hex = (m: Map<number, Uint8Array>): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const [k, v] of m) out[String(k)] = Buffer.from(v).toString('hex');
+      return out;
+    };
+    const pending: Record<string, Record<string, string>> = {};
+    for (const [k, v] of this.pendingPunch) pending[k] = hex(v);
+    const last: Record<string, Record<string, string>> = {};
+    for (const [k, v] of this.lastPunch) last[String(k)] = hex(v);
+    return { pending, last };
+  }
+
   /** Endpoint key. IPv4 literals only -- the client addresses peers by dotted quad. */
   private static key(addr: Endpoint): string {
     return `${addr.ip}:${addr.port}`;
@@ -617,6 +646,22 @@ export class MtudpRelay {
       return;
     }
     this.bindIfUnbound(sender, addr, room);
+    // Commit any punch this endpoint cached *before* it was attributable, on **every**
+    // attributable action frame -- not only when `bindIfUnbound` happens to rebind.
+    //
+    // The reference does this unconditionally on the type-1 path
+    // (`emu_server.py:1033-1035`: `cached_punches = self.pending_punch.get(addr); if
+    // cached_punches: self._commit_punches(...)`), and the difference is a *lost hole punch*.
+    // `bindIfUnbound` returns early when the endpoint is unchanged (`:715`), so a member
+    // already bound at this address -- which is exactly what a bare keepalive produces --
+    // never reached the commit, and their cached punch sat in `pending` for the rest of the
+    // match while the peer it addressed was never told to punch back.
+    //
+    // Found by comparing the two implementations' *caches* step by step, which the output-only
+    // differential cannot do: the punch is not forwarded at bind time in either
+    // implementation, so nothing in `sends` differs until a later frame consumes the entry
+    // (§139.26).
+    this.commitPunches(sender, addr);
     this.trackPosition(sender, inner);
     this.forward(sender, inner, targetUid);
   }

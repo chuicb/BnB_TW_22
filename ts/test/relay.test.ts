@@ -484,6 +484,47 @@ describe('relay attribution', () => {
     expect(h.sent.length - before).toBe(0);
   });
 
+  test('an action commits punches cached before the endpoint was attributable', () => {
+    // A punch cached while the sender was unknown must be delivered once the sender *becomes*
+    // known -- including when the frame that makes it known is an action rather than a punch.
+    //
+    // The reference commits on the type-1 path unconditionally (`emu_server.py:1033-1035`).
+    // TS routed the commit through `bindIfUnbound`, which returns early when the endpoint is
+    // unchanged, so this exact sequence -- punch cached, keepalive binds (bare bind, no
+    // commit, by design §137.5), action arrives -- left the punch in `pending` for the rest of
+    // the match. The peer it addressed was never told to punch back, and nothing in the send
+    // trace showed it: no frame is forwarded at commit time either way, so the loss only
+    // surfaces when a *later* frame would have consumed the cache entry.
+    //
+    // Found by diffing the two implementations' caches rather than their output (§139.26).
+    const h = harness();
+    const a = h.addMember(44, 0, '10.0.0.2');
+    h.start();
+    // 1. A punch from an unattributable endpoint: cached, sender unknown. The frame is the
+    //    11-byte shape whose byte 8 happens to be 0, so it *looks* prefixed and is settled by
+    //    identity (uid 0 belongs to nobody) -- the byte-8 collision case, taken verbatim from
+    //    fuzz scenario rnd0338 where the cache divergence first showed.
+    h.relay.receive(
+      udpEncodeFrame(Uint8Array.from(Buffer.from('0000000000000309000207', 'hex'))),
+      ep(4001, '10.0.0.2'),
+    );
+    expect(Object.keys(h.relay.caches.pending)).toHaveLength(1);
+    // 2. A keepalive binds the endpoint. Deliberately a *bare* bind: no commit, per §137.5.
+    h.relay.receive(
+      udpEncodeFrame(Uint8Array.from(Buffer.from('0000002c0000000004', 'hex'))),
+      ep(4001, '10.0.0.2'),
+    );
+    expect(a.udpAddr).toEqual(ep(4001, '10.0.0.2'));
+    expect(Object.keys(h.relay.caches.pending)).toHaveLength(1);
+    // 3. An action from the same, now-bound endpoint commits it.
+    h.relay.receive(
+      udpEncodeFrame(Uint8Array.from(Buffer.from('0000002c0000000001000010000000021a0203', 'hex'))),
+      ep(4001, '10.0.0.2'),
+    );
+    expect(h.relay.caches.pending).toEqual({});
+    expect(Object.keys(h.relay.caches.last)).toEqual(['44']);
+  });
+
   test('a type-0 punch shorter than 3 bytes cannot bind an endpoint', () => {
     // The type-1 boundary above has a twin, and it was not tested: `handlePunch` reads
     // `inner[2]` as the target slot, so a 2-byte punch has no slot at all. The reference's
