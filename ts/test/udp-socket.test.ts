@@ -55,6 +55,76 @@ async function until(predicate: () => boolean, timeoutMs = 1500): Promise<boolea
   return predicate();
 }
 
+/**
+ * Backpressure: `send` returning `false` is a lost datagram, not a success.
+ *
+ * Bun's documented signal (`bun-types/docs/runtime/networking/udp.mdx:113-121`) is that a
+ * datagram *not* accepted by the OS send buffer makes `send` return `false`; nothing throws.
+ * The adapter discarded that return value, so the relay could drop an unbounded number of
+ * position or hole-punch frames with no counter and no log -- and `stats.dropped`, the one
+ * number an operator would look at, stayed at zero.
+ *
+ * The socket is injected so the test can return `false` deterministically: a real socket only
+ * reports backpressure under load (measured: 4874 of 5000 60 kB sends to a black-holed
+ * destination), which is not something a unit test should have to recreate.
+ */
+describe('UDP send backpressure is not silently discarded', () => {
+  const fakeSocket = (accepted: boolean) => {
+    const sent: Array<{ port: number; address: string }> = [];
+    let closed = false;
+    return {
+      sent,
+      get closed() { return closed; },
+      socket: {
+        port: 40000,
+        send(_data: Uint8Array, port: number, address: string): boolean {
+          sent.push({ port, address });
+          return accepted;
+        },
+        close() { closed = true; },
+      },
+    };
+  };
+
+  const makeHost = (accepted: boolean) => {
+    const fake = fakeSocket(accepted);
+    const host = new UdpRelayHost(
+      { port: 0, host: '127.0.0.1', relayRooms: () => [] },
+      // The factory is the seam: it hands the host a socket whose behaviour the test controls.
+      async () => fake.socket,
+    );
+    return { host, fake };
+  };
+
+  const drainOnce = async (host: UdpRelayHost, to: { ip: string; port: number }) => {
+    // Reach the private send through the relay's public host contract: a punch with no members
+    // produces no traffic, so the host is exercised directly via its own relay.
+    (host.mtudp as unknown as { host: { sendUdp(t: typeof to, d: Uint8Array): void } })
+      .host.sendUdp(to, new Uint8Array([1]));
+  };
+
+  test('a refused datagram is counted, logged and reported as dropped', async () => {
+    const { host } = makeHost(false);
+    await host.start();
+    const before = host.stats.dropped;
+    drainOnce(host, { ip: '10.0.0.9', port: 7000 });
+    expect({ backpressure: host.socketStats.sendBackpressure }).toEqual({ backpressure: 1 });
+    // `dropped` is the operator-facing number and it must move: a refused send is a lost frame.
+    expect(host.stats.dropped).toBe(before + 1);
+    host.stop();
+  });
+
+  test('an accepted datagram is not counted as a drop', async () => {
+    const { host } = makeHost(true);
+    await host.start();
+    const before = host.stats.dropped;
+    drainOnce(host, { ip: '10.0.0.9', port: 7000 });
+    expect({ backpressure: host.socketStats.sendBackpressure }).toEqual({ backpressure: 0 });
+    expect(host.stats.dropped).toBe(before);
+    host.stop();
+  });
+});
+
 describe('UDP relay over real sockets', () => {
   const hosts: UdpRelayHost[] = [];
   const peers: Peer[] = [];

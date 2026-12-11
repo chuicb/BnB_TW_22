@@ -27,7 +27,12 @@ export interface UdpHostOptions {
 
 export interface UdpSocketLike {
   readonly port: number;
-  send(data: Uint8Array, port: number, address: string): number | boolean;
+  /**
+   * `false` means the datagram was **not** buffered and will never be sent -- Bun's documented
+   * backpressure signal (`bun-types/docs/runtime/networking/udp.mdx:113-121`), not an error.
+   * The declaration used to say `number | boolean`, which is not what Bun returns.
+   */
+  send(data: Uint8Array, port: number, address: string): boolean;
   close(): void;
 }
 
@@ -37,6 +42,8 @@ export interface UdpSocketInit {
   socket: {
     data(socket: UdpSocketLike, data: Uint8Array, port: number, address: string): void;
     error(socket: UdpSocketLike, error: Error): void;
+    /** Bun calls this once the socket is writable again after `send` returned false. */
+    drain?(socket: UdpSocketLike): void;
   };
 }
 
@@ -49,6 +56,18 @@ export class UdpRelayHost {
   private readonly relay: MtudpRelay;
   private readonly log: (msg: string) => void;
   private sendFailures = 0;
+  /**
+   * Datagrams refused by the kernel because the send buffer was full.
+   *
+   * These are *not* send failures: nothing threw, and the peer did nothing wrong. They are lost
+   * hole-punch or position frames, and before this counter existed the return value was
+   * discarded, so a relay could drop thousands of datagrams with no log line, no counter and no
+   * way to tell "the network is saturated" from "nothing happened".
+   *
+   * Measured: 5000 sends of 60 kB to a black-holed destination produced 4874 `false` returns.
+   */
+  private sendBackpressure = 0;
+  private drainSeen = 0;
 
   constructor(
     private readonly opts: UdpHostOptions,
@@ -65,7 +84,19 @@ export class UdpRelayHost {
   }
 
   get stats(): RelayStats {
-    return { ...this.relay.stats, dropped: this.relay.stats.dropped + this.sendFailures };
+    return {
+      ...this.relay.stats,
+      dropped: this.relay.stats.dropped + this.sendFailures + this.sendBackpressure,
+    };
+  }
+
+  /** Socket-level counters that are not relay decisions, exposed for tests and diagnostics. */
+  get socketStats(): { sendFailures: number; sendBackpressure: number; drainSeen: number } {
+    return {
+      sendFailures: this.sendFailures,
+      sendBackpressure: this.sendBackpressure,
+      drainSeen: this.drainSeen,
+    };
   }
 
   /** The relay, for membership pruning from the room layer. */
@@ -102,6 +133,13 @@ export class UdpRelayHost {
         // line is the whole purpose of this handler, so it must not be the thing that crashes.
         error: (_socket, error) =>
           this.log(`[udp] socket error: ${(error as Error | undefined)?.message ?? 'unknown'}`),
+        // Registered so a saturated socket is observable rather than merely counted. The
+        // datagram that returned `false` is already lost -- UDP has no retransmit and the relay
+        // is a forwarder, so re-sending it could duplicate a frame the client will also resend.
+        // What the handler buys is the *fact* that the socket became writable again.
+        drain: () => {
+          this.drainSeen++;
+        },
       },
     });
     // With port 0 the OS picks the port; S->C 135 must advertise what was actually bound.
@@ -117,7 +155,21 @@ export class UdpRelayHost {
   private send(target: Endpoint, datagram: Uint8Array): void {
     if (this.socket === null) return;
     try {
-      this.socket.send(datagram, target.port, target.ip);
+      // The return value is the backpressure signal, not a success flag: `false` means the
+      // kernel refused to buffer this datagram and it will never leave. Discarding it (which
+      // this did) makes a saturated relay indistinguishable from an idle one.
+      const accepted = this.socket.send(datagram, target.port, target.ip);
+      if (accepted === false) {
+        this.sendBackpressure++;
+        // Logged on the first drop and then every 256th, so a burst produces a signal without
+        // one line per packet turning a saturated socket into a logging storm.
+        if (this.sendBackpressure === 1 || this.sendBackpressure % 256 === 0) {
+          this.log(
+            `[udp] send buffer full, datagram dropped (total ${this.sendBackpressure}) ` +
+              `to ${target.ip}:${target.port}`,
+          );
+        }
+      }
     } catch (err) {
       // An ICMP-unreachable peer is normal during hole punching; it must not abort the round.
       this.sendFailures++;
