@@ -44,6 +44,25 @@ def main(argv: list[str] | None = None) -> int:
     with open(args.ts, encoding="utf-8") as fh:
         ts = json.load(fh)
 
+    # `bound`/`positions` are keyed by member. Producers that know about rooms write
+    # "room:slot"; the older oracle harness wrote a bare "slot" because it only ever ran one
+    # room. Normalise the bare form to the room it must have meant (room 1, the default) so a
+    # key-shape difference is not reported as a behavioural one. A *real* room mistake still
+    # shows up, because the multi-room corpora produce both slots and the collision is what
+    # they exist to catch.
+    def _rooms(doc: dict) -> dict:
+        for entry in doc.values():
+            for field in ("bound", "positions"):
+                table = entry.get(field)
+                if isinstance(table, dict):
+                    entry[field] = {
+                        (k if ":" in str(k) else f"1:{k}"): v for k, v in table.items()
+                    }
+        return doc
+
+    oracle = _rooms(oracle)
+    ts = _rooms(ts)
+
     diffs = 0
     for name in oracle:
         a, b = oracle[name], ts.get(name)
