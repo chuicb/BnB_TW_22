@@ -136,5 +136,53 @@ class TestDiffUdpTraces(unittest.TestCase):
         self.assertEqual((code, "0 scenario(s) differ out of 1" in out), (0, True))
 
 
+class TestCorpusIsReproducible(unittest.TestCase):
+    """The corpus behind "0/701" must ship with the repo, not live in scratch state.
+
+    Until §139.54 it did not: 656 of the 701 scenarios existed only in `/tmp`, so the
+    audit's most-quoted number could not be re-derived from a clean checkout. That is the
+    same failure as an assertion that cannot fail -- a figure that cannot be re-checked is
+    a figure nobody can disprove.
+    """
+
+    CORPUS = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "ts", "test", "corpus", "udp-corpus.json",
+    )
+
+    def test_the_corpus_ships_and_has_the_quoted_size(self):
+        self.assertTrue(os.path.exists(self.CORPUS), f"missing {self.CORPUS}")
+        with open(self.CORPUS, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        corpus = doc.get("scenarios", doc)
+        # The audit quotes 701 = 101 hand-written + 600 fuzz seeds. Pin the total and the
+        # two halves separately, so dropping either half is visible.
+        self.assertEqual(len(corpus), 701)
+        self.assertEqual(len([k for k in corpus if k.startswith("rnd")]), 600)
+        self.assertEqual(len([k for k in corpus if not k.startswith("rnd")]), 101)
+
+    def test_every_scenario_is_runnable(self):
+        # A scenario that cannot be driven is not coverage. Check the shape the runners need.
+        with open(self.CORPUS, encoding="utf-8") as fh:
+            corpus = json.load(fh).get("scenarios", {})
+        for name, spec in corpus.items():
+            self.assertIn("members", spec, name)
+            self.assertIn("steps", spec, name)
+            for uid, slot, ip in spec["members"]:
+                self.assertIsInstance(uid, int, name)
+                self.assertIsInstance(slot, int, name)
+                self.assertIsInstance(ip, str, name)
+            for step in spec["steps"]:
+                self.assertIsInstance(step["from"], list, name)
+                self.assertEqual(len(step["from"]), 2, name)
+                for frame in step["frames"]:
+                    bytes.fromhex(frame)  # raises on a malformed hex frame
+
+    def test_the_runners_exist(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in ("tools/run_oracle_corpus.py", "tools/run_ts_corpus.ts"):
+            self.assertTrue(os.path.exists(os.path.join(root, rel)), rel)
+
+
 if __name__ == "__main__":
     unittest.main()
