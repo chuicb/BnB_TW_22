@@ -19,6 +19,7 @@
 import type { Socket, TCPSocketListener } from 'bun';
 
 import { PacketCodecError } from '../wire/errors.ts';
+import { peerAddr } from './peer-ip.ts';
 import {
   MAX_SESSIONS,
   PARTIAL_FRAME_TIMEOUT_MS,
@@ -152,7 +153,7 @@ export class TcpServer {
       socket.end();
       return;
     }
-    const peer = `${socket.remoteAddress}:${socket.remotePort}`;
+    const peer = peerAddr(socket.remoteAddress, socket.remotePort);
     const session = new Session(this.opts.role, peer);
     session.attach(socket);
     socket.data = session;

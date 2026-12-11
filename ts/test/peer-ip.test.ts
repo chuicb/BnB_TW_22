@@ -6,7 +6,7 @@
  * errors, nothing forwarded (§137.6).
  */
 import { describe, expect, test } from 'bun:test';
-import { normalizePeerIp } from '../src/server/peer-ip.ts';
+import { normalizePeerIp, peerAddr } from '../src/server/peer-ip.ts';
 import { Session } from '../src/server/session.ts';
 
 describe('peer address normalisation', () => {
@@ -53,6 +53,42 @@ describe('peer address normalisation', () => {
         ip: normalizePeerIp(datagramSource),
       });
     }
+  });
+
+  /**
+   * The producer end: `peerAddr` is what `tcp.ts` builds a Session's `peer` from.
+   *
+   * Bun reports `remoteAddress` as a **bare** IPv6 literal (`::1`, not `[::1]`), which this test
+   * pins by asserting the join, so a future "the platform brackets it for us" assumption fails
+   * loudly. Concatenating `host:port` directly produced `::1:51840`, which cannot be parsed:
+   * last colon is inside the address, first colon is too. `normalizePeerIp` returned it
+   * unchanged, `member.peerIp` matched no datagram source, and every attribution path failed at
+   * its first comparison -- the relay went silent for dual-stack peers with no log line.
+   *
+   * The round trip is the property that matters, so each case asserts it directly rather than
+   * asserting the bracketed string.
+   */
+  test('a host and port round-trip through peerAddr for every address family', () => {
+    for (const host of ['10.0.0.1', '::1', '2001:db8::5', 'fe80::1%eth0']) {
+      const peer = peerAddr(host, 51840);
+      expect({ host, ip: normalizePeerIp(peer) }).toEqual({ host, ip: host.toLowerCase() });
+    }
+    // The IPv4-mapped form collapses on the way out, which is the documented behaviour: the
+    // datagram from the same host arrives as plain IPv4.
+    expect(normalizePeerIp(peerAddr('::ffff:10.20.30.40', 1234))).toBe('10.20.30.40');
+  });
+
+  test('an unbracketed IPv6 host:port is still recovered where it is unambiguous', () => {
+    // Defence in depth for any `peer` string built before `peerAddr` existed. It cannot be
+    // parsed in general -- a 1..4 digit tail could be an IPv6 group -- so only the unambiguous
+    // shape (a 5-digit port) is recovered, and anything else fails *closed* rather than
+    // attributing to the wrong host.
+    expect(normalizePeerIp('::1:51840')).toBe('::1');
+    expect(normalizePeerIp('2001:db8::5:51840')).toBe('2001:db8::5');
+    expect(normalizePeerIp('::ffff:10.20.30.40:51840')).toBe('10.20.30.40');
+    // Ambiguous tails are left alone on purpose: this is the fail-closed case.
+    expect(normalizePeerIp('::1:1234')).toBe('::1:1234');
+    expect(normalizePeerIp('2001:db8::beef')).toBe('2001:db8::beef');
   });
 
   test('one host written two ways still compares equal through the normaliser', () => {
