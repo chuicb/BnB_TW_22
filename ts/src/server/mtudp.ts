@@ -889,15 +889,39 @@ export class MtudpRelay {
    * The next datagram from that address was then attributed to it with `udpAddr === null`,
    * which looks bound to `boundMemberAt` and unbound to everyone else (§137.10).
    */
+  /**
+   * Drop the relay state that describes *this round's* endpoints, at a round boundary or on leave.
+   *
+   * The reference does this from three places -- `start_round` (`:4339`), `end_round` (`:4579`) and
+   * `leave_room` (`:4734`) -- and it is not a tidiness measure. `pending_punch` is the memory
+   * complement elimination runs on: "this endpoint did **not** punch slots X, so it must be the
+   * remaining candidate". That reasoning is only valid inside one round, because the slot set it
+   * was collected against does not survive the boundary.
+   *
+   * Concretely, with three same-NAT members and one endpoint:
+   *
+   *   round N   :4000 punches slot 1  -> ambiguous {0,2}, cached
+   *   round N+1 :4000 punches slot 2  -> the stale record excludes {1,2}, leaving {0}, so
+   *                                     slot 0 is bound to :4000 -- the wrong player.
+   *
+   * The oracle, having pruned, sees all three candidates and stays ambiguous. So skipping the
+   * prune hands one player's UDP traffic to another for the whole next match.
+   *
+   * Note the reference pops `last_punch[uid]` and the member's **own** endpoint unconditionally,
+   * then every endpoint on the member's IP -- which already covers the member's own entry. The
+   * extra pop is kept because dropping it would be an unstated behavioural change for the leave
+   * path, and the cost of keeping it is zero.
+   */
   pruneMember(member: RelayMember): void {
     this.lastPunch.delete(member.uid);
-    for (const [key, entry] of [...this.boundByAddr]) {
-      if (entry === member) this.boundByAddr.delete(key);
-    }
+    if (member.udpAddr !== null) this.pendingPunch.delete(MtudpRelay.key(member.udpAddr));
     // Every endpoint on the same IP is now less resolvable, not more: cached punches for
     // them were collected against a slot set that no longer exists.
     for (const key of [...this.pendingPunch.keys()]) {
       if (key.startsWith(`${member.peerIp}:`)) this.pendingPunch.delete(key);
+    }
+    for (const [key, entry] of [...this.boundByAddr]) {
+      if (entry === member) this.boundByAddr.delete(key);
     }
     member.udpAddr = null;
   }

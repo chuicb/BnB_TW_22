@@ -886,6 +886,10 @@ export class GameChannels {
       // counter for the next `reset_round_state` to reset. See `startRound` for why the two
       // differ: one describes the round that just ended, the other gates the next one.
       m.udpFallback = false;
+      // `end_round` prunes here too (`emu_server.py:4577-4580`), for the same reason as the
+      // start boundary: the set of slots a cached punch was collected against dies with the
+      // match. Dropping only the binding leaves the elimination memory behind.
+      this.deps.pruneRelay?.(m);
       m.udpAddr = null;
       // The round-end signal has to reach the client, or it stays in CGameStage 13 rendering a
       // match the server has already forgotten. S->C 153 wipes all eight CUser objects and

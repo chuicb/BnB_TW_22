@@ -720,6 +720,41 @@ describe('relay attribution', () => {
     expect(a.udpAddr).toEqual(ep(5009));
   });
 
+  /**
+   * A round boundary must forget the elimination memory, not just the binding.
+   *
+   * `pending_punch` is what complement elimination reasons from: "this endpoint did not punch
+   * slots X, so it must be whoever is left". That is only valid inside the round it was
+   * collected in -- the slot set does not survive the boundary. Clearing `udpAddr` alone leaves
+   * the records behind and the next match resolves against them:
+   *
+   *   round N   three same-NAT members, :4000 punches slot 1 -> {0,2} left, cached
+   *   round N+1 :4000 punches slot 2 -> stale record excludes {1,2}, leaving {0}
+   *
+   * so :4000 is bound to slot 0, which is the *wrong player*, for the whole of match two. The
+   * oracle prunes at both boundaries (`emu_server.py:4339`, `:4579`) and stays ambiguous.
+   *
+   * Sabotage check: dropping the `pendingPunch` loop from `pruneMember` fails this test.
+   */
+  test('pruning at a round boundary resets complement elimination, not just the binding', () => {
+    const h = harness();
+    const a = h.addMember(1001, 0, '10.0.0.1');
+    const b = h.addMember(1002, 1, '10.0.0.1');
+    const c = h.addMember(1003, 2, '10.0.0.1');
+    h.start();
+
+    // Round N: a punch at slot 1 leaves {0, 2}; with two candidates nobody is bound.
+    h.relay.receive(punch(1), ep(5001));
+    expect([a.udpAddr, b.udpAddr, c.udpAddr]).toEqual([null, null, null]);
+
+    // Round boundary: every member is pruned, exactly as start_round/end_round do.
+    for (const m of [a, b, c]) h.relay.pruneMember(m);
+
+    // Round N+1: a punch at slot 2 must again leave a set -- {0, 1} -- not a single candidate.
+    h.relay.receive(punch(2), ep(5001));
+    expect([a.udpAddr, b.udpAddr, c.udpAddr]).toEqual([null, null, null]);
+  });
+
   test('malformed datagrams are dropped whole and counted', () => {
     const h = harness();
     h.addMember(1001, 1, '10.0.0.1');

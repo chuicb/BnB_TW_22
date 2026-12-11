@@ -4583,6 +4583,12 @@ class BnBServer:
             member.load_ack = False
             member.udp_addr = None
             member.udp_fallback = False
+            # `reset_round_state` (:4345) clears the counter too, and it is the counter that
+            # describes *this* match's punch failures. Leaving it set through the prepare room
+            # means the next round's S->C 147 log ("count=%d") starts from the previous match's
+            # total, which is the one number an operator reads to tell "this player's NAT broke
+            # just now" from "this player has been falling back all evening".
+            member.udp_timeouts = 0
             member.phase = "prepare_room"
             w = bc.PacketWriter(153, member.s2c_mode)
             w.u8(0)                        # n3 != 3 -> sub_5AAA5C(..., 12) CPrepareStage
