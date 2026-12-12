@@ -403,5 +403,277 @@ class TestRenderedSpecIsCurrent(unittest.TestCase):
                          "docs spec is stale -- re-run tools/render_spec.py")
 
 
+# Specs that enumerate a range AND a name list can disagree with themselves: `1..8` followed by
+# seven names claims eight values and delivers seven. That is not a code bug, so no
+# implementation-level check can see it -- it needs arithmetic on the spec text.
+#
+# The one known case below is recorded rather than repaired. Changing `1..8` to `1..7` would
+# assert that no eighth code exists, and inventing an eighth name would assert that one does;
+# neither is supported by anything in this repo. Pinning the discrepancy means it cannot spread
+# silently, and closing it stays an explicit open question rather than a quiet edit.
+KNOWN_SPEC_RANGE_DISCREPANCIES = {
+    # (opcode, claimed_range) -> (listed_name_count, why it is left alone)
+    (79, "1..8"): (
+        7,
+        "Room_CreateResult: the RE table gives 1..8 but names seven. Whether the eighth value "
+        "exists (and is unnamed) or the range is wrong is not decidable from this repo; it "
+        "needs the client switch sub_4C3F09 re-read.",
+    ),
+}
+
+
+class TestSpecRangeArithmetic(unittest.TestCase):
+    """A range claim and the names beside it must agree on how many values there are."""
+
+    def setUp(self):
+        self.spec = _read(SPEC_FULL)
+
+    def test_range_claims_match_their_name_lists(self):
+        rows = [l for l in self.spec.splitlines() if l.startswith("|")]
+        seen = set()
+        for line in rows:
+            m = re.match(r"^\|\s*(\d+)\s*\|", line)
+            if not m:
+                continue
+            opcode = int(m.group(1))
+            for claim in re.finditer(r"(\d+)\.\.(\d+)\s*錯誤[^：:]*[：:]\s*([A-Za-z0-9_/]+)", line):
+                lo, hi = int(claim.group(1)), int(claim.group(2))
+                names = [n for n in claim.group(3).split("/") if n]
+                expected = hi - lo + 1
+                key = (opcode, f"{lo}..{hi}")
+                if key in KNOWN_SPEC_RANGE_DISCREPANCIES:
+                    known_count, _why = KNOWN_SPEC_RANGE_DISCREPANCIES[key]
+                    self.assertEqual(
+                        len(names), known_count,
+                        f"{key}: the recorded discrepancy changed; re-check it and update the "
+                        f"note rather than leaving it stale")
+                    seen.add(key)
+                    continue
+                self.assertEqual(
+                    len(names), expected,
+                    f"opcode {opcode}: `{lo}..{hi}` claims {expected} values but lists "
+                    f"{len(names)} ({names})")
+
+    def test_every_recorded_discrepancy_still_exists(self):
+        # An allowlist entry that no longer matches anything is dead weight that reads as an
+        # unresolved problem forever. Fail when the spec stops disagreeing.
+        rows = [l for l in self.spec.splitlines() if l.startswith("|")]
+        still = set()
+        for line in rows:
+            m = re.match(r"^\|\s*(\d+)\s*\|", line)
+            if not m:
+                continue
+            for claim in re.finditer(r"(\d+)\.\.(\d+)\s*錯誤[^：:]*[：:]\s*([A-Za-z0-9_/]+)", line):
+                key = (int(m.group(1)), f"{claim.group(1)}..{claim.group(2)}")
+                names = [n for n in claim.group(3).split("/") if n]
+                expected = int(claim.group(2)) - int(claim.group(1)) + 1
+                if len(names) != expected:
+                    still.add(key)
+        self.assertEqual(still, set(KNOWN_SPEC_RANGE_DISCREPANCIES),
+                         "the set of range/name disagreements changed; update "
+                         "KNOWN_SPEC_RANGE_DISCREPANCIES (an entry that is gone should be "
+                         "deleted, a new one must be recorded with a reason)")
+
+
+
+# ---------------------------------------------------------------------------------------
+# Enumerated code sets: one row per set, so adding a set is data rather than a new test.
+#
+# §139.94 found that a wrong value set (`REDIRECT_ERROR_CODES`) survived four audit rounds and
+# the whole oracle suite, because *both* sides only tested the path the code actually walks.
+# The fix for that round checked exactly one set. This table is the generalisation: every set
+# the spec enumerates and the implementations define gets a row, and one loop checks them all.
+#
+# Each row is (label, spec_source, name=value pairs, extractor, implementation_probe).
+# `pairs` is what the SPEC claims; the last two say where the number appears in each
+# implementation. Adding a set means adding a row -- not writing a test.
+# ---------------------------------------------------------------------------------------
+ENUMERATED_SETS = [
+    {
+        "label": "S->C 7 RedirectResult",
+        # The spec writes this one as a guard, so it is parsed rather than transcribed.
+        "spec_guard": True,
+        "spec_needle": "if code not in {",
+        "oracle_attr": "REDIRECT_ERRORS",
+        "ts_name": "REDIRECT_ERROR_CODES",
+    },
+    {
+        "label": "S->C 112 GameStartResult",
+        "spec_needle": "1 CantDecideMap",
+        "oracle_attr": "GAME_START_ERRORS",
+        # TS has no table for this one; the set is whatever `reject(N, ...)` is called with.
+        "ts_reject_in": "ts/src/server/game-channel.ts",
+    },
+    {
+        "label": "S->C 79 RoomCreateResult",
+        "spec_opcode_row": 79,
+        "spec_row_marker": "Room_CreateResult",
+        # 0 = success (reads a payload), 1..8 = errors with no payload. TS only ever emits 0
+        # and 3; the oracle likewise. The spec's own `1..8` vs seven names is a separate
+        # arithmetic question, pinned in TestSpecRangeArithmetic.
+        "oracle_packet": 79,
+        "ts_call_in": ("ts/src/server/channel.ts", "roomCreateError(session, "),
+        "success_code": 0,
+    },
+    {
+        "label": "S->C 80 JoinResult",
+        # The spec enumerates it inside the opcode row's prose: `1=WrongPassword 2=CantJoinRoom`,
+        # and then says `其他=InvalidGrade / InvalidLucci 等` -- other codes are legal, so this
+        # is NOT a closed set. What can be checked is that the two *named* codes are the two the
+        # implementations use for those meanings, which is what the row below asserts.
+        "spec_opcode_row": 80,
+        "spec_row_marker": "Room_JoinResult",
+        "spec_pairs": {1: "WrongPassword", 2: "CantJoinRoom"},
+        # TS: `roomJoinResult(session, N)` call sites, plus the `0` success path.
+        "ts_call_in": ("ts/src/server/channel.ts", "roomJoinResult(session, "),
+        "oracle_packet": 80,
+        # 0 is success and is not part of the spec's enumerated error pair.
+        "exclude": {0},
+    },
+]
+
+
+def _spec_rows(spec: str) -> dict[int, str]:
+    """Map opcode -> its spec table row, for `| N | 0x.. |` lines."""
+    rows: dict[int, str] = {}
+    for line in spec.splitlines():
+        m = re.match(r"^\|\s*(\d+)\s*\|", line)
+        if m:
+            rows.setdefault(int(m.group(1)), line)
+    return rows
+
+
+def _row(label_prefix: str) -> dict:
+    """Look a table row up by label, not by index.
+
+    Positional lookups (`ENUMERATED_SETS[2]`) silently rewired two tests when a row was
+    inserted at the front: `test_join_result_set` started reading the S->C 79 entry and failed
+    with "row not found". Label lookup makes insertion a pure data change.
+    """
+    for entry in ENUMERATED_SETS:
+        if entry["label"].startswith(label_prefix):
+            return entry
+    raise AssertionError(f"no ENUMERATED_SETS row labelled {label_prefix!r}")
+
+
+class TestEnumeratedCodeSets(unittest.TestCase):
+    """Every enumerated code set the spec declares must equal what both sides define.
+
+    A set is a *definition*, not a behaviour: two implementations can agree on every observable
+    path and still disagree about the set, which is exactly what happened in §139.88.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.spec = _read(SPEC_FULL)
+        cls.rows = _spec_rows(cls.spec)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import emu_server as emu
+        cls.emu = emu
+
+    def test_every_row_is_actually_checkable(self):
+        # A silently skipped row is worse than no row: it reads as coverage. Assert that each
+        # entry has a spec source and an implementation probe before the loop below uses them.
+        for entry in ENUMERATED_SETS:
+            src = any(k in entry for k in ("spec_guard", "spec_needle", "spec_opcode_row"))
+            self.assertTrue(src, f"{entry['label']}: no spec source declared")
+            probe = any(k in entry for k in ("oracle_attr", "oracle_packet"))
+            self.assertTrue(probe, f"{entry['label']}: no oracle probe declared")
+            ts = any(k in entry for k in ("ts_name", "ts_reject_in", "ts_call_in"))
+            self.assertTrue(ts, f"{entry['label']}: no TS probe declared")
+
+    def test_redirect_result_set(self):
+        entry = _row("S->C 7")
+        found = re.findall(r"if code not in \{([0-9,\s]+)\}", self.spec)
+        self.assertGreaterEqual(len(found), 2, "the S->C 7 set must appear in the spec")
+        parsed = {frozenset(int(x) for x in re.findall(r"\d+", f)) for f in found}
+        self.assertEqual(len(parsed), 1, f"spec disagrees with itself: {parsed}")
+        spec_set = set(next(iter(parsed)))
+        self.assertEqual(set(getattr(self.emu, entry["oracle_attr"])), spec_set)
+        login_ts = _read(os.path.join(ROOT, "ts", "src", "server", "login.ts"))
+        m = re.search(r"REDIRECT_ERROR_CODES[^=]*=\s*new Set\(\[(.*?)\]\)", login_ts, re.S)
+        self.assertIsNotNone(m)
+        self.assertEqual({int(x) for x in re.findall(r"\b(\d+)\b", m.group(1))}, spec_set)
+
+    def test_game_start_result_set(self):
+        entry = _row("S->C 112")
+        spec_set = set(getattr(self.emu, entry["oracle_attr"]))
+        # The spec row lists them as `1=CantDecideMap 2=AllMustReady ...`.
+        self.assertIn("CantDecideMap", self.spec)
+        for name in getattr(self.emu, entry["oracle_attr"]).values():
+            self.assertIn(name, self.spec, f"{name} is in the oracle table but not the spec")
+        # TS has no table; its set is the literal arguments to `reject(...)`.
+        gc = _read(os.path.join(ROOT, entry["ts_reject_in"]))
+        ts_set = {int(x) for x in re.findall(r"\breject\((\d+),", gc)}
+        self.assertTrue(ts_set, "no reject(N, ...) call sites found")
+        # TS may implement a subset (nothing here rejects 7 PremiumOnly), but it must never
+        # emit a code outside the spec's set -- that would be an unrenderable error.
+        self.assertTrue(ts_set <= spec_set,
+                        f"TS emits codes the spec does not define: {sorted(ts_set - spec_set)}")
+
+    def test_create_result_set(self):
+        entry = _row("S->C 79")
+        row = ""
+        for line in self.spec.splitlines():
+            if re.match(r"^\|\s*79\s*\|", line) and entry["spec_row_marker"] in line:
+                row = line
+                break
+        self.assertTrue(row, "S->C 79 Room_CreateResult row not found in the spec")
+        # The spec enumerates this one as a range, so the legal error codes are 1..8 by its own
+        # claim. Only the success code and the emitted errors are checkable here; the range's
+        # arithmetic is TestSpecRangeArithmetic's job.
+        m = re.search(r"(\d+)\.\.(\d+)\s*錯誤", row)
+        self.assertIsNotNone(m, "the S->C 79 row no longer states an error range")
+        lo, hi = int(m.group(1)), int(m.group(2))
+        legal = set(range(lo, hi + 1))
+        emu_src = _read(os.path.join(ROOT, "server", "emu_server.py"))
+        oracle_codes = {
+            int(n) for n in re.findall(r"PacketWriter\(79,[^)]*\)\.u8\((\d+)\)", emu_src)
+        } - {entry["success_code"]}
+        self.assertTrue(oracle_codes, "no S->C 79 u8(N) writers found in emu_server")
+        self.assertTrue(oracle_codes <= legal,
+                        f"oracle emits S->C 79 codes outside the spec range: "
+                        f"{sorted(oracle_codes - legal)}")
+        path, needle = entry["ts_call_in"]
+        ts_src = _read(os.path.join(ROOT, path))
+        ts_codes = {int(n) for n in re.findall(re.escape(needle) + r"(\d+)\)", ts_src)}
+        ts_codes -= {entry["success_code"]}
+        self.assertTrue(ts_codes, "no roomCreateError call sites found")
+        self.assertTrue(ts_codes <= legal,
+                        f"TS emits S->C 79 codes outside the spec range: "
+                        f"{sorted(ts_codes - legal)}")
+
+    def test_join_result_set(self):
+        entry = _row("S->C 80")
+        # Opcode numbers are shared between the C->S and S->C tables, so pick the row by its
+        # name rather than by number: the first `| 80 |` in the file is `Lobby_UserPageReq`.
+        row = ""
+        for line in self.spec.splitlines():
+            if re.match(r"^\|\s*80\s*\|", line) and entry["spec_row_marker"] in line:
+                row = line
+                break
+        self.assertTrue(row, "S->C 80 Room_JoinResult row not found in the spec")
+        for code, name in entry["spec_pairs"].items():
+            self.assertIn(f"{code}={name}", row, f"spec row does not list {code}={name}")
+        # Oracle: every `PacketWriter(80, ...).u8(N)`.
+        emu_src = _read(os.path.join(ROOT, "server", "emu_server.py"))
+        oracle_codes = {
+            int(n) for n in re.findall(
+                r"PacketWriter\(80,[^)]*\)\.u8\((\d+)\)", emu_src)
+        } - entry["exclude"]
+        self.assertTrue(oracle_codes, "no S->C 80 u8(N) writers found in emu_server")
+        self.assertTrue(oracle_codes <= set(entry["spec_pairs"]),
+                        f"oracle emits undefined S->C 80 codes: {sorted(oracle_codes)}")
+        # TS: `roomJoinResult(session, N)` call sites.
+        path, needle = entry["ts_call_in"]
+        ts_src = _read(os.path.join(ROOT, path))
+        ts_codes = {int(n) for n in re.findall(re.escape(needle) + r"(\d+)\)", ts_src)}
+        ts_codes -= entry["exclude"]
+        self.assertTrue(ts_codes, "no roomJoinResult call sites found")
+        self.assertTrue(ts_codes <= set(entry["spec_pairs"]),
+                        f"TS emits undefined S->C 80 codes: {sorted(ts_codes)}")
+
+
+
 if __name__ == "__main__":
     unittest.main()
