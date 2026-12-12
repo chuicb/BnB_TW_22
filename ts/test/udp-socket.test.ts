@@ -399,6 +399,47 @@ describe('UDP relay over real sockets', () => {
     for (const p of peers) p.close();
   });
 
+  test('a shared IP across rooms requires an identity for new endpoints over real UDP', async () => {
+    const mk = (uid: number, slot: number): RelayMember => ({
+      uid, slot, peerIp: '127.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false,
+    });
+    const a = new Map([[0, mk(1001, 0)], [1, mk(1002, 1)]]);
+    const b = new Map([[0, mk(2001, 0)], [1, mk(2002, 1)]]);
+    const rooms: RelayRoom[] = [
+      { roomNo: 1, started: true, members: a },
+      { roomNo: 2, started: true, members: b },
+    ];
+    const relay = new UdpRelayHost({ port: 0, host: '127.0.0.1', relayRooms: () => rooms });
+    const port = await relay.start();
+    const p = await peer();
+    const q = await peer();
+    try {
+      const plain = (slot: number) => udpEncodeFrame(Uint8Array.of(1, slot, 0, 16));
+      const identified = (uid: number, slot: number) => {
+        const raw = new Uint8Array(12);
+        new DataView(raw.buffer).setUint32(0, uid);
+        raw.set([1, slot, 0, 16], 8);
+        return udpEncodeFrame(raw);
+      };
+      p.send(plain(0), port);
+      p.send(udpEncodeFrame(Uint8Array.of(0, 1, 1)), port);
+      expect(await until(() => relay.stats.received >= 2)).toBe(true);
+      expect([...a.values(), ...b.values()].every(member => member.udpAddr === null)).toBe(true);
+      expect(relay.stats.cachedEndpoints).toBe(0);
+      p.send(identified(2001, 0), port);
+      q.send(identified(2002, 1), port);
+      expect(await until(() => b.get(0)!.udpAddr !== null && b.get(1)!.udpAddr !== null)).toBe(true);
+      // The endpoint is already bound; an unprefixed action can now reach its own room.
+      q.received.length = 0;
+      p.send(plain(0), port);
+      expect(await until(() => q.received.length > 0)).toBe(true);
+      expect(udpDecodeDatagram(q.received[0]!)[0]).toEqual(Uint8Array.of(1, 0, 0, 16));
+      expect([...a.values()].every(member => member.udpAddr === null)).toBe(true);
+    } finally {
+      relay.stop(); p.close(); q.close();
+    }
+  });
+
   test('a punch from one peer reaches the other, and its source port is learned', async () => {
     const members = new Map<number, RelayMember>();
     const room: RelayRoom = { roomNo: 0, started: true, members };

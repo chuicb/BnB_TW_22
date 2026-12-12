@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Inventory of protocol gaps: what the spec documents vs what the server implements.
+"""Heuristic inventory of C->S opcode numbers against Python comparison literals.
 
-Three questions, answered from the artifacts rather than from memory:
+The AST scan does not establish dispatch, reachability, protocol direction, stage, field
+layout, or semantics. Other comparisons (including UDP and non-dispatch checks) can produce
+false positives; dynamic dispatch and unmatched forms can produce false negatives. An opcode
+without a name also does not imply a verified layout. Inspect candidates manually, and do not
+interpret the counts as implementation percentages or a complete list of missing features.
 
-  1. Which C->S opcodes does the reference server dispatch, and which does it not?
-  2. Of the ones it does not, how many even have a *name* (semantics investigated) versus
-     still being bare `TCP_C2S_<N>` placeholders (field layout known, meaning not)?
-  3. Which named opcodes are silently absorbed by the catch-all logger?
-
-The distinction that matters is 1 vs 2. "Not dispatched" is not automatically a defect:
-this server deliberately does not invent replies for opcodes that have no defined S->C
-answer (marketplace, guild, cash shop), and it logs those rather than dropping them. What
-*would* be a defect is a named, well-understood request that the server ignores by falling
-through to `_log_unhandled` -- that is what question 3 finds.
-
-Usage:  python3 tools/audit_coverage.py [--verbose]
+Usage: python3 tools/audit_coverage.py [--verbose]
+Exit 1 when named candidates require review; this is not proof they are unimplemented.
 """
 from __future__ import annotations
 
@@ -29,13 +23,7 @@ OPCODES = os.path.join(ROOT, "protocol", "opcodes.json")
 
 
 def dispatched_opcodes(tree: ast.AST) -> set[int]:
-    """Opcodes the server can react to, counting every dispatch form we have seen.
-
-    `if op == N` and `if op in (a, b, c)` are the obvious ones. The form that has burned
-    this project before is `if op in self.<collection>`, where the set is a dict or tuple
-    assigned elsewhere in the same class -- a scan that only matches `== <literal>` reports
-    those opcodes as unimplemented when they are in fact handled.
-    """
+    """Collect matching AST literals; matches are not proof of actual TCP dispatch."""
     found: set[int] = set()
 
     # Collections assigned to self.<name> whose keys/elements are opcode literals.
@@ -88,21 +76,22 @@ def main() -> int:
     named = [n for n in missing if not entry_name(n).startswith("TCP_C2S_")]
     generic = [n for n in missing if entry_name(n).startswith("TCP_C2S_")]
 
-    print(f"documented C->S opcodes        {len(c2s):4}")
-    print(f"dispatched by emu_server       {len(c2s & handled):4}")
-    print(f"not dispatched                 {len(missing):4}")
-    print(f"  - still unnamed TCP_C2S_<N>  {len(generic):4}   (layout known, meaning not)")
-    print(f"  - named but not dispatched   {len(named):4}   <-- review each of these")
+    print(f"documented C->S opcode numbers       {len(c2s):4}")
+    print(f"matched Python AST heuristic         {len(c2s & handled):4}")
+    print(f"not matched (review candidates)      {len(missing):4}")
+    print(f"  - generic TCP_C2S_<N> names        {len(generic):4}   (layout may be unverified)")
+    print(f"  - other names                      {len(named):4}   (not proof of missing dispatch)")
+    print("AST matches can include non-TCP comparisons and do not prove reachability or implementation.")
 
     if named:
-        print("\nnamed-but-undispatched:")
+        print("\nnamed unmatched candidates:")
         for n in named:
             print(f"  op {n:<4} {entry_name(n)}")
 
     if "--verbose" in sys.argv and generic:
         print(f"\nunnamed (first 40): {generic[:40]}")
 
-    # A named opcode that merely reaches the catch-all is the actionable defect.
+    # Nonzero means review is needed, not that the candidates are confirmed defects.
     return 1 if named else 0
 
 

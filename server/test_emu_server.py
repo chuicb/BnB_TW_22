@@ -77,6 +77,32 @@ class TestRelayMultiRoom(unittest.TestCase):
         self.assertEqual(relay._find_sender((ip, 9000), 1, 1002), (None, None))
         self.assertEqual(relay._find_sender((ip, 9000), 0, 9999), (None, None))
 
+    def test_shared_ip_never_guesses_or_replays_into_a_different_room(self):
+        ip = "10.0.0.9"
+        def member(uid, slot):
+            return SimpleNamespace(uid=uid, slot=slot, peer_ip=ip, udp_addr=None, nick=f"u{uid}")
+        first = SimpleNamespace(room_id=1, started=True,
+                                members={i: member(1001 + i, i) for i in range(3)})
+        second = SimpleNamespace(room_id=2, started=False,
+                                 members={i: member(2001 + i, i) for i in range(2)})
+        relay = emu.MtudpRelayProtocol(SimpleNamespace(rooms={1: first, 2: second}))
+        sent = []
+        relay.transport = SimpleNamespace(sendto=lambda data, addr: sent.append((data, addr)))
+        addr = (ip, 7000)
+        relay.datagram_received(bc.udp_encode_frame(bytes([0, 1, 1])), addr)
+        self.assertIn(addr, relay.pending_punch)
+        second.started = True
+        explicit = struct.pack(">II", 2002, 0) + bytes([1, 1, 0, 16])
+        relay.datagram_received(bc.udp_encode_frame(explicit), (ip, 7002))
+        self.assertIsNone(second.members[0].udp_addr)
+        self.assertEqual(second.members[1].udp_addr, (ip, 7002))
+        self.assertEqual(sent, [])
+        self.assertNotIn(addr, relay.pending_punch)
+        relay.datagram_received(bc.udp_encode_frame(bytes([1, 0, 0, 16])), (ip, 7001))
+        self.assertIsNone(first.members[0].udp_addr)
+        self.assertIsNone(second.members[0].udp_addr)
+        self.assertEqual(relay._find_sender((ip, 7001), 0), (None, None))
+
 
 class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
     def test_ip_to_wire_u32_byte_order(self):

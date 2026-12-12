@@ -506,8 +506,8 @@ def scenarios() -> dict:
         {"from": ("10.0.0.2", 5000), "frames": [P(22, 0, PUNCH(1))]},
         {"from": ("10.0.0.1", 4000), "frames": [PUNCH(2)]},
     ])
-    # Attribution itself must be room-local: two players on the same IP but in different rooms
-    # are not candidates for each other's punches, even though the IP is identical.
+    # Same IP, two rooms: the unprefixed endpoint does not identify either room, so do not bind.
+    # This is a conservative emulator policy, not an independently established official rule.
     S("two_rooms_same_ip_attribution", [
         (11, 0, "10.0.0.9", 1), (22, 0, "10.0.0.9", 2),
     ], [

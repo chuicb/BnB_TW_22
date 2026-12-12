@@ -211,6 +211,26 @@ export class MtudpRelay {
     return rooms;
   }
 
+  /** Without a prefix, an IP shared by started rooms cannot identify a room. */
+  private sharedAcrossRooms(ip: string): boolean {
+    let roomsWithIp = 0;
+    for (const room of this.host.relayRooms()) {
+      if (!room.started) continue;
+      for (const member of room.members.values()) {
+        if (member.peerIp !== ip) continue;
+        if (++roomsWithIp > 1) return true;
+        break;
+      }
+    }
+    return false;
+  }
+
+  private discardPendingOn(ip: string): void {
+    for (const key of this.pendingPunch.keys()) {
+      if (MtudpRelay.parseKey(key).ip === ip) this.pendingPunch.delete(key);
+    }
+  }
+
   /**
    * Bound-member lookup that distinguishes "no member" from "spoof rejected".
    *
@@ -462,6 +482,15 @@ export class MtudpRelay {
         addr,
       );
       return;
+    }
+    // Pending punches have only IP/port/slot, not room identity. Do not replay them after
+    // this IP becomes shared by multiple started rooms, even for a later prefixed frame.
+    if (this.sharedAcrossRooms(addr.ip)) {
+      this.discardPendingOn(addr.ip);
+      if (prefix.senderUid === null && this.boundMemberAt(addr) === null) {
+        this.drop('unbound prefix-less frame on IP shared by started rooms', addr);
+        return;
+      }
     }
     const senderUid = prefix.senderUid;
     const targetUid = prefix.targetUid;
@@ -826,7 +855,7 @@ export class MtudpRelay {
    * every cached address matches something. One datagram from an already-bound address then
    * spun inside `receive()` and the event loop never ran again.
    *
-   * The reference states it directly (`emu_server.py:862-880`): take the members of *this room*
+   * When the IP is not shared across started rooms, take the members of *this room*
    * that are still unbound on *this IP*; if none, stop. For each cached endpoint on that IP,
    * the sender is decidable exactly when the peers it did **not** punch -- `punches` is keyed
    * by *target* slot -- has a single candidate left. Bind that one, commit its punches, replay
@@ -834,6 +863,9 @@ export class MtudpRelay {
    *
    * The unbound pool shrinking is what guarantees termination: each outer pass either binds a
    * member (irreversible) or exits.
+   *
+   * Unlike the historical room-local reference, an IP shared across started rooms is rejected
+   * before this loop: neither the pending endpoint nor its target slot identifies a room.
    *
    * Note the bind here deliberately bypasses `bindIfUnbound`: the reference's `_resolve_pending`
    * does the commit and the replay itself (`:875-878`) rather than going through the normal bind
@@ -843,6 +875,10 @@ export class MtudpRelay {
    * arrives from a cascaded endpoint would then be attributed all over again).
    */
   private resolvePending(ip: string, room: RelayRoom): void {
+    if (this.sharedAcrossRooms(ip)) {
+      this.discardPendingOn(ip);
+      return;
+    }
     let progressed = true;
     while (progressed) {
       progressed = false;

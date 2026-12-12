@@ -800,6 +800,14 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
     def error_received(self, exc: Exception) -> None:
         LOG.debug("[udp] ICMP/socket error: %s", exc)
 
+    def _shared_across_rooms(self, ip: str) -> bool:
+        return sum(1 for room in self.server.rooms.values() if room.started
+                   and any(member.peer_ip == ip for member in room.members.values())) > 1
+
+    def _discard_pending_on(self, ip: str) -> None:
+        for addr in [addr for addr in self.pending_punch if addr[0] == ip]:
+            self.pending_punch.pop(addr, None)
+
     def _find_bound(self, addr: Tuple[str, int],
                     sender_slot: Optional[int] = None) -> Tuple[Optional[Room], Optional[Session]]:
         """Exact bound-endpoint match ONLY (never infers an unbound candidate)."""
@@ -838,6 +846,8 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                         if sender_slot is not None and member.slot != sender_slot:
                             return None, None
                         return room, member
+            return None, None
+        if self._shared_across_rooms(addr[0]):
             return None, None
         if sender_slot is not None:
             for room in self.server.rooms.values():
@@ -885,7 +895,10 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
             self._deliver_punch(room, sender, framed, target_slot)
 
     def _resolve_pending(self, room: Room, peer_ip: str) -> None:
-        """Cascade complement elimination after any bind shrinks the unbound same-IP pool."""
+        """Cascade only when the IP does not span multiple started rooms."""
+        if self._shared_across_rooms(peer_ip):
+            self._discard_pending_on(peer_ip)
+            return
         progressed = True
         while progressed:
             progressed = False
@@ -963,6 +976,14 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                         sender_uid, target_token = cand_uid, cand_target
                         inner = raw_inner[8:]
                     # else: raw frame whose byte 8 merely happens to be 0/1/4 — keep inner intact.
+            # Cached punches have no room identity. They must not be committed or cascaded
+            # into a different room when this IP is shared by several started rooms.
+            if self._shared_across_rooms(addr[0]):
+                self._discard_pending_on(addr[0])
+                _, bound_member = self._find_bound(addr)
+                if sender_uid is None and bound_member is None:
+                    LOG.debug("[udp] unbound prefix-less frame on shared multi-room IP %s", addr)
+                    continue
             if not inner:
                 continue
             ptype = inner[0]

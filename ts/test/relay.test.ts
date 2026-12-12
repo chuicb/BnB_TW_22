@@ -1042,15 +1042,7 @@ describe('relay attribution', () => {
     expect(h.sent.every((s) => s.to.port !== 5001)).toBe(true);
   });
 
-  test('two started rooms with the same slots and IP do not bleed into each other', () => {
-    // Every other test here runs a single room, so nothing ever proved that a relay decision is
-    // scoped to *one* room. Slot numbers are per-room and two rooms can hold the same uids,
-    // slots and IPs at once; a lookup that forgot to stop at the first match could bind one
-    // room's endpoint to the other room's member and relay between strangers.
-    //
-    // Both implementations iterate `rooms.values()` and return on the first match
-    // (`mtudp.ts:257`, `emu_server.py:802`), so the first room wins deterministically. That is
-    // the property pinned here -- not "it happens to work", but "the tie is resolved one way".
+  test('prefix-less punches and actions cannot bind an arbitrary room sharing the IP', () => {
     const mk = (uid: number, slot: number): RelayMember => ({
       uid, slot, peerIp: '10.0.0.9', udpAddr: null, udpTimeouts: 0, udpFallback: false,
     });
@@ -1061,16 +1053,63 @@ describe('relay attribution', () => {
       { roomNo: 2, started: true, members: r2 },
     ];
     const sent: Endpoint[] = [];
-    const relay = new MtudpRelay({
-      relayRooms: () => rooms,
-      sendUdp: (to) => sent.push(to),
-    });
+    const relay = new MtudpRelay({ relayRooms: () => rooms, sendUdp: (to) => sent.push(to) });
     relay.receive(punch(1), ep(7000, '10.0.0.9'));
-    // Exactly one member acquired the endpoint, and it is room 1's.
-    expect(r1.get(0)!.udpAddr).toEqual(ep(7000, '10.0.0.9'));
-    expect(r2.get(0)!.udpAddr).toBeNull();
-    // Nobody was told to punch: a single unbound endpoint is not an attribution.
+    relay.receive(action(0, 0x10), ep(7001, '10.0.0.9'));
+    expect([...r1.values(), ...r2.values()].every(member => member.udpAddr === null)).toBe(true);
     expect(sent).toEqual([]);
+    expect(relay.stats.cachedEndpoints).toBe(0);
+    // Explicit UID still binds to the intended room.
+    relay.receive(relayDatagram(2001, 0, new Uint8Array([1, 0, 0, 16])), ep(7002, '10.0.0.9'));
+    expect(r2.get(0)!.udpAddr).toEqual(ep(7002, '10.0.0.9'));
+    expect(r1.get(0)!.udpAddr).toBeNull();
+  });
+
+  test('a cached punch from one room cannot cascade into a later room on the same IP', () => {
+    const mk = (uid: number, slot: number): RelayMember => ({
+      uid, slot, peerIp: '10.0.0.9', udpAddr: null, udpTimeouts: 0, udpFallback: false,
+    });
+    const r1 = new Map([[0, mk(1001, 0)], [1, mk(1002, 1)], [2, mk(1003, 2)]]);
+    const r2 = new Map([[0, mk(2001, 0)], [1, mk(2002, 1)]]);
+    let secondStarted = false;
+    const rooms: RelayRoom[] = [
+      { roomNo: 1, started: true, members: r1 },
+      { roomNo: 2, get started() { return secondStarted; }, members: r2 },
+    ];
+    const sent: Endpoint[] = [];
+    const relay = new MtudpRelay({ relayRooms: () => rooms, sendUdp: (to) => sent.push(to) });
+    relay.receive(punch(1), ep(7000, '10.0.0.9'));
+    expect(relay.stats.cachedEndpoints).toBe(1);
+    secondStarted = true;
+    relay.receive(relayDatagram(2002, 0, new Uint8Array([1, 1, 0, 16])), ep(7002, '10.0.0.9'));
+    expect(r2.get(1)!.udpAddr).toEqual(ep(7002, '10.0.0.9'));
+    expect(r2.get(0)!.udpAddr).toBeNull();
+    expect(r1.get(0)!.udpAddr).toBeNull();
+    expect(r1.get(2)!.udpAddr).toBeNull();
+    expect(sent).toEqual([]);
+    expect(relay.stats.cachedEndpoints).toBe(1); // only the explicitly bound endpoint
+  });
+
+  test('a prefixed action cannot commit an old ambiguous punch at the same endpoint', () => {
+    const mk = (uid: number, slot: number): RelayMember => ({
+      uid, slot, peerIp: '10.0.0.9', udpAddr: null, udpTimeouts: 0, udpFallback: false,
+    });
+    const first = new Map([[0, mk(1001, 0)], [1, mk(1002, 1)], [2, mk(1003, 2)]]);
+    const second = new Map([[0, mk(2001, 0)], [1, mk(2002, 1)]]);
+    let started = false;
+    const rooms: RelayRoom[] = [
+      { roomNo: 1, started: true, members: first },
+      { roomNo: 2, get started() { return started; }, members: second },
+    ];
+    const relay = new MtudpRelay({ relayRooms: () => rooms, sendUdp: () => {} });
+    const addr = ep(7000, '10.0.0.9');
+    relay.receive(punch(1), addr);
+    expect(relay.stats.cachedEndpoints).toBe(1);
+    started = true;
+    relay.receive(relayDatagram(2001, 0, new Uint8Array([1, 0, 0, 16])), addr);
+    expect(second.get(0)!.udpAddr).toEqual(addr);
+    expect(relay.caches.pending).toEqual({});
+    expect(relay.caches.last).toEqual({});
   });
 
   test('unstarted rooms carry no relay traffic', () => {
