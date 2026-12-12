@@ -28,7 +28,9 @@ the tree. Applying the local rule there produced eleven false positives. So for 
 read count is taken over the whole of `ts/src` instead of one file, which is the narrower
 question that actually matters ("is anything reading this at all?"). §131's
 `audit-inventory.py` `dead-constants` section answers the same question; this script is the
-one people already run, so it should not be the one that stays silent.
+one people already run, so it should not be the one that stays silent. "Unread in ts/src"
+does not prove an exported API is unused by external consumers; inspect candidates before
+removing them, and do not add artificial reads merely to make this heuristic gate green.
 
 Also unlike Python, a TypeScript constant's value may be *derived* (`OPCODES.length`,
 `STATUS_FRAME_MS / 1000`) rather than a literal; those are reported as `(derived)` in the

@@ -9,15 +9,20 @@ spec correction reaches the server by re-running this script.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "protocol", "opcodes.json")
 OUT = os.path.join(ROOT, "ts", "src", "protocol", "opcodes.ts")
 
 
-def main() -> None:
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='compare without overwriting')
+    args = parser.parse_args()
     with open(SRC, encoding="utf-8") as f:
         doc = json.load(f)
 
@@ -83,24 +88,35 @@ def main() -> None:
         " * Was the hand-written literal `299` with no reader -- a second copy of a number the table",
         " * already determines, and therefore the kind of constant that can drift while every test stays",
         " * green (the shape §30.2 and §132 describe). Deriving it from the table makes it correct by",
-        " * construction, and `sizeOf()` gives the dispatcher a bound that is right even after an entry",
-        " * is added: an opcode beyond it is a table omission, not a typo in a constant.",
+        " * construction. Opcode values are sparse, so this count is not an opcode upper bound.",
         " */",
         "export const OPCODE_COUNT: number = OPCODES.length;",
         "",
-        "/** True when `op` is inside the documented range, i.e. the table has an entry for it. */",
+        "/** True when the table has an entry for this opcode. */",
         "export function isDocumented(op: number): boolean {",
-        "  return BY_OP.has(op) && op >= 0 && op < OPCODE_COUNT;",
+        "  return BY_OP.has(op);",
         "}",
         "",
     ]
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+    text = "\n".join(lines)
+    if args.check:
+        try:
+            with open(OUT, 'rb') as f:
+                matches = f.read() == text.encode('utf-8')
+        except FileNotFoundError:
+            matches = False
+        if not matches:
+            print(f"STALE or MISSING {OUT}", file=sys.stderr)
+            return 1
+    else:
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with open(OUT, "w", encoding="utf-8") as f:
+            f.write(text)
     c2s_n = sum(1 for r in rows if r[3])
     s2c_n = sum(1 for r in rows if r[4])
-    print(f"wrote {OUT}: {len(rows)} opcodes ({c2s_n} c2s, {s2c_n} s2c)")
+    print(f"{'checked' if args.check else 'wrote'} {OUT}: {len(rows)} opcodes ({c2s_n} c2s, {s2c_n} s2c)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

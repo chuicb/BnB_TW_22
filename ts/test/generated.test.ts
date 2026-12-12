@@ -13,11 +13,11 @@
  *
  * That is the §135 defect shape in its purest form: **a generated file is a claim that
  * regeneration is a no-op, and a claim with no test is a comment.** Here the claim is checked
- * by actually running each generator and comparing bytes -- incremental cost ~250 ms total.
+ * by running each generator in check mode and comparing bytes. CP950 generation scans Unicode.
  *
  * Note the direction that matters. These tests fail when the *generator* drifts from the
- * *committed output*. They do not compare against a second copy of the expected text, so they
- * cannot be satisfied by editing both.
+ * *committed output*. Editing both generator and output can still satisfy them: reproducibility
+ * is not independent proof that the resulting behavior is correct.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -39,7 +39,7 @@ function runTool(rel: string, ...args: string[]): string {
 describe('the generated files still match their generators', () => {
   test('re-running gen_opcodes_ts.py reproduces ts/src/protocol/opcodes.ts byte for byte', () => {
     const before = readFileSync(`${ROOT}/ts/src/protocol/opcodes.ts`, 'utf8');
-    const out = runTool('gen_opcodes_ts.py');
+    const out = runTool('gen_opcodes_ts.py', '--check');
     const after = readFileSync(`${ROOT}/ts/src/protocol/opcodes.ts`, 'utf8');
     expect(after).toBe(before);
     // The generator reports what it wrote; pin the counts so a silent truncation of
@@ -49,15 +49,15 @@ describe('the generated files still match their generators', () => {
 
   test('re-running gen_cp950.py reproduces ts/src/wire/cp950-table.ts byte for byte', () => {
     const before = readFileSync(`${ROOT}/ts/src/wire/cp950-table.ts`, 'utf8');
-    const out = runTool('gen_cp950.py');
+    const out = runTool('gen_cp950.py', '--check');
     const after = readFileSync(`${ROOT}/ts/src/wire/cp950-table.ts`, 'utf8');
     expect(after).toBe(before);
     expect(out).toContain('13752 pairs');
-  });
+  }, 20_000);
 
   test('re-running gen_oracle_vectors.py reproduces ts/test/oracle-vectors.json', () => {
     const before = readFileSync(`${ROOT}/ts/test/oracle-vectors.json`, 'utf8');
-    runTool('gen_oracle_vectors.py');
+    runTool('gen_oracle_vectors.py', '--check');
     const after = readFileSync(`${ROOT}/ts/test/oracle-vectors.json`, 'utf8');
     expect(after).toBe(before);
   });

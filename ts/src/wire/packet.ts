@@ -35,7 +35,7 @@ import { rollingXorDecrypt, rollingXorEncrypt } from './rolling.ts';
 import { smartstreamDecodeInner, smartstreamEncodePacket } from './smartstream.ts';
 import type { SocketCipherState } from './socket-state.ts';
 import { buildFrame } from './frame.ts';
-import { cp950Records } from './cp950-table.ts';
+import { cp950EncodeOverrides, cp950Records } from './cp950-table.ts';
 
 /**
  * CP950 (Big5) text codec.
@@ -55,6 +55,9 @@ function loadCp950(): void {
     const ch = String.fromCharCode(code);
     CP950_DEC.set(pair, ch);
     CP950_ENC.set(ch, pair);
+  }
+  for (const [codePoint, pair] of cp950EncodeOverrides()) {
+    CP950_ENC.set(String.fromCodePoint(codePoint), pair);
   }
 }
 

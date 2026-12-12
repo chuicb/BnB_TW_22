@@ -340,12 +340,11 @@ export function isS2C(op: number): boolean {
  * Was the hand-written literal `299` with no reader -- a second copy of a number the table
  * already determines, and therefore the kind of constant that can drift while every test stays
  * green (the shape §30.2 and §132 describe). Deriving it from the table makes it correct by
- * construction, and `sizeOf()` gives the dispatcher a bound that is right even after an entry
- * is added: an opcode beyond it is a table omission, not a typo in a constant.
+ * construction. Opcode values are sparse, so this count is not an opcode upper bound.
  */
 export const OPCODE_COUNT: number = OPCODES.length;
 
-/** True when `op` is inside the documented range, i.e. the table has an entry for it. */
+/** True when the table has an entry for this opcode. */
 export function isDocumented(op: number): boolean {
-  return BY_OP.has(op) && op >= 0 && op < OPCODE_COUNT;
+  return BY_OP.has(op);
 }

@@ -6,6 +6,7 @@ TS/Python disagreement is always caught by `bun test` rather than by reading cod
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import struct
@@ -23,7 +24,10 @@ def hx(b: bytes) -> str:
     return b.hex()
 
 
-def main() -> None:
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='compare without overwriting')
+    args = parser.parse_args()
     vec: dict = {}
 
     # --- primitives -------------------------------------------------------
@@ -109,13 +113,25 @@ def main() -> None:
                        "enc": hx(bc.smartstream_encode_packet(payload, mode))})
     vec["smartstream"] = ss
 
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(vec, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"wrote {OUT}")
+    text = json.dumps(vec, ensure_ascii=False, separators=(",", ":"))
+    if args.check:
+        try:
+            with open(OUT, 'rb') as f:
+                matches = f.read() == text.encode('utf-8')
+        except FileNotFoundError:
+            matches = False
+        if not matches:
+            print(f"STALE or MISSING {OUT}", file=sys.stderr)
+            return 1
+    else:
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with open(OUT, "w", encoding="utf-8") as f:
+            f.write(text)
+    print(f"{'checked' if args.check else 'wrote'} {OUT}")
     for k, v in vec.items():
         print(f"  {k}: {len(v)}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -363,9 +363,21 @@ class TestAuditConstantsTool(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
-    def test_the_clean_tree_passes_the_flag_so_the_gate_can_be_green(self):
-        # If this ever fails, the flag is decoration: a gate that is never green gets skipped.
-        self.assertEqual(self._exit_code("--fail-on-gaps"), 0)
+    def test_the_flag_can_be_green_for_an_isolated_tree_with_no_unread_constants(self):
+        # Do not assume the live worktree has no candidates: that would encourage fake reads
+        # merely to turn the gate green. Probe a controlled tree instead.
+        import contextlib, io, tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            srv = os.path.join(d, "server")
+            os.makedirs(srv)
+            with open(os.path.join(srv, "bnb_probe.py"), "w", encoding="utf-8") as fh:
+                fh.write("LIVE_PROBE = 4242\ndef value():\n    return LIVE_PROBE\n")
+            with open(os.path.join(srv, "test_probe.py"), "w", encoding="utf-8") as fh:
+                fh.write("from bnb_probe import LIVE_PROBE\n")
+            with patch.object(self.ac, "SERVER", srv), patch.object(self.ac, "TS_SRC", os.path.join(d, "no-ts")):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(self._exit_code("--fail-on-gaps"), 0)
 
     def test_the_flag_is_fatal_on_unread_even_when_every_name_is_mentioned(self):
         """The specific hole, exercised through the exit code rather than the source text.
