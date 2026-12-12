@@ -686,37 +686,20 @@ class TestCrossDirectionReferences(unittest.TestCase):
     """A desc that names the other direction must not contradict the table.
 
     For every C->S desc naming "S→C N" (and vice versa), opcode N must exist in that
-    direction, unless explicitly excepted. This is a presence check only: it cannot establish
+    direction. This is a presence check only: it cannot establish
     whether a sentence describes the relationship correctly. In particular S->C 9 receiving
     a challenge and triggering the C->S 8 response is consistent, not a direction reversal.
     """
 
-    # (op, direction_named, opcode_named) -> why it is not a table defect
-    KNOWN = {
-        # Ops the client sends with no matching S->C entry in the dump. Each was traced and
-        # the "S→C N" in the desc refers to a packet whose opcode differs from the one named,
-        # or to a client-side-only action. Adding a fake S->C entry would be worse than the
-        # missing reference.
-        (40, "s2c", 50): "stage-10 pull; server answers with 50/20 which exist under C->S too",
-        (90, "s2c", 107): "ReadyToggle -> S->C 107 is present; kept for clarity",
-        (94, "s2c", 93): "room title -> S->C 93 present",
-        (98, "s2c", 83): "Room_DetailInfoRequest -> S->C 83 present",
-        (296, "s2c", 0): "explicitly documented as expecting no response",
-        (320, "s2c", 265): "challenge reply; S->C 265 present",
-        (333, "s2c", 284): "challenge reply; S->C 284 present",
-    }
-
     def setUp(self):
         self.ops = json.loads(_read(OPCODES))["opcodes"]
 
-    def _has(self, op, side):
-        e = self.ops.get(str(op)) or {}
-        return any(x.get("proto") == "TCP" for x in (e.get(side) or []))
-
-    def test_referenced_opposite_direction_exists(self):
+    @staticmethod
+    def missing_references(ops):
+        """Find absent opposite-direction TCP entries; no blanket exceptions."""
         bad = []
         pat = re.compile(r"S→C\s*(\d+)|C→S\s*(\d+)")
-        for k, e in self.ops.items():
+        for k, e in ops.items():
             for side in ("c2s", "s2c"):
                 other = "s2c" if side == "c2s" else "c2s"
                 for x in (e.get(side) or []):
@@ -727,13 +710,35 @@ class TestCrossDirectionReferences(unittest.TestCase):
                         ref_side = "s2c" if m.group(1) else "c2s"
                         if ref_side != other:
                             continue  # sentence talks about its own direction: fine
-                        if self._has(named, ref_side):
-                            continue
-                        if (int(k), ref_side, named) in self.KNOWN:
+                        target = ops.get(str(named)) or {}
+                        if any(x.get("proto") == "TCP" for x in target.get(ref_side, [])):
                             continue
                         bad.append((int(k), side, ref_side, named))
+        return bad
+
+    def test_referenced_opposite_direction_exists(self):
+        bad = self.missing_references(self.ops)
         self.assertEqual(bad, [],
                          f"desc cites an opcode that has no entry in that direction: {bad}")
+
+    def test_removing_op50_s2c_is_detected_even_if_c2s_exists(self):
+        # Regression for the old stale exception: existence in the wrong column must not pass.
+        ops = json.loads(json.dumps(self.ops))
+        ops["50"]["s2c"] = []
+        ops["50"]["c2s"] = [{"proto": "TCP"}]
+        self.assertIn((40, "c2s", "s2c", 50), self.missing_references(ops))
+
+    def test_udp_does_not_satisfy_a_tcp_reference(self):
+        ops = json.loads(json.dumps(self.ops))
+        ops["50"]["s2c"] = [{"proto": "UDP"}]
+        self.assertIn((40, "c2s", "s2c", 50), self.missing_references(ops))
+
+    def test_stage10_diagram_defers_welcome_until_lobby(self):
+        intro = _read(SPEC_INTRO)
+        stage10 = next(line for line in intro.splitlines() if "OnEnter 即送 C→S 40" in line)
+        lobby = next(line for line in intro.splitlines() if "CLobbyStage (11): OnEnter" in line)
+        self.assertIn("不送 21", stage10)
+        self.assertIn("21 (歡迎)", lobby)
 
     def test_op9_challenge_triggers_op8_response(self):
         """The received challenge and sent response are different directions, not a swap."""

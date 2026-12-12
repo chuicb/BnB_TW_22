@@ -106,13 +106,13 @@ UDP S→C 則由 `CMainWnd::sub_5AEC9B` 呼叫 Stage 的 `vft+232`：僅 `CGameS
         │
         ▼ TCP 重連（Channel / Game Server）
 ┌─────────────────┐   Stage A 重做一次（S→C Connect m0 配發新 keyA），【不做 Stage B】
-│ CSelectServer   │   OnEnter 即送 C→S 40 (u8 0) → S→C 50 (地圖解鎖) + 20 (排行) + 21 (公告)
+│ CSelectServer   │   OnEnter 即送 C→S 40 (u8 0) → S→C 50 (地圖解鎖) + 20 (排行)，不送 21
 │  (stage 10,     │   C→S 6 (帳號 + v18 UID + v23 轉移驗證) → S→C 16 (Lobby_EnterInfo, 不切 Stage)
 │  *(this+5163)=2)│   接著 S→C 13 (u8 tabFlags) → vtbl+192 (sub_56A9DA) → 切換 stage=11
 └─────────────────┘   版本不符送 C→S 276/278/281 → S→C 193/200/210（僅 smartstream）
         │
         ▼
-┌─────────────────┐   CLobbyStage (11): OnEnter 自動送 C→S 64(0)+80(0)+[301] → S→C 82×N + 78
+┌─────────────────┐   CLobbyStage (11): OnEnter 送 C→S 64(0)+80(0)+[301] → S→C 82×N + 78 + 21 (歡迎)
 │ CLobbyStage     │   建房 CCreateDlg 75 (或 81) → S→C 79 (切 12)；進房 76/67 → S→C 80 (切 12)
 │ CSessionStage   │ ──► CPrepareStage (12): 下一批才送 S→C 93 (房名) + 102 (成員) + 104 (槽位旗標)
 │  CChatStage     │ ──► CGameStage (13): S→C 113 切 13；下一批才送 S→C 182 → C→S 145 → S→C 135
