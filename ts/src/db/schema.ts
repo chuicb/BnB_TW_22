@@ -127,24 +127,29 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
  */
 export function openDatabase(path = ':memory:'): Database {
   const db = new Database(path, { create: true });
-  db.run('PRAGMA foreign_keys = ON');
-  // Allow a second SQLite connection to wait briefly for a writer instead of failing immediately.
-  db.run('PRAGMA busy_timeout = 5000');
-  if (path !== ':memory:') {
-    db.run('PRAGMA journal_mode = WAL');
+  try {
+    db.run('PRAGMA foreign_keys = ON');
+    // Allow a second SQLite connection to wait briefly for a writer instead of failing immediately.
+    db.run('PRAGMA busy_timeout = 5000');
+    if (path !== ':memory:') {
+      db.run('PRAGMA journal_mode = WAL');
+    }
+    // NORMAL trades power-loss durability of recent commits for fewer fsyncs; not a backup.
+    db.run('PRAGMA synchronous = NORMAL');
+    for (const stmt of SCHEMA_STATEMENTS) db.run(stmt);
+    // Upgrade existing databases without reusing IDs from either historical table. The maximum
+    // with the existing sequence is essential when a reservation had no successful audit write.
+    db.run(`INSERT INTO server_sequences (name, value)
+      VALUES ('room_id', max(coalesce((SELECT max(room_id) FROM rooms), 0),
+                             coalesce((SELECT max(room_id) FROM round_log), 0), 0))
+      ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
+    // Existing rows seed the sequence; IDs deleted before migration cannot be reconstructed.
+    db.run(`INSERT INTO server_sequences (name, value)
+      VALUES ('account_uid', max(coalesce((SELECT max(uid) FROM accounts), 0), 1000))
+      ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
+    return db;
+  } catch (error) {
+    try { db.close(); } catch { /* preserve the initialization error */ }
+    throw error;
   }
-  // NORMAL trades power-loss durability of recent commits for fewer fsyncs; not a backup.
-  db.run('PRAGMA synchronous = NORMAL');
-  for (const stmt of SCHEMA_STATEMENTS) db.run(stmt);
-  // Upgrade existing databases without reusing IDs from either historical table. The maximum
-  // with the existing sequence is essential when a reservation had no successful audit write.
-  db.run(`INSERT INTO server_sequences (name, value)
-    VALUES ('room_id', max(coalesce((SELECT max(room_id) FROM rooms), 0),
-                           coalesce((SELECT max(room_id) FROM round_log), 0), 0))
-    ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
-  // Existing rows seed the sequence; IDs deleted before migration cannot be reconstructed.
-  db.run(`INSERT INTO server_sequences (name, value)
-    VALUES ('account_uid', max(coalesce((SELECT max(uid) FROM accounts), 0), 1000))
-    ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
-  return db;
 }

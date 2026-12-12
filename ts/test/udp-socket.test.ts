@@ -263,6 +263,49 @@ describe('UDP send backpressure is not silently discarded', () => {
  *
  * `::` is dual-stack: measured on Bun it sends to both `127.0.0.1` and `::1`.
  */
+describe('pending UDP startup lifecycle', () => {
+  test('stop during a deferred bind closes the late socket and rejects startup', async () => {
+    let release!: (socket: {port: number; send(): boolean; close(): void}) => void;
+    let closed = 0;
+    const pending = new Promise<{port: number; send(): boolean; close(): void}>(r => { release = r; });
+    const host = new UdpRelayHost({ port: 0, relayRooms: () => [] }, () => pending);
+    const starting = host.start();
+    host.stop();
+    release({ port: 4444, send: () => true, close: () => { closed++; } });
+    await expect(starting).rejects.toThrow();
+    expect(closed).toBe(1);
+    expect(host.port).toBeNull();
+  });
+
+  test('concurrent starts cannot bind two sockets and orphan one', async () => {
+    let release!: (socket: {port: number; send(): boolean; close(): void}) => void;
+    let calls = 0;
+    const pending = new Promise<{port: number; send(): boolean; close(): void}>(r => { release = r; });
+    const host = new UdpRelayHost({ port: 0, relayRooms: () => [] }, () => { calls++; return pending; });
+    const first = host.start();
+    const second = host.start();
+    release({ port: 4444, send: () => true, close: () => {} });
+    await first;
+    await expect(second).rejects.toThrow();
+    expect(calls).toBe(1);
+    host.stop();
+  });
+
+  test('a queued datagram from a previous socket is ignored after restart', async () => {
+    const inits: UdpSocketInit[] = [];
+    const sockets = [1, 2].map(port => ({ port, send: () => true, close: () => {} }));
+    const host = new UdpRelayHost({ port: 0, relayRooms: () => [] }, async init => {
+      inits.push(init); return sockets[inits.length - 1]!;
+    });
+    await host.start(); host.stop(); await host.start();
+    inits[0]!.socket.data(sockets[0]!, udpEncodeFrame(Uint8Array.of(4)), 5000, '127.0.0.1');
+    expect(host.stats.received).toBe(0);
+    inits[1]!.socket.data(sockets[1]!, udpEncodeFrame(Uint8Array.of(4)), 5000, '127.0.0.1');
+    expect(host.stats.received).toBe(1);
+    host.stop();
+  });
+});
+
 describe('start() is idempotent', () => {
   test('a second start() reuses the bound socket instead of binding a new one', async () => {
     // `start()` is awaited from several places (the room layer, the S->C 135 reply) and the

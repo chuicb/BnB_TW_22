@@ -220,6 +220,7 @@ export const WORLD_TICK_MS = 50;
 
 export class BnbServer {
   private readonly db;
+  private stopped = false;
   private readonly accounts: AccountStore;
   private readonly tickets = new Map<string, Ticket>();
   /** Interval that drops unredeemed tickets past their TTL; cleared on stop(). */
@@ -266,312 +267,317 @@ export class BnbServer {
     this.stageBBootstrap = cfg.stageBBootstrap === undefined ? null
       : new DefaultStageBResources(cfg.stageBBootstrap.assetRoot, cfg.stageBBootstrap.loginIp, this.log);
     this.db = openDatabase(cfg.databasePaths ?? ':memory:');
-    this.accounts = new AccountStore(this.db);
-    const hostname = cfg.host ?? DEFAULT_TCP_BIND_HOST;
-    // Stage B resources are distinct from the dynamically generated channel2 roster.
-    const resources = cfg.resources ?? this.stageBBootstrap ?? { payloads: new Map(), versions: new Map() };
+    try {
+      this.accounts = new AccountStore(this.db);
+      const hostname = cfg.host ?? DEFAULT_TCP_BIND_HOST;
+      // Stage B resources are distinct from the dynamically generated channel2 roster.
+      const resources = cfg.resources ?? this.stageBBootstrap ?? { payloads: new Map(), versions: new Map() };
 
-    this.loginDispatcher = new LoginDispatcher({
-      resources,
-      forceResourceSync: cfg.forceResourceSync ?? true,
-      redirectIp: cfg.redirectIp,
-      // Filled in by start(): binding port 0 lets the OS choose, so the advertised port
-      // must be read back from the listener rather than assumed from the config.
-      redirectPort: cfg.channelPort,
-      channels: channels.map((c) => ({ name: c.name, world: c.world, capacity: c.capacity, population: 0 })),
-      // Population is computed live from the channel side's session roster, exactly as the
-      // reference does before every channel-list rebuild (emu_server.py:1205-1215). The static
-      // `population: 0` above is only the fallback when the dispatcher is not reachable.
-      populationOf: (world, channel) => this.channelDispatcher.populationOf(world, channel),
-      reservationsOf: (world, channel, account, uid) => {
-        const currentKey = ChannelDispatcher.ticketKey(account, uid);
-        const now = Date.now();
-        let count = 0;
-        for (const [key, ticket] of this.tickets) {
-          if (key !== currentKey && ticket.world === world && ticket.channel === channel &&
-              now - ticket.issuedAt <= TICKET_TTL_SEC * 1000) count++;
-        }
-        return count;
-      },
-      log: this.log,
-      // Registration reserves the row so the id keeps one uid from the moment it is created.
-      ensureAccount: (account) => {
-        this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
-      },
-      resolveIdentity: (account) => {
-        const existing = this.accounts.get(account);
-        return this.accounts.ensure(account, existing?.nick ?? account, Date.now());
-      },
-      // The transfer ticket identifies the same row returned in S->C 4.
-      issueTicket: (account, uid, nick, world, channel) => {
-        this.tickets.set(ChannelDispatcher.ticketKey(account, uid), {
-          account,
-          uid,
-          nick,
-          world,
-          channel,
-          issuedAt: Date.now(),
-        });
-      },
-      now: () => Date.now(),
-      ticketTtlSec: 60,
-    });
-
-    // Opened before the channel dispatcher because the prepare-room handlers need it; the
-    // field is assigned here and only read later.
-    this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot, this.log);
-    const assets = this.assets;
-    // The prepare-room edits (C->S 88/89) need two facts the channel cannot derive on its own:
-    // the character table, to resolve the "random character" sentinel to one concrete row, and
-    // the chosen map's team count, because a team map limits the colour to its team count while
-    // an FFA map allows any outfit colour. Both come from the asset archive when it is present.
-    const assetBombers = assets?.bombers;
-    const mapMeta = assets === null || assets === undefined
-      ? undefined
-      : (name: string): { isTeam: boolean; teamCount: number; spawns: number } | undefined => {
-          const m = assets.mapByName(name);
-          // raw[2] is the team count: 1 means FFA (every player is their own team), >= 2 teams.
-          if (m === null) return undefined;
-          // The spawn count is the map's hard player cap (sub_4E7D30), enforced at join.
-          return {
-            isTeam: m.mapMode > 1,
-            teamCount: Math.max(1, m.mapMode),
-            spawns: m.spawns.length,
-          };
-        };
-    const lobbyResources = assets === null || assets === undefined
-      ? undefined
-      : assets.lobbyResources;
-    const mapNameById = assets === null || assets === undefined
-      ? undefined
-      : (mapId: number): string | undefined => assets.names()[mapId];
-    const defaultMap = resolveDefaultMap(cfg.defaultMapId, assets);
-    const mapIdByName = assets === null || assets === undefined
-      ? undefined
-      // The archive's `Map/` entries are in id order, so the index is the id. Strip the `.i16`
-      // suffix the same way `mapByName` does, or a name with it would not match.
-      : (name: string): number | undefined => {
-          const wanted = name.toLowerCase().replace(/\.i16$/, '');
-          const idx = assets.names().findIndex((n) => n.toLowerCase().replace(/\.i16$/, '') === wanted);
-          return idx < 0 ? undefined : idx;
-        };
-    this.channelDispatcher = new ChannelDispatcher({
-      redirectIp: cfg.redirectIp,
-      redirectPort: cfg.channelPort,
-      channels,
-      autoStart: cfg.autoStart ?? false,
-      defaultMapId: defaultMap.id,
-      // Always the table's name for the id that was actually resolved. A caller-supplied name is
-      // checked, not obeyed: see `defaultMapName`'s doc for the drift this prevents.
-      defaultMapName: (() => {
-        const derived = defaultMap.name;
-        const given = cfg.defaultMapName;
-        if (given !== undefined && given !== derived) {
-          this.log(
-            `[config] defaultMapName ${JSON.stringify(given)} disagrees with defaultMapId ${defaultMap.id} ` +
-              `(which is ${JSON.stringify(derived)}); using the table's name`,
-          );
-        }
-        return derived;
-      })(),
-      // S->C 50 publishes one entry per map; without the real count the chief's map-select
-      // dialog offers a single choice.
-      mapCount: this.assets?.mapCount ?? 1,
-      tickets: this.tickets,
-      db: this.db,
-      channelPayload: () => this.loginDispatcher.channelPayload(),
-      log: this.log,
-      schedule: (fn, delayMs) => {
-        const t = setTimeout(fn, delayMs);
-        // Do not let a pending prepare-room flush hold the process open after stop().
-        t.unref?.();
-        return () => clearTimeout(t);
-      },
-      ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
-      ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
-      // Audit rows for the `rooms` table. The table's own comment used to claim two purposes and
-      // only one was ever true; §134 wired both halves up. The lobby directory sorts in memory;
-      // the stored opening snapshots are audit evidence, not live room state. The ID maximum is
-      // read during migration. Audit writes are best effort on the gameplay path.
-      allocateRoomId: () => {
-        try {
-          return this.accounts.allocateRoomId();
-        } catch (error) {
-          this.log(`[room] could not reserve durable ID: ${String(error)}`);
-          return null;
-        }
-      },
-      onRoomOpened: (room) => {
-        this.accounts.logRoomOpened({
-          roomId: room.roomId,
-          roomNo: room.roomNo,
-          title: room.title,
-          world: room.world,
-          channel: room.channel,
-          mapId: room.mapId,
-          mode: room.mode,
-          chiefUid: room.chiefUid,
-          f2002: room.f2002,
-          mapGroup: room.group,
-          maxSlots: room.maxSlots,
-        });
-      },
-      onRoomClosed: (roomId) => this.accounts.logRoomClosed(roomId),
-      ...(lobbyResources === undefined ? {} : { lobbyResources }),
-      ...(cfg.channelStatuses === undefined ? {} : { channelStatuses: cfg.channelStatuses }),
-      ...(mapNameById === undefined ? {} : { mapNameById }),
-      ...(mapIdByName === undefined ? {} : { mapIdByName }),
-      ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),
-      // The reference answers the registration dialog on the channel leg too, *before* C->S 6
-      // (`emu_server.py:1805`), and its `profile_for` there is what gives the new id a uid. Same
-      // hook the login dispatcher gets, for the same reason: without it the dialog reports
-      // success and the first login of that account then fails.
-      ensureAccount: (account) => {
-        this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
-      },
-    });
-
-    this.login = new TcpServer({
-      port: cfg.loginPort,
-      hostname,
-      role: 'login',
-      dispatcher: this.loginDispatcher,
-      log: this.log,
-    });
-    this.channel = new TcpServer({
-      port: cfg.channelPort,
-      hostname,
-      role: 'channel',
-      dispatcher: {
-        dispatch: (session, opcode, payload) => this.channelDispatcher.dispatch(session, opcode, payload),
-        onOpen: (session: Session) => {
-          // Stage A must be sent on the channel socket too; the client repeats the
-          // handshake on every connection it opens.
-          const keyA = 1 + Math.floor(Math.random() * 255);
-          sendStageA(session, keyA);
-          this.channelDispatcher.onOpen(session);
+      this.loginDispatcher = new LoginDispatcher({
+        resources,
+        forceResourceSync: cfg.forceResourceSync ?? true,
+        redirectIp: cfg.redirectIp,
+        // Filled in by start(): binding port 0 lets the OS choose, so the advertised port
+        // must be read back from the listener rather than assumed from the config.
+        redirectPort: cfg.channelPort,
+        channels: channels.map((c) => ({ name: c.name, world: c.world, capacity: c.capacity, population: 0 })),
+        // Population is computed live from the channel side's session roster, exactly as the
+        // reference does before every channel-list rebuild (emu_server.py:1205-1215). The static
+        // `population: 0` above is only the fallback when the dispatcher is not reachable.
+        populationOf: (world, channel) => this.channelDispatcher.populationOf(world, channel),
+        reservationsOf: (world, channel, account, uid) => {
+          const currentKey = ChannelDispatcher.ticketKey(account, uid);
+          const now = Date.now();
+          let count = 0;
+          for (const [key, ticket] of this.tickets) {
+            if (key !== currentKey && ticket.world === world && ticket.channel === channel &&
+                now - ticket.issuedAt <= TICKET_TTL_SEC * 1000) count++;
+          }
+          return count;
         },
-        onClose: (session: Session) => this.channelDispatcher.onClose(session),
-      },
-      log: this.log,
-    });
-
-    // The relay only needs started rooms, so it asks the lobby each time rather than
-    // being wired to room creation.
-    this.udp =
-      cfg.udpPort === undefined
-        ? null
-        : new UdpRelayHost({
-            port: cfg.udpPort,
-            // NOT `hostname`: that is the TCP bind, whose default was chosen for the listeners.
-            // The relay has its own default (`::`, dual-stack) because an IPv4-only wildcard
-            // cannot receive from or send to an IPv6 peer -- see `udp-host.ts` and §139.17. An
-            // explicit `cfg.udpHost` wins; otherwise the relay's own default applies.
-            ...(cfg.udpHost !== undefined ? { host: cfg.udpHost } : {}),
-            relayRooms: () => this.channelDispatcher.relayRooms(),
-            onPosition: (room, slot, px, py) => {
-              // Production relayRooms() returns the actual lobby objects, not room numbers.
-              if (room instanceof Room) this.channelDispatcher.applyRelayPosition(room, slot, px, py);
-            },
-            log: this.log,
-          });
-    // A departing player's endpoint must not stay bound: the port may be reused by whoever
-    // connects next, and traffic would be delivered to the wrong account.
-    if (this.udp !== null) {
-      const relay = this.udp.mtudp;
-      this.channelDispatcher.relayPruner = (member) => relay.pruneMember(member);
-    }
-
-    // Match support needs the real Fx archive: the map grid, item table and character rows
-    // all come from it, and starting a round on a fabricated map would desync every client.
-    // The archive itself was opened above, before the channel needed it for C->S 88/89.
-    if (this.assets !== null) {
-      const assets = this.assets;
-      this.games = new GameChannels({
-        loadMap: (room) => assets.mapByName(room.mapName) ?? assets.mapById(room.mapId),
-        // `esfn.ssd` for S->C 113 part 4 (`emu_server.py:1140`). Loaded once here rather than
-        // per round: the script is immutable, and the reference loads it at startup for the same
-        // reason. `assetRoot` is the same root the lobby resources come from.
-        esfn: cfg.assetRoot === undefined ? null : loadSsiPayload(cfg.assetRoot, 'esfn.ssd'),
-        catalog: assets.items,
-        bombers: assets.bombers,
-        // The port, not the object: `UdpRelayHost.stop()` sets `boundPort = null`, and the
-        // reference gates on `if not self.udp_port` (`emu_server.py:3959`) -- falsy for 0.
-        // Testing only `this.udp === null` made a stopped relay answer with `port: 0`, so
-        // `ensureRelayLink` sent S->C 125 telling the client to start its 8-byte relay copy at
-        // an address S->C 135 had already declined to advertise (it emits `relayPort = 0` and
-        // suppresses the whole peer table when the port is falsy). During shutdown the relay is
-        // stopped first, so a channel action queued behind it lands exactly in that window.
-        relay: () => (this.udp === null ? null : advertiseRelay(cfg.redirectIp, this.udp.port)),
-        // Round start must forget every member's endpoint, not just the ones who left. The
-        // reference prunes the whole room there (`emu_server.py:4336-4341`); without it the
-        // relay keeps last match's bindings and cached punches, and the first punch of the new
-        // match is resolved against a slot set that no longer exists.
-        pruneRelay: (member) => this.udp?.mtudp.pruneMember(member),
-        allowSolo: cfg.allowSolo === true,
-        fuseFallbackMs: cfg.fuseFallbackMs,
-        bubbleBackstopMs: cfg.bubbleBackstopMs,
         log: this.log,
-        now: () => Date.now(),
-        schedule: (fn, ms) => {
-          const handle = setTimeout(fn, ms);
-          // `unref`, exactly like the lobby scroller's `schedule` above. This one is the *round*
-          // scheduler, and its longest delay is `ROUND_END_DELAY_MS` (4 s), so a `stop()` during a
-          // decided round left the process alive for up to four seconds afterwards: measured with
-          // a probe that armed the timer, called stop() and then simply returned -- stop() finished
-          // at 132 ms, the process exited at 4132 ms. A CLI that ends a match and shuts down hangs
-          // on its own result animation.
-          handle.unref?.();
-          return { cancel: () => clearTimeout(handle) };
+        // Registration reserves the row so the id keeps one uid from the moment it is created.
+        ensureAccount: (account) => {
+          this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
         },
-        // A finished round has to hand the client back to the prepare stage. Both of these live on
-        // the dispatcher, and `GameChannels` deliberately knows nothing about the lobby, so they
-        // are injected rather than reached for.
-        requestPrepareSync: (session, clearEmpty) =>
-          this.channelDispatcher.requestPrepareSyncFor(session, clearEmpty),
-        broadcastRoomUpdate: (room, mask) => this.channelDispatcher.announceRoomChanged(room, mask),
-        // Spec L6344 / emu_server.py _check_round_outcome: every member's profile takes the win
-        // or the loss. Team mode credits the winning team; free-for-all credits the survivors.
-        // The alive list is passed in because by the time this runs the round is being torn down.
-        saveCashItem: (session, typeId, count) => {
-          if (session.account === '') return;
-          this.accounts.setCashItem(session.account, typeId, count);
+        resolveIdentity: (account) => {
+          const existing = this.accounts.get(account);
+          return this.accounts.ensure(account, existing?.nick ?? account, Date.now());
         },
-        recordRoundResult: (room, round, winner) => {
-          const alive = new Set(round.aliveSlots());
-          const teamMode = round.teamMode;
-          const members = room.all();
-          // FFA winners are living slots, not everyone wearing the winner's colour.
-          const won = (slot: number): boolean => teamMode
-            ? round.effectiveTeam(slot) === winner : alive.has(slot);
-          const winners = members.filter((m) => won(m.slot)).map((m) => m.slot).sort((a, b) => a - b);
-          const rewarded = members.filter((m) => m.session.account !== '');
-          // The log and every account update share one SQLite transaction. Only publish the
-          // returned rows to live sessions after COMMIT, so a failure cannot expose partial data.
-          const rows = this.accounts.recordRound({
-            roomId: room.roomId,
-            mapId: room.mapId,
-            teamMode,
-            outcome: teamMode ? `team:${winner}` : `ffa:${winner}`,
-            winners,
-            rewards: rewarded.map((m) => ({
-              account: m.session.account,
-              reward: { won: won(m.slot), lucciMultiplier: LUCCI_MULTIPLIER_NORMAL },
-            })),
+        // The transfer ticket identifies the same row returned in S->C 4.
+        issueTicket: (account, uid, nick, world, channel) => {
+          this.tickets.set(ChannelDispatcher.ticketKey(account, uid), {
+            account,
+            uid,
+            nick,
+            world,
+            channel,
+            issuedAt: Date.now(),
           });
-          for (let i = 0; i < rewarded.length; i++) {
-            const session = rewarded[i]!.session;
-            const after = rows[i]!;
-            session.profile = {
-              ...session.profile,
-              grade: after.grade, exp: after.exp, lucci: after.lucci, wins: after.wins,
+        },
+        now: () => Date.now(),
+        ticketTtlSec: 60,
+      });
+
+      // Opened before the channel dispatcher because the prepare-room handlers need it; the
+      // field is assigned here and only read later.
+      this.assets = cfg.assetRoot === undefined ? null : GameAssets.open(cfg.assetRoot, this.log);
+      const assets = this.assets;
+      // The prepare-room edits (C->S 88/89) need two facts the channel cannot derive on its own:
+      // the character table, to resolve the "random character" sentinel to one concrete row, and
+      // the chosen map's team count, because a team map limits the colour to its team count while
+      // an FFA map allows any outfit colour. Both come from the asset archive when it is present.
+      const assetBombers = assets?.bombers;
+      const mapMeta = assets === null || assets === undefined
+        ? undefined
+        : (name: string): { isTeam: boolean; teamCount: number; spawns: number } | undefined => {
+            const m = assets.mapByName(name);
+            // raw[2] is the team count: 1 means FFA (every player is their own team), >= 2 teams.
+            if (m === null) return undefined;
+            // The spawn count is the map's hard player cap (sub_4E7D30), enforced at join.
+            return {
+              isTeam: m.mapMode > 1,
+              teamCount: Math.max(1, m.mapMode),
+              spawns: m.spawns.length,
             };
+          };
+      const lobbyResources = assets === null || assets === undefined
+        ? undefined
+        : assets.lobbyResources;
+      const mapNameById = assets === null || assets === undefined
+        ? undefined
+        : (mapId: number): string | undefined => assets.names()[mapId];
+      const defaultMap = resolveDefaultMap(cfg.defaultMapId, assets);
+      const mapIdByName = assets === null || assets === undefined
+        ? undefined
+        // The archive's `Map/` entries are in id order, so the index is the id. Strip the `.i16`
+        // suffix the same way `mapByName` does, or a name with it would not match.
+        : (name: string): number | undefined => {
+            const wanted = name.toLowerCase().replace(/\.i16$/, '');
+            const idx = assets.names().findIndex((n) => n.toLowerCase().replace(/\.i16$/, '') === wanted);
+            return idx < 0 ? undefined : idx;
+          };
+      this.channelDispatcher = new ChannelDispatcher({
+        redirectIp: cfg.redirectIp,
+        redirectPort: cfg.channelPort,
+        channels,
+        autoStart: cfg.autoStart ?? false,
+        defaultMapId: defaultMap.id,
+        // Always the table's name for the id that was actually resolved. A caller-supplied name is
+        // checked, not obeyed: see `defaultMapName`'s doc for the drift this prevents.
+        defaultMapName: (() => {
+          const derived = defaultMap.name;
+          const given = cfg.defaultMapName;
+          if (given !== undefined && given !== derived) {
+            this.log(
+              `[config] defaultMapName ${JSON.stringify(given)} disagrees with defaultMapId ${defaultMap.id} ` +
+                `(which is ${JSON.stringify(derived)}); using the table's name`,
+            );
+          }
+          return derived;
+        })(),
+        // S->C 50 publishes one entry per map; without the real count the chief's map-select
+        // dialog offers a single choice.
+        mapCount: this.assets?.mapCount ?? 1,
+        tickets: this.tickets,
+        db: this.db,
+        channelPayload: () => this.loginDispatcher.channelPayload(),
+        log: this.log,
+        schedule: (fn, delayMs) => {
+          const t = setTimeout(fn, delayMs);
+          // Do not let a pending prepare-room flush hold the process open after stop().
+          t.unref?.();
+          return () => clearTimeout(t);
+        },
+        ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
+        ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
+        // Audit rows for the `rooms` table. The table's own comment used to claim two purposes and
+        // only one was ever true; §134 wired both halves up. The lobby directory sorts in memory;
+        // the stored opening snapshots are audit evidence, not live room state. The ID maximum is
+        // read during migration. Audit writes are best effort on the gameplay path.
+        allocateRoomId: () => {
+          try {
+            return this.accounts.allocateRoomId();
+          } catch (error) {
+            this.log(`[room] could not reserve durable ID: ${String(error)}`);
+            return null;
           }
         },
+        onRoomOpened: (room) => {
+          this.accounts.logRoomOpened({
+            roomId: room.roomId,
+            roomNo: room.roomNo,
+            title: room.title,
+            world: room.world,
+            channel: room.channel,
+            mapId: room.mapId,
+            mode: room.mode,
+            chiefUid: room.chiefUid,
+            f2002: room.f2002,
+            mapGroup: room.group,
+            maxSlots: room.maxSlots,
+          });
+        },
+        onRoomClosed: (roomId) => this.accounts.logRoomClosed(roomId),
+        ...(lobbyResources === undefined ? {} : { lobbyResources }),
+        ...(cfg.channelStatuses === undefined ? {} : { channelStatuses: cfg.channelStatuses }),
+        ...(mapNameById === undefined ? {} : { mapNameById }),
+        ...(mapIdByName === undefined ? {} : { mapIdByName }),
+        ...(assets === null || assets === undefined ? {} : { mapGroups: assets.mapGroups }),
+        // The reference answers the registration dialog on the channel leg too, *before* C->S 6
+        // (`emu_server.py:1805`), and its `profile_for` there is what gives the new id a uid. Same
+        // hook the login dispatcher gets, for the same reason: without it the dialog reports
+        // success and the first login of that account then fails.
+        ensureAccount: (account) => {
+          this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
+        },
       });
-      this.channelDispatcher.games = this.games;
-    } else {
-      this.games = null;
+
+      this.login = new TcpServer({
+        port: cfg.loginPort,
+        hostname,
+        role: 'login',
+        dispatcher: this.loginDispatcher,
+        log: this.log,
+      });
+      this.channel = new TcpServer({
+        port: cfg.channelPort,
+        hostname,
+        role: 'channel',
+        dispatcher: {
+          dispatch: (session, opcode, payload) => this.channelDispatcher.dispatch(session, opcode, payload),
+          onOpen: (session: Session) => {
+            // Stage A must be sent on the channel socket too; the client repeats the
+            // handshake on every connection it opens.
+            const keyA = 1 + Math.floor(Math.random() * 255);
+            sendStageA(session, keyA);
+            this.channelDispatcher.onOpen(session);
+          },
+          onClose: (session: Session) => this.channelDispatcher.onClose(session),
+        },
+        log: this.log,
+      });
+
+      // The relay only needs started rooms, so it asks the lobby each time rather than
+      // being wired to room creation.
+      this.udp =
+        cfg.udpPort === undefined
+          ? null
+          : new UdpRelayHost({
+              port: cfg.udpPort,
+              // NOT `hostname`: that is the TCP bind, whose default was chosen for the listeners.
+              // The relay has its own default (`::`, dual-stack) because an IPv4-only wildcard
+              // cannot receive from or send to an IPv6 peer -- see `udp-host.ts` and §139.17. An
+              // explicit `cfg.udpHost` wins; otherwise the relay's own default applies.
+              ...(cfg.udpHost !== undefined ? { host: cfg.udpHost } : {}),
+              relayRooms: () => this.channelDispatcher.relayRooms(),
+              onPosition: (room, slot, px, py) => {
+                // Production relayRooms() returns the actual lobby objects, not room numbers.
+                if (room instanceof Room) this.channelDispatcher.applyRelayPosition(room, slot, px, py);
+              },
+              log: this.log,
+            });
+      // A departing player's endpoint must not stay bound: the port may be reused by whoever
+      // connects next, and traffic would be delivered to the wrong account.
+      if (this.udp !== null) {
+        const relay = this.udp.mtudp;
+        this.channelDispatcher.relayPruner = (member) => relay.pruneMember(member);
+      }
+
+      // Match support needs the real Fx archive: the map grid, item table and character rows
+      // all come from it, and starting a round on a fabricated map would desync every client.
+      // The archive itself was opened above, before the channel needed it for C->S 88/89.
+      if (this.assets !== null) {
+        const assets = this.assets;
+        this.games = new GameChannels({
+          loadMap: (room) => assets.mapByName(room.mapName) ?? assets.mapById(room.mapId),
+          // `esfn.ssd` for S->C 113 part 4 (`emu_server.py:1140`). Loaded once here rather than
+          // per round: the script is immutable, and the reference loads it at startup for the same
+          // reason. `assetRoot` is the same root the lobby resources come from.
+          esfn: cfg.assetRoot === undefined ? null : loadSsiPayload(cfg.assetRoot, 'esfn.ssd'),
+          catalog: assets.items,
+          bombers: assets.bombers,
+          // The port, not the object: `UdpRelayHost.stop()` sets `boundPort = null`, and the
+          // reference gates on `if not self.udp_port` (`emu_server.py:3959`) -- falsy for 0.
+          // Testing only `this.udp === null` made a stopped relay answer with `port: 0`, so
+          // `ensureRelayLink` sent S->C 125 telling the client to start its 8-byte relay copy at
+          // an address S->C 135 had already declined to advertise (it emits `relayPort = 0` and
+          // suppresses the whole peer table when the port is falsy). During shutdown the relay is
+          // stopped first, so a channel action queued behind it lands exactly in that window.
+          relay: () => (this.udp === null ? null : advertiseRelay(cfg.redirectIp, this.udp.port)),
+          // Round start must forget every member's endpoint, not just the ones who left. The
+          // reference prunes the whole room there (`emu_server.py:4336-4341`); without it the
+          // relay keeps last match's bindings and cached punches, and the first punch of the new
+          // match is resolved against a slot set that no longer exists.
+          pruneRelay: (member) => this.udp?.mtudp.pruneMember(member),
+          allowSolo: cfg.allowSolo === true,
+          fuseFallbackMs: cfg.fuseFallbackMs,
+          bubbleBackstopMs: cfg.bubbleBackstopMs,
+          log: this.log,
+          now: () => Date.now(),
+          schedule: (fn, ms) => {
+            const handle = setTimeout(fn, ms);
+            // `unref`, exactly like the lobby scroller's `schedule` above. This one is the *round*
+            // scheduler, and its longest delay is `ROUND_END_DELAY_MS` (4 s), so a `stop()` during a
+            // decided round left the process alive for up to four seconds afterwards: measured with
+            // a probe that armed the timer, called stop() and then simply returned -- stop() finished
+            // at 132 ms, the process exited at 4132 ms. A CLI that ends a match and shuts down hangs
+            // on its own result animation.
+            handle.unref?.();
+            return { cancel: () => clearTimeout(handle) };
+          },
+          // A finished round has to hand the client back to the prepare stage. Both of these live on
+          // the dispatcher, and `GameChannels` deliberately knows nothing about the lobby, so they
+          // are injected rather than reached for.
+          requestPrepareSync: (session, clearEmpty) =>
+            this.channelDispatcher.requestPrepareSyncFor(session, clearEmpty),
+          broadcastRoomUpdate: (room, mask) => this.channelDispatcher.announceRoomChanged(room, mask),
+          // Spec L6344 / emu_server.py _check_round_outcome: every member's profile takes the win
+          // or the loss. Team mode credits the winning team; free-for-all credits the survivors.
+          // The alive list is passed in because by the time this runs the round is being torn down.
+          saveCashItem: (session, typeId, count) => {
+            if (session.account === '') return;
+            this.accounts.setCashItem(session.account, typeId, count);
+          },
+          recordRoundResult: (room, round, winner) => {
+            const alive = new Set(round.aliveSlots());
+            const teamMode = round.teamMode;
+            const members = room.all();
+            // FFA winners are living slots, not everyone wearing the winner's colour.
+            const won = (slot: number): boolean => teamMode
+              ? round.effectiveTeam(slot) === winner : alive.has(slot);
+            const winners = members.filter((m) => won(m.slot)).map((m) => m.slot).sort((a, b) => a - b);
+            const rewarded = members.filter((m) => m.session.account !== '');
+            // The log and every account update share one SQLite transaction. Only publish the
+            // returned rows to live sessions after COMMIT, so a failure cannot expose partial data.
+            const rows = this.accounts.recordRound({
+              roomId: room.roomId,
+              mapId: room.mapId,
+              teamMode,
+              outcome: teamMode ? `team:${winner}` : `ffa:${winner}`,
+              winners,
+              rewards: rewarded.map((m) => ({
+                account: m.session.account,
+                reward: { won: won(m.slot), lucciMultiplier: LUCCI_MULTIPLIER_NORMAL },
+              })),
+            });
+            for (let i = 0; i < rewarded.length; i++) {
+              const session = rewarded[i]!.session;
+              const after = rows[i]!;
+              session.profile = {
+                ...session.profile,
+                grade: after.grade, exp: after.exp, lucci: after.lucci, wins: after.wins,
+              };
+            }
+          },
+        });
+        this.channelDispatcher.games = this.games;
+      } else {
+        this.games = null;
+      }
+    } catch (error) {
+      try { this.db.close(); } catch { /* preserve the construction error */ }
+      throw error;
     }
   }
 
@@ -603,8 +609,9 @@ export class BnbServer {
     // used to fall straight into the catch, whose `this.stop()` then tore down listeners that
     // had been serving since the first call -- one misplaced call killed a running server.
     // Refusing up front keeps the teardown honest: everything the catch may undo is ours.
+    if (this.stopped) throw new Error('BnbServer.start(): stopped server cannot restart; construct a new server');
     if (this.login.port !== -1 || this.channel.port !== -1) {
-      throw new Error('BnbServer.start(): already started; call stop() first');
+      throw new Error('BnbServer.start(): already started');
     }
     let udpPort = 0;
     try {
@@ -618,6 +625,7 @@ export class BnbServer {
         // the bound port is finally known, and hand the relay a concrete number.
         this.udp.resolvePort(this.channel.port + 1);
         udpPort = await this.udp.start();
+        if (this.stopped) throw new Error('BnbServer.start(): stopped during startup');
       }
       // The channel listener may have been given port 0; S->C 7 must advertise the port the
       // OS actually bound, or the client dials nothing. The relay's own advertisement is read
@@ -658,7 +666,10 @@ export class BnbServer {
     return { loginPort: this.login.port, channelPort: this.channel.port, udpPort };
   }
 
+  /** Terminal: a fresh server instance is required after stop or a failed start. */
   stop(): void {
+    const closeDatabase = !this.stopped;
+    this.stopped = true;
     if (this.worldTick !== null) {
       clearInterval(this.worldTick);
       this.worldTick = null;
@@ -670,7 +681,7 @@ export class BnbServer {
     this.udp?.stop();
     this.login.stop();
     this.channel.stop();
-    this.db.close();
+    if (closeDatabase) this.db.close();
   }
 
   /** Currently redeemable tickets, for tests and the /status path. */

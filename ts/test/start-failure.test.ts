@@ -17,7 +17,9 @@
  * Both assertions below are empirically discriminating: reverting either half of the fix turns
  * one of them red (checked by mutation -- see docs/盤點_缺失與疑慮.md §139.69–.71).
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { openDatabase } from '../src/db/schema.ts';
 import { BnbServer } from '../src/server/bnb-server.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -40,6 +42,26 @@ function make(overrides: Partial<ConstructorParameters<typeof BnbServer>[0]> = {
     ...overrides,
   });
 }
+
+test('schema initialization failure closes the newly opened SQLite handle', () => {
+  const close = spyOn(Database.prototype, 'close');
+  const run = spyOn(Database.prototype, 'run').mockImplementation(() => { throw new Error('injected schema failure'); });
+  try {
+    expect(() => openDatabase()).toThrow('injected schema failure');
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally { run.mockRestore(); close.mockRestore(); }
+});
+
+test('constructor failure after opening SQLite closes the database', () => {
+  const close = spyOn(Database.prototype, 'close');
+  try {
+    expect(() => make({
+      defaultMapName: 'deliberately-wrong',
+      log: (line) => { if (line.startsWith('[config]')) throw new Error('injected log failure'); },
+    })).toThrow('injected log failure');
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally { close.mockRestore(); }
+});
 
 describe('start() bind order', () => {
   test('login binds after the channel, so it never advertises an unbound redirect port', async () => {
@@ -92,26 +114,62 @@ describe('start() on a live server', () => {
     sock.end();
   }, 20_000);
 
-  test('stop() then start() is still legal', async () => {
-    // The guard must distinguish "live" from "was live once". A stopped server has port -1 on
-    // both listeners, which is exactly the not-started state, so the same check allows a
-    // restart -- otherwise a legitimate stop/start cycle would be refused.
-    const server = make({ log: () => {} });
+  test('a stopped instance refuses restart instead of listening with closed SQLite', async () => {
+    const server = make();
     servers.push(server);
     const first = await server.start();
-    await server.stop();
-    expect(server.login.port).toBe(-1);
-    const second = await server.start();
-    expect(second.loginPort).toBeGreaterThan(0);
-    // Ports are OS-assigned, so they need not match; the point is that it listens again.
-    const sock = await Bun.connect({
-      hostname: '127.0.0.1',
-      port: second.loginPort,
-      socket: { data() {} },
-    });
-    sock.end();
     expect(first.loginPort).toBeGreaterThan(0);
-  }, 20_000);
+    server.accountStore.ensure('before-stop', 'before-stop', 1);
+    server.stop();
+    expect(server.login.port).toBe(-1);
+    expect(() => server.accountStore.ensure('after-stop', 'after-stop', 1)).toThrow();
+    await expect(server.start()).rejects.toThrow('stopped server cannot restart');
+    expect(server.login.port).toBe(-1);
+    expect(server.channel.port).toBe(-1);
+  }, 20000);
+
+});
+
+describe('stop while startup is pending', () => {
+  test('stop cancels an actual pending UDP factory and closes its late socket', async () => {
+    const server = make({ udpPort: 0 });
+    servers.push(server);
+    const host = server.udp!;
+    let release!: (socket: { port: number; send(): boolean; close(): void }) => void;
+    let closed = 0;
+    const pending = new Promise<{ port: number; send(): boolean; close(): void }>(r => { release = r; });
+    (host as unknown as { factory: () => typeof pending }).factory = () => pending;
+    const start = server.start();
+    const port = server.channel.port;
+    expect(port).toBeGreaterThan(0);
+    server.stop();
+    release({ port: 4444, send: () => true, close: () => { closed++; } });
+    await expect(start).rejects.toThrow();
+    expect(closed).toBe(1);
+    expect(host.port).toBeNull();
+    expect(server.login.port).toBe(-1);
+    expect(server.channel.port).toBe(-1);
+    const probe = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } });
+    probe.stop(true);
+  });
+
+  test('late UDP startup cannot resurrect stopped TCP listeners', async () => {
+    const server = make({ udpPort: 0 });
+    servers.push(server);
+    const udp = server.udp!;
+    const realStart = udp.start.bind(udp);
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    udp.start = async () => { await barrier; return realStart(); };
+    const starting = server.start();
+    expect(server.channel.port).toBeGreaterThan(0);
+    server.stop();
+    release();
+    await expect(starting).rejects.toThrow();
+    expect(server.channel.port).toBe(-1);
+    expect(server.login.port).toBe(-1);
+    expect(udp.port).toBeNull();
+  });
 });
 
 describe('start() failure teardown', () => {
@@ -152,6 +210,7 @@ describe('start() failure teardown', () => {
       expect(ports.login).toBeNull();
       expect(server.login.port).toBe(-1);
       expect(server.channel.port).toBe(-1);
+      await expect(server.start()).rejects.toThrow('stopped server cannot restart');
     } finally {
       squatter.stop(true);
     }

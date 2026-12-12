@@ -87,6 +87,8 @@ export type UdpSocketFactory = (init: UdpSocketInit) => Promise<UdpSocketLike>;
 export class UdpRelayHost {
   private socket: UdpSocketLike | null = null;
   private boundPort: number | null = null;
+  private generation = 0;
+  private starting = false;
   /** Filled by `resolvePort` when the configured port is `null` ("follow the channel"). */
   private resolvedPort: number | null = null;
   private readonly relay: MtudpRelay;
@@ -158,6 +160,7 @@ export class UdpRelayHost {
    */
   async start(): Promise<number> {
     if (this.boundPort !== null) return this.boundPort;
+    if (this.starting) throw new Error('UdpRelayHost.start: bind already in progress');
     const want = this.opts.port ?? this.resolvedPort;
     if (want === null) {
       // Unreachable through `BnbServer`, which always resolves first. Thrown rather than
@@ -165,38 +168,41 @@ export class UdpRelayHost {
       // `channelPort + 1` and would never reach it, so the failure would be invisible.
       throw new Error('UdpRelayHost.start: port is null and resolvePort() was never called');
     }
+    this.starting = true;
+    const generation = this.generation;
+    let socket: UdpSocketLike;
     try {
-      this.socket = await this.factory({
+      socket = await this.factory({
         hostname: this.opts.host ?? DEFAULT_BIND_HOST,
         port: want,
-      socket: {
-        data: (_socket, data, port, address) => {
-          // A datagram can still be delivered after `stop()`, because close() only asks the
-          // kernel to stop and the callback is already queued. Relaying it then feeds a
-          // torn-down server: room lookups fail, and anything the relay writes goes out of a
-          // socket the caller believes is gone. The reference has the same guard for the same
-          // reason (`emu_server.py:903-904`: `if self.transport is None: return`).
-          //
-          // The payload is copied out of the reused receive buffer: the relay may keep a
-          // reference and the buffer is overwritten by the next datagram.
-          if (this.socket === null) return;
-          this.relay.receive(new Uint8Array(data), { ip: normalizePeerIp(address), port });
+        socket: {
+          data: (_socket, data, port, address) => {
+            // A datagram can still be delivered after `stop()`, because close() only asks the
+            // kernel to stop and the callback is already queued. Relaying it then feeds a
+            // torn-down server: room lookups fail, and anything the relay writes goes out of a
+            // socket the caller believes is gone. The reference has the same guard for the same
+            // reason (`emu_server.py:903-904`: `if self.transport is None: return`).
+            //
+            // The payload is copied out of the reused receive buffer: the relay may keep a
+            // reference and the buffer is overwritten by the next datagram.
+            if (this.socket !== _socket) return;
+            this.relay.receive(new Uint8Array(data), { ip: normalizePeerIp(address), port });
+          },
+          // `error` is typed as `Error` but is not guaranteed: Bun reports some socket failures
+          // with no argument at all, and `error.message` on `undefined` throws *inside the socket
+          // callback*, which surfaces as an unhandled rejection far from the real cause. A log
+          // line is the whole purpose of this handler, so it must not be the thing that crashes.
+          error: (_socket, error) =>
+            this.log(`[udp] socket error: ${(error as Error | undefined)?.message ?? 'unknown'}`),
+          // Registered so a saturated socket is observable rather than merely counted. The
+          // datagram that returned `false` is already lost -- UDP has no retransmit and the relay
+          // is a forwarder, so re-sending it could duplicate a frame the client will also resend.
+          // What the handler buys is the *fact* that the socket became writable again.
+          drain: () => {
+            this.drainSeen++;
+          },
         },
-        // `error` is typed as `Error` but is not guaranteed: Bun reports some socket failures
-        // with no argument at all, and `error.message` on `undefined` throws *inside the socket
-        // callback*, which surfaces as an unhandled rejection far from the real cause. A log
-        // line is the whole purpose of this handler, so it must not be the thing that crashes.
-        error: (_socket, error) =>
-          this.log(`[udp] socket error: ${(error as Error | undefined)?.message ?? 'unknown'}`),
-        // Registered so a saturated socket is observable rather than merely counted. The
-        // datagram that returned `false` is already lost -- UDP has no retransmit and the relay
-        // is a forwarder, so re-sending it could duplicate a frame the client will also resend.
-        // What the handler buys is the *fact* that the socket became writable again.
-        drain: () => {
-          this.drainSeen++;
-        },
-      },
-    });
+      });
     } catch (err) {
       // Name the port and, when it was derived, *why* it is that number. A bare `bind EACCES`
       // on port 1 sent an operator looking at the TCP listeners; the relay was the only thing
@@ -208,9 +214,17 @@ export class UdpRelayHost {
         `MTUDP relay could not bind ${this.opts.host ?? DEFAULT_BIND_HOST}:${want} ` +
           `(${reason}): ${(err as Error).message}`,
       );
+    } finally {
+      this.starting = false;
     }
+    // stop() may have run while the factory was pending. Never publish its late socket.
+    if (generation !== this.generation) {
+      socket.close();
+      throw new Error('UdpRelayHost.start: stopped during bind');
+    }
+    this.socket = socket;
     // With port 0 the OS picks the port; S->C 135 must advertise what was actually bound.
-    this.boundPort = this.socket.port;
+    this.boundPort = socket.port;
     return this.boundPort;
   }
 
@@ -245,6 +259,7 @@ export class UdpRelayHost {
   }
 
   stop(): void {
+    this.generation++;
     this.socket?.close();
     this.socket = null;
     this.boundPort = null;
