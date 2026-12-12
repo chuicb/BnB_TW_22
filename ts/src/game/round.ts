@@ -1110,7 +1110,7 @@ export class Round {
     slot: number,
     req: { activeUsed: number; typeId: number; cashUsed: number },
     now: number,
-    persistCash?: (remaining: number) => void,
+    persistCash?: (remaining: number, previous: number) => void,
   ): { ok: boolean; reason?: string; useAction: number; shieldMs: number } {
     const player = this.players.get(slot);
     if (player === undefined || !player.alive) {
@@ -1140,7 +1140,7 @@ export class Round {
     // granting no action and leaving the durable inventory untouched.
     if (req.cashUsed > 0) {
       const current = player.loadout.cashItems.get(req.typeId) ?? 0;
-      persistCash?.(alreadyPre ? current : current - req.cashUsed);
+      persistCash?.(alreadyPre ? current : current - req.cashUsed, current);
     }
     if (req.activeUsed > 0 && !alreadyPre) {
       consumeActive(player.loadout, new Set([req.typeId]), req.activeUsed);

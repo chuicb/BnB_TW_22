@@ -249,13 +249,13 @@ export interface GameDeps {
    */
   recordRoundResult?: (room: Room, round: Round, winner: number) => void;
   /**
-   * Persist one cash item's remaining count after a spend.
+   * Persist one cash item's remaining count if its previous value still matches.
    *
    * Separate from the loadout so `GameChannels` does not need a database handle: the spend
    * happens here and the storage lives one layer down. A no-op when omitted, which keeps the
    * hand-built `GameDeps` in tests working.
    */
-  saveCashItem?: (session: Session, typeId: number, count: number) => void;
+  saveCashItem?: (session: Session, typeId: number, previous: number, count: number) => void;
 }
 
 interface RoomGame {
@@ -1373,7 +1373,7 @@ export class GameChannels {
         const cashUsed = msg.reader.u8();
         if (cashUsed > 0 && msg.reader.remaining >= 4) msg.reader.u32();
         const spent = round.spendActive(slot, { activeUsed, typeId, cashUsed }, now,
-          (left) => this.deps.saveCashItem?.(session, typeId, left));
+          (left, previous) => this.deps.saveCashItem?.(session, typeId, previous, left));
         if (!spent.ok) {
           this.deps.log(`[${session.peer}] op113 act=0 rejected: ${spent.reason}`);
           return;

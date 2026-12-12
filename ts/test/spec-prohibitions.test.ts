@@ -18,7 +18,7 @@ import { adler32Bnb } from '../src/wire/smartstream.ts';
 import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, cellKey, parseI16 } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
-import { TYPE_ID_DRILL, USE_ACTION_DART } from '../src/game/loadout.ts';
+import { TYPE_ID_DART, TYPE_ID_DRILL, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { CREDIT_TTL_MS, FUSE_FALLBACK_MS, Round, makeLoadout } from '../src/game/round.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -1116,6 +1116,40 @@ describe('the cap follows the map chosen on the start button', () => {
  * stock, and the ride autofill lookup that also reads this map never triggers.
  */
 describe('cash items reach the round and survive a spend', () => {
+  test('a stale cash snapshot cannot overwrite another database update', async () => {
+    let notifyConflict!: () => void;
+    const conflict = new Promise<void>(resolve => { notifyConflict = resolve; });
+    const ports = await start(msg => { if (msg.includes('cash inventory or account identity changed')) notifyConflict(); });
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const session = room.members.get(0)!.session;
+    const round = server!.games!.roundOf(room)!;
+    const loadout = round.players.get(0)!.loadout;
+    server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 3);
+    session.profile.cashItems.set(TYPE_ID_DART, 3);
+    loadout.cashItems.set(TYPE_ID_DART, 3);
+    loadout.activeType = TYPE_ID_DART;
+    loadout.activeCount = 2;
+    // Another writer spent two charges after this round took its inventory snapshot.
+    server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 1);
+    const spend = () => chief.send(new PacketWriter(113, 2)
+      .u8(0).u16(80).u16(80).u8(1).u8(TYPE_ID_DART).u8(1));
+    spend();
+    await Promise.race([conflict, Bun.sleep(3000).then(() => { throw new Error('conflict not observed'); })]);
+    expect(server!.accountStore.cashItems(session.account).get(TYPE_ID_DART)).toBe(1);
+    expect([loadout.activeType, loadout.activeCount, loadout.cashItems.get(TYPE_ID_DART)]).toEqual([TYPE_ID_DART, 2, 3]);
+    expect(session.profile.cashItems.get(TYPE_ID_DART)).toBe(3);
+    expect(round.hasCredit(0, USE_ACTION_DART, Date.now())).toBe(false);
+
+    // Positive control: when the snapshot matches again, the exact same action is accepted.
+    server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 3);
+    spend();
+    await guest.until(144, 3000);
+    expect(server!.accountStore.cashItems(session.account).get(TYPE_ID_DART)).toBe(2);
+    expect([loadout.activeType, loadout.activeCount, loadout.cashItems.get(TYPE_ID_DART)]).toEqual([TYPE_ID_DART, 1, 2]);
+    expect(round.hasCredit(0, USE_ACTION_DART, Date.now())).toBe(true);
+  }, 20000);
+
   test('failed cash persistence does not consume the in-memory active or cash charges', async () => {
     let failed!: () => void;
     const failure = new Promise<void>(r => { failed = r; });

@@ -1199,6 +1199,10 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     // called grantCredit directly would prove the consume works but never that grant and consume
     // agree on the key -- which is the pair of sites a typo separates.
     const cp = round.players.get(0)!;
+    const chiefSession = server!.channelDispatcher.lobby.all()[0]!.members.get(0)!.session;
+    // All three inventory copies must agree: the production spend verifies the persisted count.
+    server!.accountStore.setCashItem(chiefSession.account, TYPE_ID_REMOTE_BOMB, 1);
+    chiefSession.profile.cashItems.set(TYPE_ID_REMOTE_BOMB, 1);
     cp.loadout.cashItems.set(TYPE_ID_REMOTE_BOMB, 1);
     // The base carries px/py and act 0 *moves* the sender there (setPosition), so a placeholder
     // (40, 40) teleports the chief off `spot` and the following placement fails adjacency -- which
