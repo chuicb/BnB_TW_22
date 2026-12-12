@@ -4,7 +4,7 @@
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
 > **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、頻道隔離（`(world, channel)` 獨立房號／目錄 50 房分頁／在線名單固定 12×28B 分頁／同頻道聊天與密語）／準備室槽位／開局檢查錯誤碼（112 code 1..7）與 FFA／隊制 `effective_team`／載圖與回合開始、對局權威水球／推物件／踢球／飛鏢／鑽地機破箱／道具拾取與能力值／噴裝／兩段式護盾與水球救援死亡仲裁（107→138、109→137、110→140、111→141〔Lucci 尾 2B `(mult,pcroom)=(1,0)`〕、112→139、113→144/158〔act=0/2/3/4/8/9/10/11/12/13/14/15〕、120→145、**123→154 Drill（非 123！）**、125 箱子診斷去重、126 單向幽靈接觸通知（無對局 S→C）、142→181）、多耐久箱逐波扣血與結算回房完整 8 槽重建（153 → 93/102/104/103/104/109）、逐局重抽 `itemSeed` 與玩家檔案勝敗獎勵、Session RX／TX 背壓與聊天消毒，以及 **299 個有效 opcode**（C→S 181 個、S→C 233 個、雙向共用 115 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 80 / S→C 119** 個條目、人工審計線路版面 **TCP C→S 44 / TCP S→C 69 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 82 / S→C 122** 個條目、人工審計線路版面 **TCP C→S 44 / TCP S→C 73 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
@@ -1185,7 +1185,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 65 | `0x41` | TCP | [TCP] TCP_C2S_65 | 1 | `u8`(?) → `str` → `str` → `u8`(?) → `str` → `u8`(?) → `str` → `u16`(**0**) → `str` → `u8`(ret(sub_543D38)) |
 | 66 | `0x42` | TCP | [TCP] TCP_C2S_66 | 7 | `str` → `u8`(**0**) |
 | 67 | `0x43` | TCP | [TCP] Lobby_QuickJoin：大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4） | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) |
-| 68 | `0x44` | TCP | [TCP] TCP_C2S_68 | 4 | `str` |
+| 68 | `0x44` | TCP | [TCP] Chat_MacroSlotSave：巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293） | 4 | `str` |
 | 69 | `0x45` | TCP | [TCP] TCP_C2S_69 | 1 | `u32`(arg1) |
 | 70 | `0x46` | TCP | [TCP] UserInfo_Request：查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult） | 4 | `u8`(**0**) → `str` |
 | 71 | `0x47` | TCP | [TCP] User_WhereIs：查詢玩家所在位置（sub_4A63C9 → S→C 71）。【已修正】sub_4A63C9 簽名為 void __stdcall sub_4A63C9(int a1)，直接以 CSendPacketBase::sub_695630 寫入 a1，並非「localAccountIdx」。三個呼叫端：CSelectUserDlg（選角對話框，索引經 sub_5D949D 驗證範圍）、以及兩處僅在 sub_59DBD9()==128（頻道模式）時才發送的分支。因此此 u8 欄位只在頻道模式 128 存在，語意為「選取的目標索引」，確切對應關係尚未確立。 | 1 | `u8 a1  (僅頻道模式 128；sub_695630 直接寫入)` |
@@ -1214,30 +1214,30 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 95 | `0x5F` | TCP | [TCP] Prepare_SlotGridAction：準備室槽位格點動作（u8 slot, u8 a3, u8 a4, u16 a5，CPrepareStageGuild::sub_4D2716；注意 CGameStage/CItemBoxOwner 另有同號 C→S 95 變體） | 6 | `u8 slot`, `u8 a3`, `u8 a4`, `u16 a5` |
 | 96 | `0x60` | TCP | [TCP] Practice_StartOrSlotCfg：練習模式準備室設定/開始（CPrepareStagePractice::sub_4D0627：u8 idx(按鈕 3600/3700 系列), u8 isRandom；僅在場 ≤2 人時發送） | 1 | `u8 idx (btn 3700+i → i,0 or 3600+i → i,1)`, `u8 isRandomOrPractice` |
 | 97 | `0x61` | TCP | [TCP] Chat_SecondaryTab：第二聊天分頁訊息（str msg，sub_4AD598） | 1 | `str` |
-| 98 | `0x62` | TCP | [TCP] TCP_C2S_98 | 1 | `u8`(arg1) |
+| 98 | `0x62` | TCP | [TCP] Room_DetailInfoRequest：房間詳細資訊請求（sub_4B8E1D：u8，對應 S→C 83 Room_DetailInfoResult） | 1 | `u8`(arg1) |
 | 99 | `0x63` | TCP | [TCP] TCP_C2S_99 | 1 | `u8`(local) → `u16`(?) → `u32`([local]) → `u32`([local+4]) → `u32`([local+8]) → `u32`(?) → `u32`(?) → `u32`(?) |
-| 100 | `0x64` | TCP | [TCP] TCP_C2S_100 | 1 | `u8`(arg1) → `u32`([this_arg+20]) → `u8`(ret(sub_55CDA8)) |
-| 101 | `0x65` | TCP | [TCP] TCP_C2S_101 | 1 | `str` |
+| 100 | `0x64` | TCP | [TCP] Room_SlotInfoRequest：準備室槽位資訊請求（sub_558142：u8 n3 + u32(this+4120) + u8 sub_55CDA8()） | 1 | `u8`(arg1) → `u32`([this_arg+20]) → `u8`(ret(sub_55CDA8)) |
+| 101 | `0x65` | TCP | [TCP] Room_MemberNameRequest：準備室成員名稱請求（sub_55B5B0：單一 str） | 1 | `str` |
 | 103 | `0x67` | TCP | [TCP] TCP_C2S_103 | 1 | `u8`(?) → `u8`(ret(sub_5ED23E)) |
-| 104 | `0x68` | TCP | [TCP] TCP_C2S_104 | 1 | `u16`([this_arg+520]) → `u32`([this_arg+524]) → `u8`(arg1) |
-| 105 | `0x69` | TCP | [TCP] TCP_C2S_105 | 1 | `str` → `u16`(local) → `u8`(local) → `str` |
+| 104 | `0x68` | TCP | [TCP] Lobby_RoomSlotUpdate：房內槽位狀態變更（sub_4BE3C5：u16(this+520) + u32(this+524) + u8 a2） | 1 | `u16`([this_arg+520]) → `u32`([this_arg+524]) → `u8`(arg1) |
+| 105 | `0x69` | TCP | [TCP] Lobby_PermissionChange：房內權限/期間設定變更（sub_476AD6：str(this+6284) + u16 + u8 + str(sub_4641FF)；字串 ChoosePeriod / ChoosePermission / InsertReason） | 1 | `str` → `u16`(local) → `u8`(local) → `str` |
 | 106 | `0x6A` | TCP | [TCP] TCP_C2S_106 | 1 | （空負載，僅 opcode） |
 | 107 | `0x6B` | TCP | [TCP] Game_BombPlace：對局放置/踢丟水球請求（sub_4E8AEF ← sub_4E9399 200ms flush；u8 slot, u32 bombId, u8 row(≤12), u8 col(≤14), u8 bombType, u8 flags(low4=power, 0x80=pierce 穿透, 0x40=遙控/特殊球, 0x20=拳套丟球)；若 0x20 加 u8 row2,u8 col2,u8 moveVal,u16 extra10 → 9B/14B；普通放置已本地預測(bombKey=-1)，踢丟未執行；伺服器核對發送者鄰近格(Chebyshev≤1)、非硬牆/箱/同格活球、0x20 須持拳套且擁有該活球，依 Attr/BomberAttr + 已拾取道具校驗同場水球上限並以權威火力覆寫 low4，指派 bombKey 後對全員廣播 S→C 138） | 11 | `u8 slot`, `u32 bombId`, `u8 row (0..12)`, `u8 col (0..14)` |
 | 108 | `0x6C` | TCP | [TCP] Game_SlotEvent10：對局槽位事件佇列（sub_4E8DC1 ← sub_4E9399：u8 slot\|a<<4, u16 b, 4×u8, u16 c → 9B） | 1 | `u8 slotAct (low4=slot, hi4=a)`, `u16 b`, `u8 v0`, `u8 v1` |
 | 109 | `0x6D` | TCP | [TCP] Game_BombHitOrStuck：水球中飛鏢提前引爆或撞牆卡住上報（CGOBomb::sub_443339 / 發鏢預測：u16 bombKey, u8 row, u8 col, u16 delayMs(毫秒，0=立即引爆；飛鏢預測送 2*(100-lag) 或 1200*distPx/1000 - 2*lag) → 6B；立即發送 sub_57B757；delay==0 時伺服器對全員回 S→C 137 kind=1） | 7 | `u16 bombKey (bomb+112)`, `u8 row`, `u8 col`, `u16 delayMs (0=detonate now)` |
 | 110 | `0x6E` | TCP | [TCP] Game_PushGroundObject：推地面可動物件請求（sub_4E8D41 ← sub_4E88BC 同一狀態連續 >5 幀防抖：6×u8=[objKey,fromRow,fromCol,toRow,toCol,slot]；發送端未本地執行；伺服器核對玩家緊鄰起點、每箱 ≥0.15s 冷卻、objKey 與目標可走/無玩家佔格後，對含發送者的全員廣播 S→C 140 原樣 6B） | 1 | `u8 objKey (cell obj +20)`, `u8 fromRow`, `u8 fromCol`, `u8 toRow` |
-| 111 | `0x6F` | TCP | [TCP] Game_ItemPickupRequest：一般地面道具拾取請求（sub_4EF031 → sub_4E91BC 每槽 10 筆去重佇列 → sub_4E8BEA 每 200ms flush：u8 slot, u8 instId(=CGOItem+84=CItemSpotOwner 250 池索引 poolIdx 0..249), u8 typeId(=CGOItem+96, ItemAttr 索引) → 3B；客戶端未在本地套用效果，會重送直到收到 S→C 141） | 0 | `u8 slot`, `u8 instId (== CGOItem+84 == CItemSpotOwner poolIdx 0..249)`, `u8 typeId (== CGOItem+96, ItemAtt… |
-| 112 | `0x70` | TCP | [TCP] Game_BombKickTouch：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 row(this+49516), u8 col(this+49520) → 3B，每槽最多 10 筆去重佇列；sub_4E8C5B 先寫 -8=row 再寫 -4=col，row 在前，與 S→C 139 同序！伺服器須核對發送者存活未受困、具 Shoe 或 Superman、水球緊鄰且踢向下一格非實體阻擋，依 GAME_DIRS 0=L,1=U,2=R,3=D 預測停球格後對全員廣播 S→C 139 起點格） | 0 | `u8 slot`, `u8 row (stage+49516)`, `u8 col (stage+49520)` |
+| 111 | `0x6F` | TCP | [TCP] Game_ItemPickupRequest：一般地面道具拾取請求（sub_4EF031 → sub_4E91BC 每槽 10 筆去重佇列 → sub_4E8BEA 每 200ms flush：u8 slot, u8 instId(=CGOItem+84=CItemSpotOwner 250 池索引 poolIdx 0..249), u8 typeId(=CGOItem+96, ItemAttr 索引) → 3B；客戶端未在本地套用效果，會重送直到收到 S→C 141） | 1 | `u8 slot`, `u8 instId (== CGOItem+84 == CItemSpotOwner poolIdx 0..249)`, `u8 typeId (== CGOItem+96, ItemAtt… |
+| 112 | `0x70` | TCP | [TCP] Game_BombKickTouch：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 row(this+49516), u8 col(this+49520) → 3B，每槽最多 10 筆去重佇列；sub_4E8C5B 先寫 -8=row 再寫 -4=col，row 在前，與 S→C 139 同序！伺服器須核對發送者存活未受困、具 Shoe 或 Superman、水球緊鄰且踢向下一格非實體阻擋，依 GAME_DIRS 0=L,1=U,2=R,3=D 預測停球格後對全員廣播 S→C 139 起點格） | 1 | `u8 slot`, `u8 row (stage+49516)`, `u8 col (stage+49520)` |
 | 113 | `0x71` | TCP | [TCP] Game_PlayerAction：對局角色狀態動作（非放水球！放水球是 C→S 107；亦非拾取道具！拾取是 C→S 111。表頭 u8 slot\|act<<4, u16 px, u16 py：act=0 道具使用[C→S 尾段 u8 activeUsed,u8 typeId,u8 cashUsed,(u32 msgId if cashUsed>0)]：sub_44E498 先跑 sub_586205 再以 sub_57B757 立即送出；伺服器須【先驗證全部扣抵再一次扣】（active 對 active_type/count、cash 對 cash_items[typeId]），任一不足即整個丟棄，未付款不得授予飛鏢/遙控額度、解毒或 shield_pending；唯一例外是 Drill：123 已先扣→尾隨 act=0 只清 pre_deducted；act=1 坐騎被炸毀(sub_44AF53) +u32 tileVal,u32 tick；act=2 進水球受困(sub_44DA8F, anim 56) +u32 tileVal,u32 tick；act=3 脫離水球存活：自救針 sub_4F3C7B 送 [255, flag=1]、同隊碰撞救援 sub_4F3D22 由被困者送 [rescuerSlot, flag=0]；act=4 死亡噴裝上報：被困者被敵方碰撞或 >=200 tick 逾時(sub_4F3D22) 或 NPC/模式擊殺(sub_4EE839/sub_51A86B) 送 [killerSlot\|255, u8 n, n×{u8 row, u8 col, u8 instId}](sub_586BC9 60% 噴出 f7==0 持有物, sub_4E1424 序列化)；act=5 批次傳送；act=6 勝利姿勢；act=8 移動 SetPos（0x80\|slot，無尾段）；act=9 移動 SetPos+sub_4470E1（0x90\|slot，尾段 3×u8 [a,b,(hi<<4)\|lo]，共 8B）；act=10 護盾展開（0xA0\|slot，無尾段，須先拾取 ItemShield 91 取得 shield_pending）；act=11 護盾擋下並消耗（0xB0\|slot，無尾段，須 shield active；非移動鏡像）；act=12 情侶針(sub_44E8A1, ItemAttr f2=45→94，發送者須存活未受困、目標同隊且受困；表頭 px,py 是【目標】座標！尾段僅 [u8 targetSlot,u32 msgId]，現金字串另走 op22)；act=13 受困者脫困無尾段（其他端 S→C 144 act=13 呼叫 vft+204(v,0)）；act=14 造型針(sub_449AAA, f2=46→95..105，須受困且本地已 vtbl+204(self,1)) [sndIdx,flag]；act=15 復活幣特效(sub_44EB32, f2=47→106，【非自救！】須發送者存活【未受困】且 ::j[2002]==14 房間模式且有 anim==1 情侶隊友；[remaining≤1,itemType=106,v9,(u32 msgId,u8 localIdx,[str text 僅 localIdx!=255]) if v9>0])） | 23 | `u8 slotAct (low4=slot, hi4=act)`, `u16 px`, `u16 py`, `if act==0: u8 b, u8 a, u8 flag [+ u32 msgId if flag… |
-| 114 | `0x72` | TCP | [TCP] TCP_C2S_114 | 1 | `u16`([this_arg+372]) → `u16`([this_arg+376]) → `u16`(?) → **⟳ 迴圈開始** → ↳ `u8`([local]) → ↳ `u8`([local+4])… |
+| 114 | `0x72` | TCP | [TCP] Game_SpawnObjectBatch：對局物件生成批次（sub_50EA21：u16(this+372) + u16(this+376) + u16 n + n×{u8,u8}） | 1 | `u16`([this_arg+372]) → `u16`([this_arg+376]) → `u16`(?) → **⟳ 迴圈開始** → ↳ `u8`([local]) → ↳ `u8`([local+4])… |
 | 115 | `0x73` | TCP | [TCP] TCP_C2S_115 | 4 | `u16`(?) → `u16`(arg1) |
 | 116 | `0x74` | TCP | [TCP] TCP_C2S_116 | 1 | `u8`([this_arg]) → `u16`(arg1) |
-| 117 | `0x75` | TCP | [TCP] TCP_C2S_117 | 21 | `u16`(?) → `u16`(**0xA**) → `u16`(?) → `u16`(?) |
-| 118 | `0x76` | TCP | [TCP] TCP_C2S_118 | 4 | `u8`(arg1) → `u8`(**1**) → `u8`(arg2) → `u8`(arg5) → `u8`(arg4) → `u8`(arg3) |
-| 119 | `0x77` | TCP | [TCP] TCP_C2S_119 | 4 | `u16`(**1**) → `u32`([this_arg]) → `u16`(arg4) → `u16`(arg5) |
+| 117 | `0x75` | TCP | [TCP] Game_MapObjStateSync：地圖動作物件狀態同步（u16 objKey + u16 actionCode + 依 actionCode 而異的尾段；RTTI：CMapActionObjState / CMapActionSay / CScriptObject / CGONpcIceMon） | 21 | `u16`(?) → `u16`(**0xA**) → `u16`(?) → `u16`(?) |
+| 118 | `0x76` | TCP | [TCP] Game_TileActionBatch：地圖格動作批次（第二個 u8 為 kind 1/2/3/4，各自不同尾段；sub_4EA34D 等四支） | 4 | `u8`(arg1) → `u8`(**1**) → `u8`(arg2) → `u8`(arg5) → `u8`(arg4) → `u8`(arg3) |
+| 119 | `0x77` | TCP | [TCP] Game_SelfStateSync：自身格位狀態同步（sub_522252：u16 4 + u32 + u16(x/40) + u16(y/40)；走 sub_57B69C reset-op 而非 ctor） | 5 | `u16`(**1**) → `u32`([this_arg]) → `u16`(arg4) → `u16`(arg5) |
 | 120 | `0x78` | TCP | [TCP] Game_DartThrow：對局發射飛鏢（sub_4E8CCC ← sub_4E8A2B：u8 0, u16 x, u16 y, u8 dirOrVal, u16 dist → 8B；發射端已本地建立 CGODart；伺服器核對存活未受困、結算中拒收及有效 Dart 使用額度後，轉 S→C 145 時排除發送者以免雙重飛鏢） | 1 | `u8 zero`, `u16 x`, `u16 y`, `u8 dirOrVal` |
-| 121 | `0x79` | TCP | [TCP] TCP_C2S_121 | 1 | `u8`(arg4) → `u8`(?) → `u8`(?) |
-| 122 | `0x7A` | TCP | [TCP] TCP_C2S_122 | 1 | `u8`(ret(sub_43827E)) → `str` |
+| 121 | `0x79` | TCP | [TCP] Room_SlotMoveRequest：房內槽位搬移／交換（sub_44B89A：三個 u8 槽位索引） | 1 | `u8`(arg4) → `u8`(?) → `u8`(?) |
+| 122 | `0x7A` | TCP | [TCP] Room_SlotDeniedNotice：操作被拒通知（sub_44E413：u8 charId(this+45936) + str；呼叫端 sub_587178 在使用道具超過 99 個時送出） | 1 | `u8`(ret(sub_43827E)) → `str` |
 | 123 | `0x7B` | TCP | [TCP] Game_DrillBox：對局鑽地機破箱請求（sub_44B65D：本地玩家 !sub_446157、+46304==0、vtbl+128!=0，依面向 dir=vtbl+168 經 sub_4E324F 取相鄰格；目標為 HP==1 FixedBox(vtbl+84==1) 或 MovableBox(sub_4E3C56) 時播音效 34 並立即 sub_57B757 送出 [u8 row, u8 col, u8 (slot<<4)\|dir] → 3B；客戶端【不在本地破箱】，等待伺服器對【全員含發送者】回 S→C 154 sub_4ECD11 同 3B 才播 dir+35 鑽地動畫、減箱 HP／殘血播 sub_45DA62(anim 14)／破箱由 itemSeed 本地生寶；CGameStage 無 S→C 123 handler，嚴禁回 S→C 123；伺服器核對 slot nibble、dir<4、相鄰活箱、ItemDrill 118（含 act=0 pre_deduct 額度不重扣）後以 damage_box -1 HP 仲裁，破箱保留新生掉寶且不再發 142/151/181） | 1 | `u8 row`, `u8 col`, `u8 slotDir ((slot<<4)\|(dir&0xF))` |
 | 125 | `0x7D` | TCP | [TCP] Game_BoxBreakDiag：對局箱子互動診斷上報（sub_4E8E54 佇列變體：4×u8；伺服器同房去重記錄，不與 S→C 125 Game_EnableRelayToPeer 混淆） | 1 | `u8 a2`, `u8 a3`, `u8 slot`, `u8 a4` |
 | 126 | `0x7E` | TCP | [TCP] Game_GhostContact：未受困玩家接觸幽靈槽通知（sub_4F3D22 非受困分支 @0x4F3F4F，全 binary 唯一發送點：u8 ghostSlot(0..7)，索引 this_6[16095]+8+2500*ghostSlot 的 8 槽 "Game/Ghost" 池（S→C 156 sub_4ECDDB→sub_456811("Game/Ghost") 建立 / 157 sub_4ECEF0 設 anim=17 消散；佔用且 anim!=0&&!=17、非 33-tick 脫困無敵 sub_446BF6(+46164)、anim∉{1,2,26}、重疊面積 >=400px²）；【單向 C→S】CGameStage::sub_4F672F 無 S→C 126，無 255 揮空、無 targetSlot、不扣針；本地端有坐騎(vtbl+252!=0)則 vtbl+200(sub_44DA8F) 並送 113 act=2 進水球，無坐騎則直接 sub_4EACF6+sub_586BC9 噴裝並送 113 act=4 [killer=255,...] 立即死亡；救人/戳殺由被困者送 113 act=3/4） | 1 | `u8 ghostSlot (0..7)` |
@@ -1249,11 +1249,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 132 | `0x84` | TCP | [TCP] TCP_C2S_132 | 1 | `u8`(?) → `u16`(arg4) → `u16`(arg3) → `u8`(arg1) → `u16`(local) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ … |
 | 133 | `0x85` | TCP | [TCP] TCP_C2S_133 | 1 | `u8`(?) → `u32`(?) → `u32`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** |
 | 134 | `0x86` | TCP | [TCP] Game_SlotEvent9：對局槽位事件佇列（sub_4E8E54 ← sub_4E9399：u8 slot\|a<<4, 5×u8, u16 b → 8B） | 1 | `u8 slotAct (low4=slot, hi4=a)`, `u8 v0`, `u8 v1`, `u8 v2` |
-| 135 | `0x87` | TCP | [TCP] TCP_C2S_135 | 1 | `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628… |
+| 135 | `0x87` | TCP | [TCP] Game_ScoreSnapshot：分數快照（sub_4EA8FA：五個 u32，每個皆為 double×10000.0 的定點化值，伺服器須以同一倍率還原） | 1 | `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628… |
 | 136 | `0x88` | TCP | [TCP] Game_MapAction：地圖腳本/元件動作同步（u16 actionType, raw[20]，sub_578D03 → CSendPacket::sub_695710 固定 20B） | 1 | `u16 actionType`, `raw[20] actionData (sub_695710)` |
 | 137 | `0x89` | TCP | [TCP] Game_ObjDestroy：遊戲腳本物件銷毀通知（u16 objId, u32 nParam，sub_579EE3；Destroyed object called destroy again 防重入） | 1 | `u16 objId`, `u32 nParam` |
 | 138 | `0x8A` | TCP | [TCP] Game_SlotPairBatch：對局槽位成對事件批次（sub_4E9C99 ← sub_4E9D39 100ms flush：u8 slot, u8 count, count×{u8 a, u8 b} → 2+2n B） | 1 | `u8 slot`, `u8 count`, `count * {u8 a, u8 b}` |
-| 139 | `0x8B` | TCP | [TCP] TCP_C2S_139 | 1 | `u8`(local) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** → `u8`(?) → `u8`([local+8]) → `u8`(… |
+| 139 | `0x8B` | TCP | [TCP] Game_ItemBoxOpenGrid：破箱格點清單（sub_4FAF56：u8 a6 + u8 cnt + cnt×{u8,u8} + u8 cnt2 + cnt2×{u8,u8,u8}；兩段可變長度，自動抽取器只抓到第一段） | 1 | `u8`(local) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** → `u8`(?) → `u8`([local+8]) → `u8`(… |
 | 140 | `0x8C` | TCP | [TCP] TCP_C2S_140 | 1 | `u8`(?) |
 | 141 | `0x8D` | TCP | [TCP] Game_ObjGridSync：遊戲腳本物件格點同步（3×u8，sub_58585E） | 1 | `u8 a1`, `u8 a2`, `u8 a3` |
 | 142 | `0x8E` | TCP | [TCP] Game_CarriedItemScatter：噴出一件持有道具至隨機空格（非拾取！綠惡魔 sub_587178 eff=12 / 生存變鬼 sub_50692C → sub_4ED954、刺蝟坐騎受擊 CGOHedgehog::sub_500BC9：本地 sub_586C9A 將一件 f7==0 持有池項目 owner 設 0x80000000，sub_4E154E 隨機挑非自身空格，經 sub_4E89B1 → sub_4E8A8A 送 [u8 slot, u8 instId(poolIdx), u8 row, u8 col]（row 在前！）→ 伺服器須於 greendevil_allow 時間窗內核對池持有權、以 col-major + Fisher-Yates 重排無效目標格後對全員廣播 S→C 181） | 1 | `u8 slot`, `u8 instId (owned poolIdx released by sub_586C9A)`, `u8 row`, `u8 col` |
@@ -1265,7 +1265,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 148 | `0x94` | TCP | [TCP] Game_SyncErrorReport：對局狀態校驗失敗/不同步回報（sub_4EAB99：u8 slot(255=-1 自己), u32 uid(j[141+slot] 或自己 UID), u8 code；例如 S→C 138 kind>10 報 code=1、S→C 140 sub_4E7716 失敗報 code=2；與 S→C 148 擊殺面板完全不同） | 1 | `u8 slot (255=-1 self)`, `u32 uid (self uid if slot==255 else j[141+slot])`, `u8 code` |
 | 149 | `0x95` | TCP | [TCP] Game_UdpFallbackNotify：UDP 打洞逾時回退通知 HIWORD==0（u8 peerSlot，sub_57BEF6；客戶端已本地呼叫 sub_5ECBF0(peerSlot) 開啟向該 peer 的 8B 前綴 UDP 中繼，伺服器僅需對 peerSlot 補 S→C 125(senderSlot)） | 1 | `u8 peerSlot` |
 | 150 | `0x96` | TCP | [TCP] Room_GameStartAck：準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3） | 1 | （空負載，僅 opcode） |
-| 153 | `0x99` | TCP | [TCP] TCP_C2S_153 | 1 | `u8`(?) → `u8`(?) → `u8`(ret(sub_44525F)) |
+| 153 | `0x99` | TCP | [TCP] Game_RoundSettleReport：回合結算回報（sub_50E705：取地圖 owner → sub_4E1292 找第一個 uid!=0 的玩家 → u8(this+45900) + u8 + u8 sub_44525F(+20)） | 1 | `u8`(?) → `u8`(?) → `u8`(ret(sub_44525F)) |
 | 261 | `0x105` | TCP | [TCP] TCP_C2S_261 | 1 | （空負載，僅 opcode） |
 | 269 | `0x10D` | TCP | [TCP] TCP_C2S_269 | 3 | `u8`(**1**) |
 | 270 | `0x10E` | TCP | [TCP] TCP_C2S_270 | 2 | `u32`(ret(sub_43827E)) → `u32`(carg5) |
@@ -1274,13 +1274,13 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 274 | `0x112` | TCP | [TCP] TCP_C2S_274 | 12 | **⟳ 迴圈開始** → ↳ `u8`(arg1) → ↳ `u8`(?) → ↳ `u32`(**0**) → ↳ `str` → **⟲ 迴圈結束** |
 | 275 | `0x113` | TCP | [TCP] TCP_C2S_275 | 1 | `u8`([*u32(dword_929A74)+7000]) |
 | 276 | `0x114` | TCP | [TCP] Sync_RequestFxstock：S→C 16 中 fxstock.ini 版本不符或缺檔時請求下發（空負載，sub_594353 → S→C 193） | 1 | （空負載，僅 opcode） |
-| 277 | `0x115` | TCP | [TCP] TCP_C2S_277 | 1 | （空負載，僅 opcode） |
+| 277 | `0x115` | TCP | [TCP] Shop_LeaveRequest：離開商店（sub_589D78，空負載直接送出；呼叫端 sub_52B00A：sub_5CDBD9(65) 為假即送，否則僅在 sub_5D9366 取得空字串時送） | 1 | （空負載，僅 opcode） |
 | 278 | `0x116` | TCP | [TCP] Sync_RequestStringtable：S→C 16 中 stringtable.ini 版本不符或缺檔時請求下發（空負載，sub_59449A → S→C 200） | 1 | （空負載，僅 opcode） |
 | 279 | `0x117` | TCP | [TCP] TCP_C2S_279 | 2 | `u32`(ret(sub_43827E)) → `str` → `str` → `str` → `u8`(?) |
 | 280 | `0x118` | TCP | [TCP] TCP_C2S_280 | 2 | `str` → `str` |
 | 281 | `0x119` | TCP | [TCP] Sync_RequestPackagemap：S→C 16 中 packagemap.ini 版本不符或缺檔時請求下發（空負載，sub_5943FB → S→C 210） | 1 | （空負載，僅 opcode） |
 | 282 | `0x11A` | TCP | [TCP] TCP_C2S_282 | 1 | （空負載，僅 opcode） |
-| 283 | `0x11B` | TCP | [TCP] TCP_C2S_283 | 1 | `u32`(ret(sub_43827E)) → `u32`(arg2) |
+| 283 | `0x11B` | TCP | [TCP] Shop_SellItem：商店賣出道具（sub_58BFE0：SureToSellThis 確認框 → u32 charId(char+8) + u32 itemIdx；先驗 sellPrice/2 + fee <= 上限，超過則 CantSellOverLucci 而不送包） | 1 | `u32`(ret(sub_43827E)) → `u32`(arg2) |
 | 284 | `0x11C` | TCP | [TCP] TCP_C2S_284 | 3 | `u8`(local) → `str` → `str` |
 | 285 | `0x11D` | TCP | [TCP] TCP_C2S_285 | 2 | （空負載，僅 opcode） |
 | 286 | `0x11E` | TCP | [TCP] TCP_C2S_286 | 1 | `u32`(local) |
@@ -1291,39 +1291,39 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 293 | `0x125` | TCP | [TCP] TCP_C2S_293 | 1 | `str` |
 | 294 | `0x126` | TCP | [TCP] TCP_C2S_294 | 1 | （空負載，僅 opcode） |
 | 295 | `0x127` | TCP | [TCP] TCP_C2S_295 | 1 | `u8`([this_arg+112664]) |
-| 296 | `0x128` | TCP | [TCP] Lobby_InitPull296：大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。【RE】建構 CSendPacket(296) 後直接 sub_57B757 發送，中間沒有 w_u8/w_u32 寫入，故 fields 為空；不期待 S→C 回應，伺服器僅記錄。 | 1 | （空負載，僅 opcode） |
-| 297 | `0x129` | TCP | [TCP] TCP_C2S_297 | 1 | `str` → `str` → `str` |
+| 296 | `0x128` | TCP | [TCP] Lobby_InitPull296：大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。CSendPacket(296) 後直接 sub_57B757，中間無任何 writer，故負載為空；不期待 S→C 回應，伺服器僅記錄。 | 1 | （空負載，僅 opcode） |
+| 297 | `0x129` | TCP | [TCP] Chat_WhisperFail：密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg） | 1 | `str` → `str` → `str` |
 | 298 | `0x12A` | TCP | [TCP] TCP_C2S_298 | 5 | **⟳ 迴圈開始** → ↳ `str` → ↳ `u8`(**1**) → **⟲ 迴圈結束** |
 | 299 | `0x12B` | TCP | [TCP] TCP_C2S_299 | 1 | `str` → `u32`(?) |
 | 300 | `0x12C` | TCP | [TCP] TCP_C2S_300 | 1 | `str` |
-| 301 | `0x12D` | TCP | [TCP] Lobby_ChannelInfoPull：大廳 ChannelInfo 拉取（CLobbyStage::sub_4C99DC OnEnter，受特性開關 sub_5CDBF2(1) 控制）。【RE】同為 CSendPacket(301) 後直接 sub_57B757、無欄位寫入，故為無負載；緊接在後的是 "LoadingChannelInfo" 進度提示與 sub_5CFDA3，屬客戶端本地 UI 流程，伺服器端只需記錄、不回應。 | 1 | （空負載，僅 opcode） |
+| 301 | `0x12D` | TCP | [TCP] Lobby_ChannelInfoPull：大廳頻道資訊拉取（CLobbyStage::sub_4C99DC，位於 sub_5CDBF2(1) 功能閘門之後）。同樣是 CSendPacket(301) 後直接 sub_57B757，負載為空；後續由客戶端本地的 LoadingChannelInfo 流程接手，伺服器僅記錄。 | 1 | （空負載，僅 opcode） |
 | 302 | `0x12E` | TCP | [TCP] TCP_C2S_302 | 1 | （空負載，僅 opcode） |
-| 303 | `0x12F` | TCP | [TCP] TCP_C2S_303 | 7 | **⟳ 迴圈開始** → ↳ `u8`(?) → **⟲ 迴圈結束** |
+| 303 | `0x12F` | TCP | [TCP] Room_EventTooltipAction：活動提示框動作（CStage::sub_4BB107：u8 n + n×u8；字串 GlobalUI/Glob_EventToolTip / BuyItem / BuyItemPeriodChanger） | 7 | **⟳ 迴圈開始** → ↳ `u8`(?) → **⟲ 迴圈結束** |
 | 304 | `0x130` | TCP | [TCP] TCP_C2S_304 | 1 | `u8`(arg1) → `str` → `str` |
 | 305 | `0x131` | TCP | [TCP] TCP_C2S_305 | 1 | `u8`(?) → `u8`(arg2) |
 | 306 | `0x132` | TCP | [TCP] TCP_C2S_306 | 1 | `u8`(arg1) |
-| 307 | `0x133` | TCP | [TCP] TCP_C2S_307 | 1 | `u32`(ret(sub_43827E)) |
+| 307 | `0x133` | TCP | [TCP] Gachapon_DrawRequest：轉蛋機抽獎請求（CGachaponDlg::sub_5C3330：u32；字串 GachaponCouponNotFound / ItemBagLimitOver） | 1 | `u32`(ret(sub_43827E)) |
 | 308 | `0x134` | TCP | [TCP] TCP_C2S_308 | 2 | （空負載，僅 opcode） |
 | 310 | `0x136` | TCP | [TCP] TCP_C2S_310 | 3 | **⟳ 迴圈開始** → ↳ `u8`(local) → **⟲ 迴圈結束** |
 | 311 | `0x137` | TCP | [TCP] TCP_C2S_311 | 1 | （空負載，僅 opcode） |
-| 312 | `0x138` | TCP | [TCP] TCP_C2S_312 | 1 | `u8`(?) → `u32`([ret(sub_5BF2CB)+8]) → `u32`([ret(sub_5BF2CB)+4]) → `u32`([ret(sub_5BF2CB)]) → `u32`(?) |
+| 312 | `0x138` | TCP | [TCP] Basket_OpenLottery：抽獎籃開獎（sub_5C1CBD：u8 + u32×4；字串 BasketDlgBreakingEgg / BasketDlgBagIsFull / BasketDlgNoHaveHammer / BasketDlgNoHaveBasket） | 1 | `u8`(?) → `u32`([ret(sub_5BF2CB)+8]) → `u32`([ret(sub_5BF2CB)+4]) → `u32`([ret(sub_5BF2CB)]) → `u32`(?) |
 | 313 | `0x139` | TCP | [TCP] TCP_C2S_313 | 1 | （空負載，僅 opcode） |
 | 314 | `0x13A` | TCP | [TCP] TCP_C2S_314 | 1 | `u8`(?) |
-| 315 | `0x13B` | TCP | [TCP] TCP_C2S_315 | 1 | `u32`([ret(sub_5BF2CB)]) → `u8`([this_arg+172]) |
+| 315 | `0x13B` | TCP | [TCP] Basket_CloseRequest：抽獎籃關閉請求（sub_5BF4F8：u32 + u8(this+172)） | 1 | `u32`([ret(sub_5BF2CB)]) → `u8`([this_arg+172]) |
 | 316 | `0x13C` | TCP | [TCP] TCP_C2S_316 | 1 | `u8`(?) |
 | 317 | `0x13D` | TCP | [TCP] TCP_C2S_317 | 1 | `u8`(arg1) |
 | 318 | `0x13E` | TCP | [TCP] TCP_C2S_318 | 3 | （空負載，僅 opcode） |
 | 320 | `0x140` | TCP | [TCP] Challenge265_Reply：回覆 S→C 265（u32, str, u32，sub_4BB408） | 1 | `u32`(?) → `str` → `u32`(?) |
 | 321 | `0x141` | TCP | [TCP] TCP_C2S_321 | 1 | `u8`(ret(sub_5D949D)) → `u8`(?) |
-| 322 | `0x142` | TCP | [TCP] TCP_C2S_322 | 1 | `str` → `str` |
+| 322 | `0x142` | TCP | [TCP] Chat_BuddyNameSearch：好友名稱搜尋（CChatStage::sub_4B0A63：兩個 str；字串 NoSearchResult / DbErrOrNotExistId） | 1 | `str` → `str` |
 | 323 | `0x143` | TCP | [TCP] TCP_C2S_323 | 1 | `u8`(?) → `u8`([*u32(dword_929C70)+8]) |
 | 324 | `0x144` | TCP | [TCP] TCP_C2S_324 | 1 | `u8`(?) |
 | 325 | `0x145` | TCP | [TCP] TCP_C2S_325 | 1 | `u8`(**3**) → `u8`(?) → `u16`(?) → `u8`(?) |
-| 326 | `0x146` | TCP | [TCP] TCP_C2S_326 | 1 | `u32`(ret(sub_43827E)) → `u32`(?) |
-| 327 | `0x147` | TCP | [TCP] TCP_C2S_327 | 1 | `u32`(local) |
+| 326 | `0x146` | TCP | [TCP] UserMarket_UseTicket：拍賣中心使用交易券（sub_5753E3：u32 charId + u32；字串 UMConfirmUseMarketTicket / UserMarketTicket / GoToShopToBuy） | 1 | `u32`(ret(sub_43827E)) → `u32`(?) |
+| 327 | `0x147` | TCP | [TCP] UserMarket_StopSelling：拍賣中心下架（sub_56EE29：UMConfirmStopSelling 確認後送 u32） | 1 | `u32`(local) |
 | 328 | `0x148` | TCP | [TCP] TCP_C2S_328 | 1 | `str` → `u16`(?) → `u8`(?) |
 | 329 | `0x149` | TCP | [TCP] UserMarket_ExchangeLucci：拍賣中心兌換 Lucci 遊戲幣（u8 type, u32 amount；CUserMarketStage::sub_573F64 彈出 CChangeLucciDlg 後 atol 送出） | 1 | `u8`(?) → `u32`(?) |
-| 330 | `0x14A` | TCP | [TCP] TCP_C2S_330 | 1 | `u32`(?) |
+| 330 | `0x14A` | TCP | [TCP] UserMarket_BuyItem：拍賣中心購買（sub_577C7E：u32；失敗字串 UMErrNotEnoughLucci） | 1 | `u32`(?) |
 | 332 | `0x14C` | TCP | [TCP] TCP_C2S_332 | 1 | `u32`(ret(sub_4B8B1B)) |
 | 333 | `0x14D` | TCP | [TCP] Challenge284_Reply：回覆 S→C 284（u32，sub_4BAE58） | 1 | `u32`(ret(sub_4A237F)) |
 | 337 | `0x151` | TCP | [TCP] TCP_C2S_337 | 6 | `str` → `str` |
@@ -1748,7 +1748,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 68 (`0x44`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_68**（Mode 2，共 4 個發送點）
+- **協定／名稱**：`TCP` · **Chat_MacroSlotSave**（Mode 2，共 4 個發送點）
+- **說明**：巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293）
 - **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str`
   - 呼叫者：`void __thiscall sub_53DEEA@0x53DEEA`, `void __thiscall sub_53DF86@0x53DF86`, `void __thiscall sub_54ABB7@0x54ABB7`, `void __thiscall CChatStage::sub_4AEB10@0x4AEB10`
@@ -2089,7 +2090,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 98 (`0x62`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_98**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_DetailInfoRequest**（Mode 2，共 1 個發送點）
+- **說明**：房間詳細資訊請求（sub_4B8E1D：u8，對應 S→C 83 Room_DetailInfoResult）
 - **變體 1** ：`u8`(arg1)
   - 呼叫者：`void __stdcall sub_4B8E1D@0x4B8E1D`
 
@@ -2102,14 +2104,16 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 100 (`0x64`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_100**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_SlotInfoRequest**（Mode 2，共 1 個發送點）
+- **說明**：準備室槽位資訊請求（sub_558142：u8 n3 + u32(this+4120) + u8 sub_55CDA8()）
 - **RTTI 類別歸屬**：`CExchangeStage`
 - **變體 1** ：`u8`(arg1) → `u32`([this_arg+20]) → `u8`(ret(sub_55CDA8))
   - 呼叫者：`CExchangeStage::void __thiscall sub_558142@0x558142`
 
 #### C→S 101 (`0x65`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_101**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_MemberNameRequest**（Mode 2，共 1 個發送點）
+- **說明**：準備室成員名稱請求（sub_55B5B0：單一 str）
 - **變體 1** ：`str`
   - 呼叫者：`void __stdcall sub_55B5B0@0x55B5B0`
 
@@ -2123,7 +2127,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 104 (`0x68`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_104**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Lobby_RoomSlotUpdate**（Mode 2，共 1 個發送點）
+- **說明**：房內槽位狀態變更（sub_4BE3C5：u16(this+520) + u32(this+524) + u8 a2）
 - **RTTI 類別歸屬**：`CAdminPopupDlg`
 - **變體 1** ：`u16`([this_arg+520]) → `u32`([this_arg+524]) → `u8`(arg1)
   - 呼叫者：`CAdminPopupDlg::void __thiscall sub_4BE3C5@0x4BE3C5`
@@ -2131,7 +2136,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 105 (`0x69`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_105**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Lobby_PermissionChange**（Mode 2，共 1 個發送點）
+- **說明**：房內權限/期間設定變更（sub_476AD6：str(this+6284) + u16 + u8 + str(sub_4641FF)；字串 ChoosePeriod / ChoosePermission / InsertReason）
 - **RTTI 類別歸屬**：`CUserRestrictDlg`
 - **變體 1** ：`str` → `u16`(local) → `u8`(local) → `str`
   - 呼叫者：`CUserRestrictDlg::void __thiscall sub_476AD6@0x476AD6`
@@ -2231,7 +2237,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 111 (`0x6F`)
 
-- **協定／名稱**：`TCP` · **Game_ItemPickupRequest**（Mode 2，共 0 個發送點）
+- **協定／名稱**：`TCP` · **Game_ItemPickupRequest**（Mode 2，共 1 個發送點）
 - **說明**：一般地面道具拾取請求（sub_4EF031 → sub_4E91BC 每槽 10 筆去重佇列 → sub_4E8BEA 每 200ms flush：u8 slot, u8 instId(=CGOItem+84=CItemSpotOwner 250 池索引 poolIdx 0..249), u8 typeId(=CGOItem+96, ItemAttr 索引) → 3B；客戶端未在本地套用效果，會重送直到收到 S→C 141）
 - **人工審計線路版面（TW，`0x4E8BEA/0x4E91BC/0x4EF031`）**：
   ```text
@@ -2254,7 +2260,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 112 (`0x70`)
 
-- **協定／名稱**：`TCP` · **Game_BombKickTouch**（Mode 2，共 0 個發送點）
+- **協定／名稱**：`TCP` · **Game_BombKickTouch**（Mode 2，共 1 個發送點）
 - **說明**：碰撞/踢水球接觸上報（sub_4E8C5B ← sub_4E9236 ← sub_4EF031：u8 slot, u8 row(this+49516), u8 col(this+49520) → 3B，每槽最多 10 筆去重佇列；sub_4E8C5B 先寫 -8=row 再寫 -4=col，row 在前，與 S→C 139 同序！伺服器須核對發送者存活未受困、具 Shoe 或 Superman、水球緊鄰且踢向下一格非實體阻擋，依 GAME_DIRS 0=L,1=U,2=R,3=D 預測停球格後對全員廣播 S→C 139 起點格）
 - **人工審計線路版面（TW，`0x4E8C5B/0x4E9236/0x4EF031`）**：
   ```text
@@ -2321,7 +2327,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 114 (`0x72`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_114**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_SpawnObjectBatch**（Mode 2，共 1 個發送點）
+- **說明**：對局物件生成批次（sub_50EA21：u16(this+372) + u16(this+376) + u16 n + n×{u8,u8}）
 - **RTTI 類別歸屬**：`CStageClearComponent`
 - **變體 1** ：`u16`([this_arg+372]) → `u16`([this_arg+376]) → `u16`(?) → **⟳ 迴圈開始** → ↳ `u8`([local]) → ↳ `u8`([local+4]) → **⟲ 迴圈結束**
   - 呼叫者：`CStageClearComponent::void __thiscall sub_50EA21@0x50EA21`
@@ -2347,7 +2354,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 117 (`0x75`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_117**（Mode 2，共 21 個發送點）
+- **協定／名稱**：`TCP` · **Game_MapObjStateSync**（Mode 2，共 21 個發送點）
+- **說明**：地圖動作物件狀態同步（u16 objKey + u16 actionCode + 依 actionCode 而異的尾段；RTTI：CMapActionObjState / CMapActionSay / CScriptObject / CGONpcIceMon）
 - **RTTI 類別歸屬**：`CGONpcIceMon`, `CGONpcPudadakMon`, `CMapActionAttack`, `CMapActionObjState`, `CMapActionSay`
 - **變體 1** ：`u16`(?) → `u16`(**0xA**) → `u16`(?) → `u16`(?)
   - 呼叫者：`int __thiscall CMapActionObjState::sub_51F5CD@0x51F5CD`
@@ -2369,7 +2377,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 118 (`0x76`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_118**（Mode 2，共 4 個發送點）
+- **協定／名稱**：`TCP` · **Game_TileActionBatch**（Mode 2，共 4 個發送點）
+- **說明**：地圖格動作批次（第二個 u8 為 kind 1/2/3/4，各自不同尾段；sub_4EA34D 等四支）
 - **RTTI 類別歸屬**：`CGONpcAttackMon`, `CGOSealBomb`, `CMapActionAttack`
 - **變體 1** ：`u8`(arg1) → `u8`(**1**) → `u8`(arg2) → `u8`(arg5) → `u8`(arg4) → `u8`(arg3)
   - 呼叫者：`CGONpcAttackMon::void __thiscall sub_4EA34D@0x4EA34D`
@@ -2383,15 +2392,18 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 119 (`0x77`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_119**（Mode 2，共 4 個發送點）
+- **協定／名稱**：`TCP` · **Game_SelfStateSync**（Mode 2，共 5 個發送點）
+- **說明**：自身格位狀態同步（sub_522252：u16 4 + u32 + u16(x/40) + u16(y/40)；走 sub_57B69C reset-op 而非 ctor）
 - **RTTI 類別歸屬**：`CGORabbit`
 - **變體 1** ：`u16`(**1**) → `u32`([this_arg]) → `u16`(arg4) → `u16`(arg5)
   - 呼叫者：`int __thiscall sub_5222B5@0x5222B5`
 - **變體 2** ：`u16`(**0**) → `u16`(**1**) → `u32`([this_arg]) → `u32`(arg4) → `u16`(ret(sub_45B24D)) → `u16`(ret(sub_45B215))
   - 呼叫者：`CGORabbit::int __thiscall sub_5223AF@0x5223AF`
-- **變體 3** ：`u16`(**4**) → `u32`([this_arg]) → `u16`(ret(sub_45B24D)) → `u16`(ret(sub_45B215))
+- **變體 3** ：（空負載，僅 opcode）
+  - 呼叫者：`int __thiscall sub_522107@0x522107`
+- **變體 4** ：`u16`(**4**) → `u32`([this_arg]) → `u16`(ret(sub_45B24D)) → `u16`(ret(sub_45B215))
   - 呼叫者：`int __thiscall sub_522252@0x522252`
-- **變體 4** ：`u16`(**2**) → `u16`([this_arg])
+- **變體 5** ：`u16`(**2**) → `u16`([this_arg])
   - 呼叫者：`int __thiscall sub_52230E@0x52230E`
 - **系統字串線索**：`LadderCancel`（沒有找到適合的對手）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
@@ -2414,14 +2426,16 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 121 (`0x79`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_121**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_SlotMoveRequest**（Mode 2，共 1 個發送點）
+- **說明**：房內槽位搬移／交換（sub_44B89A：三個 u8 槽位索引）
 - **變體 1** ：`u8`(arg4) → `u8`(?) → `u8`(?)
   - 呼叫者：`int __thiscall sub_44B89A@0x44B89A`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
 
 #### C→S 122 (`0x7A`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_122**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Room_SlotDeniedNotice**（Mode 2，共 1 個發送點）
+- **說明**：操作被拒通知（sub_44E413：u8 charId(this+45936) + str；呼叫端 sub_587178 在使用道具超過 99 個時送出）
 - **變體 1** ：`u8`(ret(sub_43827E)) → `str`
   - 呼叫者：`int __thiscall sub_44E413@0x44E413`
 
@@ -2561,7 +2575,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 135 (`0x87`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_135**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_ScoreSnapshot**（Mode 2，共 1 個發送點）
+- **說明**：分數快照（sub_4EA8FA：五個 u32，每個皆為 double×10000.0 的定點化值，伺服器須以同一倍率還原）
 - **變體 1** ：`u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406)) → `u32`(ret(0x628406))
   - 呼叫者：`void sub_4EA8FA@0x4EA8FA`
 
@@ -2605,7 +2620,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 139 (`0x8B`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_139**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_ItemBoxOpenGrid**（Mode 2，共 1 個發送點）
+- **說明**：破箱格點清單（sub_4FAF56：u8 a6 + u8 cnt + cnt×{u8,u8} + u8 cnt2 + cnt2×{u8,u8,u8}；兩段可變長度，自動抽取器只抓到第一段）
 - **RTTI 類別歸屬**：`CBulaComponent`
 - **變體 1** ：`u8`(local) → `u8`(?) → **⟳ 迴圈開始** → ↳ `u8`(?) → ↳ `u8`(?) → **⟲ 迴圈結束** → `u8`(?) → `u8`([local+8]) → `u8`([local]) → `u8`([local+4]) → `u8`(?) → `u8`(?) → `u8`(?)
   - 呼叫者：`CBulaComponent::void __thiscall sub_4FAF56@0x4FAF56`
@@ -2750,7 +2766,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 153 (`0x99`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_153**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Game_RoundSettleReport**（Mode 2，共 1 個發送點）
+- **說明**：回合結算回報（sub_50E705：取地圖 owner → sub_4E1292 找第一個 uid!=0 的玩家 → u8(this+45900) + u8 + u8 sub_44525F(+20)）
 - **RTTI 類別歸屬**：`CStageClearComponent`
 - **變體 1** ：`u8`(?) → `u8`(?) → `u8`(ret(sub_44525F))
   - 呼叫者：`CStageClearComponent::void __stdcall sub_50E705@0x50E705`
@@ -2845,7 +2862,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 277 (`0x115`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_277**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Shop_LeaveRequest**（Mode 2，共 1 個發送點）
+- **說明**：離開商店（sub_589D78，空負載直接送出；呼叫端 sub_52B00A：sub_5CDBD9(65) 為假即送，否則僅在 sub_5D9366 取得空字串時送）
 - **RTTI 類別歸屬**：`CShopStageNew`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`CShopStageNew::int sub_589D78@0x589D78`
@@ -2897,7 +2915,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 283 (`0x11B`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_283**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Shop_SellItem**（Mode 2，共 1 個發送點）
+- **說明**：商店賣出道具（sub_58BFE0：SureToSellThis 確認框 → u32 charId(char+8) + u32 itemIdx；先驗 sellPrice/2 + fee <= 上限，超過則 CantSellOverLucci 而不送包）
 - **RTTI 類別歸屬**：`CInventoryWndStrategyMyInfo`
 - **變體 1** ：`u32`(ret(sub_43827E)) → `u32`(arg2)
   - 呼叫者：`CInventoryWndStrategyMyInfo::void __stdcall sub_58BFE0@0x58BFE0`
@@ -2971,14 +2990,15 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 296 (`0x128`)
 
 - **協定／名稱**：`TCP` · **Lobby_InitPull296**（Mode 2，共 1 個發送點）
-- **說明**：大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。【RE】建構 CSendPacket(296) 後直接 sub_57B757 發送，中間沒有 w_u8/w_u32 寫入，故 fields 為空；不期待 S→C 回應，伺服器僅記錄。
+- **說明**：大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。CSendPacket(296) 後直接 sub_57B757，中間無任何 writer，故負載為空；不期待 S→C 回應，伺服器僅記錄。
 - **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`CLobbyStage::void sub_4A49D8@0x4A49D8`
 
 #### C→S 297 (`0x129`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_297**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Chat_WhisperFail**（Mode 2，共 1 個發送點）
+- **說明**：密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg）
 - **RTTI 類別歸屬**：`CSmsDlg`
 - **變體 1** ：`str` → `str` → `str`
   - 呼叫者：`CSmsDlg::void __thiscall sub_4810F3@0x4810F3`
@@ -3011,7 +3031,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 301 (`0x12D`)
 
 - **協定／名稱**：`TCP` · **Lobby_ChannelInfoPull**（Mode 2，共 1 個發送點）
-- **說明**：大廳 ChannelInfo 拉取（CLobbyStage::sub_4C99DC OnEnter，受特性開關 sub_5CDBF2(1) 控制）。【RE】同為 CSendPacket(301) 後直接 sub_57B757、無欄位寫入，故為無負載；緊接在後的是 "LoadingChannelInfo" 進度提示與 sub_5CFDA3，屬客戶端本地 UI 流程，伺服器端只需記錄、不回應。
+- **說明**：大廳頻道資訊拉取（CLobbyStage::sub_4C99DC，位於 sub_5CDBF2(1) 功能閘門之後）。同樣是 CSendPacket(301) 後直接 sub_57B757，負載為空；後續由客戶端本地的 LoadingChannelInfo 流程接手，伺服器僅記錄。
 - **RTTI 類別歸屬**：`CLobbyStage`
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`int __thiscall CLobbyStage::sub_4C99DC@0x4C99DC`
@@ -3025,7 +3045,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 303 (`0x12F`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_303**（Mode 2，共 7 個發送點）
+- **協定／名稱**：`TCP` · **Room_EventTooltipAction**（Mode 2，共 7 個發送點）
+- **說明**：活動提示框動作（CStage::sub_4BB107：u8 n + n×u8；字串 GlobalUI/Glob_EventToolTip / BuyItem / BuyItemPeriodChanger）
 - **RTTI 類別歸屬**：`CMyPageDialog`, `CShopStageNew`, `CStage`
 - **變體 1** ：**⟳ 迴圈開始** → ↳ `u8`(?) → **⟲ 迴圈結束**
   - 呼叫者：`int __thiscall CStage::sub_4BB107@0x4BB107`
@@ -3056,7 +3077,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 307 (`0x133`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_307**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Gachapon_DrawRequest**（Mode 2，共 1 個發送點）
+- **說明**：轉蛋機抽獎請求（CGachaponDlg::sub_5C3330：u32；字串 GachaponCouponNotFound / ItemBagLimitOver）
 - **RTTI 類別歸屬**：`CGachaponDlg`
 - **變體 1** ：`u32`(ret(sub_43827E))
   - 呼叫者：`void __thiscall CGachaponDlg::sub_5C3330@0x5C3330`
@@ -3083,7 +3105,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 312 (`0x138`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_312**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Basket_OpenLottery**（Mode 2，共 1 個發送點）
+- **說明**：抽獎籃開獎（sub_5C1CBD：u8 + u32×4；字串 BasketDlgBreakingEgg / BasketDlgBagIsFull / BasketDlgNoHaveHammer / BasketDlgNoHaveBasket）
 - **RTTI 類別歸屬**：`CBasketDlg`
 - **變體 1** ：`u8`(?) → `u32`([ret(sub_5BF2CB)+8]) → `u32`([ret(sub_5BF2CB)+4]) → `u32`([ret(sub_5BF2CB)]) → `u32`(?)
   - 呼叫者：`CBasketDlg::void __thiscall sub_5C1CBD@0x5C1CBD`
@@ -3104,7 +3127,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 315 (`0x13B`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_315**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Basket_CloseRequest**（Mode 2，共 1 個發送點）
+- **說明**：抽獎籃關閉請求（sub_5BF4F8：u32 + u8(this+172)）
 - **RTTI 類別歸屬**：`CBasketDlg`
 - **變體 1** ：`u32`([ret(sub_5BF2CB)]) → `u8`([this_arg+172])
   - 呼叫者：`CBasketDlg::void __thiscall sub_5BF4F8@0x5BF4F8`
@@ -3146,7 +3170,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 322 (`0x142`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_322**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **Chat_BuddyNameSearch**（Mode 2，共 1 個發送點）
+- **說明**：好友名稱搜尋（CChatStage::sub_4B0A63：兩個 str；字串 NoSearchResult / DbErrOrNotExistId）
 - **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str` → `str`
   - 呼叫者：`void __thiscall CChatStage::sub_4B0A63@0x4B0A63`
@@ -3173,14 +3198,16 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 326 (`0x146`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_326**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **UserMarket_UseTicket**（Mode 2，共 1 個發送點）
+- **說明**：拍賣中心使用交易券（sub_5753E3：u32 charId + u32；字串 UMConfirmUseMarketTicket / UserMarketTicket / GoToShopToBuy）
 - **RTTI 類別歸屬**：`CRegisterItemDlg`
 - **變體 1** ：`u32`(ret(sub_43827E)) → `u32`(?)
   - 呼叫者：`CRegisterItemDlg::void __thiscall sub_5753E3@0x5753E3`
 
 #### C→S 327 (`0x147`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_327**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **UserMarket_StopSelling**（Mode 2，共 1 個發送點）
+- **說明**：拍賣中心下架（sub_56EE29：UMConfirmStopSelling 確認後送 u32）
 - **RTTI 類別歸屬**：`CUserMarketStage`
 - **變體 1** ：`u32`(local)
   - 呼叫者：`CUserMarketStage::void __thiscall sub_56EE29@0x56EE29`
@@ -3202,7 +3229,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 330 (`0x14A`)
 
-- **協定／名稱**：`TCP` · **TCP_C2S_330**（Mode 2，共 1 個發送點）
+- **協定／名稱**：`TCP` · **UserMarket_BuyItem**（Mode 2，共 1 個發送點）
+- **說明**：拍賣中心購買（sub_577C7E：u32；失敗字串 UMErrNotEnoughLucci）
 - **RTTI 類別歸屬**：`CUserMarketBuyDlg`
 - **變體 1** ：`u32`(?)
   - 呼叫者：`CUserMarketBuyDlg::int __thiscall sub_577C7E@0x577C7E`
@@ -3236,6 +3264,19 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **變體 1** ：（空負載，僅 opcode）
   - 呼叫者：`CStage::void __stdcall sub_4B94A6@0x4B94A6`
 
+### 8.3 動態 Opcode 發送點（`op` 於執行期決定）
+
+| 函式位址 | 函式簽名 | opcode 運算式 | 寫入數 | 已發送 |
+|---|---|---|---:|---|
+| `0x45bfd7` | `_DWORD *__thiscall CScriptObject::possible_ctor_or_dtor_0(_DWORD *this) _DWORD *__thiscall CScriptOb` | `None` | 0 | False |
+| `0x4af840` | `void __thiscall CChatStage::sub_4AF840(int *this, int *a2) void __thiscall CChatStage::sub_4AF840(in` | `None` | 0 | False |
+| `0x4e9554` | `void __thiscall sub_4E9554(void *this, unsigned int n0xB) void __thiscall sub_4E9554(void *this, uns` | `None` | 0 | False |
+| `0x517ec7` | `_BYTE **__thiscall sub_517EC7(_BYTE **this) _BYTE **__thiscall sub_517EC7(_BYTE **this)` | `None` | 0 | False |
+| `0x57b5f4` | `_DWORD *__thiscall CSendPacket::possible_ctor_or_dtor_1(_DWORD *this, int n33, unsigned int n4) _DWO` | `arg1` | 0 | False |
+| `0x58eaef` | `int __thiscall sub_58EAEF(int *this, void *n0x10000000, _DWORD *a3, int n0x10000000a, int a5) int __` | `None` | 0 | False |
+
+---
+
 ## 9. S→C（伺服器 → 客戶端）完整封包目錄
 
 > `stages` 欄位列出在自身的 `OnPacket` switch 中**直接處理**該 opcode 的 Stage（未列出者代表走父類別 fallback 至 `CStage` 或不被當前 Stage 處理）。
@@ -3246,8 +3287,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | Op (Dec) | Hex | 名稱 / 說明 | 處理 Stage / 對話框 | 主要欄位（最完整變體摘要） |
 |---:|---:|---|---|---|
 | 0 | `0x00` | [TCP] Stage_Virt180_Or_UDP0：基底槽 +180 / UDP 遊戲同步 0【低信度】此為「虛擬槽」條目：op 0 在 S→C 主要由 UDP 遊戲同步使用，TCP 側是否真有 5 欄位負載未經證實；原 entry 0x69E5F0 經查為 std::map 查找（紅黑樹遍歷），非封包處理函式，已移除。 | C | `u16` → `u16` → `u32` → `str` → `u8` |
-| 1 | `0x01` | [TCP] Sync_multisvr：Stage B 資源同步：multisvr 伺服器群組表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5D782C（sub_5D7E8E 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0("multisvr.ssd", ...) 落檔，證實 payload 即該資源的 ss1 內層。 | C | `u8` → `smartstream` |
-| 2 | `0x02` | [TCP] Sync_csysstr：Stage B 資源同步：csysstr.ssd 系統字串表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5CFE6C（sub_5D00B9 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0("multisvr.ssd", ...) 落檔，證實 payload 即該資源的 ss1 內層。 | C | `u8` → `smartstream` |
+| 1 | `0x01` | [TCP] Sync_multisvr：Stage B 資源同步：multisvr 伺服器群組清單（u8 hasUpdate + SmartStream，sub_5D7E8E） | C | `u8 hasUpdate`, `if hasUpdate!=0: smartstream(multisvr.ssd inner payload)` |
+| 2 | `0x02` | [TCP] Sync_csysstr：Stage B 資源同步：csysstr 系統字串表（u8 hasUpdate + SmartStream，sub_5D00B9）/ UDP 登入同步 | C | `u8 hasUpdate`, `if hasUpdate!=0: smartstream(csysstr.ssd inner payload)` |
 | 3 | `0x03` | [UDP] GameUdp_MoveStateEx3：CGameStage UDP 3（總長 26B）：u8 srcCheck, raw[4] packedState, raw[16] extra(v3+48), u8 f64, u8 f68, u8 seq → sub_448D9A | CGame | `u8 srcCheck`, `raw[4] packedState LE`, `raw[16] extra` |
 | 4 | `0x04` | [TCP] Login_Result：登入結果（sub_566E08：0=成功+帳號槽資料+台版 Feat(9) 尾段, 1=帳密錯誤, 2=重複登入, 3=未知失敗, 4=鎖定；成功迴圈內 v18=UID（sub_5D92B6，C→S 6 回傳）、v23≠0（sub_5D9300，任一為 0 會清空登入態）、v24=暱稱） | CLogin | `u8 code`, `if code==0: u16 loginKeyOrVer, u8 acctCount (== C2S 31 count)`, `acctCount * {u32 v12… |
 | 5 | `0x05` | [TCP] Login_CheckIdResult：註冊檢查帳號可用性（0=可用, 1=已存在, 2=檢查中錯誤） | CLogin | `u8` |
@@ -3255,7 +3296,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 7 | `0x07` | [TCP] Server_RedirectResult：導向結果（CSelectServerStage::sub_56C0C8 / CLobbyStage::sub_4C55BA）：u8 code（0=ErrCannotConnect, 2=PremiumRecommend, 4=ErrVersionMisMatch, 5=ErrServerNotActive, 11=ErrCheckingServer，其餘=成功）；成功續讀 u8 world, u32 ch, u32 ipLE(inet_aton 原始位元組), u16 port | CChatting, CCredit, CExchange, CLobby, CSelectServer, CSession | `u8 code`, `if code not in {0,2,4,5,11}: u8 world, u32 channel, u32 ipLE(inet_aton), u16 port` |
 | 9 | `0x09` | [TCP] Channel_PingChallenge：頻道/大廳挑戰心跳（u32 val，CStage::sub_4B8D42 → sub_5D06FA 回 C→S 8） | C | `u32 challenge` |
 | 10 | `0x0A` | [TCP] Channel_ListPush：主動下發頻道清單（CStage::sub_5D42CF：u8 hasUpdate；為 1 續讀 smartstream(channel2_%03d%s.ssd)，為 0 讀本地快取；隨後 sub_5D82C4） | C | `u8 hasUpdate`, `if hasUpdate==1: smartstream(channel2 LE payload)` |
-| 11 | `0x0B` | [TCP] Login_WorldServerList：世界/伺服器群組清單 | CLogin, C | `str` → `u16` → `u16` → `u16` → `u8` `if Feat(17)=T` → `str` `if Feat(17)=T && (f#5(u8)!=1` → `st… |
+| 11 | `0x0B` | [TCP] Login_WorldServerList：世界/伺服器群組清單 | CLogin, C | `str` → `u16` → `u16` → `u16` → `u8` `if Feat(17)=T` → `str` `if Feat(17)=T && not(f#5(u8)!=1)` →… |
 | 12 | `0x0C` | [TCP] Channel_StatusList：頻道模式/狀態陣列（CStage::sub_5D4139 / CSelectServerStage::sub_56AB92 → sub_5D4025：u16 count 須等於頻道數，count × u16 BE 取低 8 位元存入混淆欄位 +0xC014，由 sub_59DBD9 讀出。非「0=開放」！填 0 會使 sub_59DC29() 為假、破壞 8 人準備室 UI 並跳過 S→C 113 槽位迴圈。43..71=標準 8 人頻道(sub_59DC29，一般可進填 43)；44..70=房間詳細資訊只讀 3 槽(sub_59DC63)；50..65=需檢查段位限制(sub_56A20C → sub_56ADD6)；60/66/76=LB_Img 3；78=LB_Img 2；77、108、128 為特殊模式；CLoginStage 覆寫為註冊/提示） | CLogin, CSelectServer, C | `u16 count (== channelCount)`, `count * u16 mode (BE, low byte stored: 43 = normal 8-slot open)` |
 | 13 | `0x0D` | [TCP] Lobby_StageSwitch11：CStage::sub_4BDBF5 op 13 → vtbl+192：CSelectServerStage::sub_56A9DA 在 *(this+5163)==2 時呼叫 CStage::sub_4B96B1（台版 Feat(22)=T 讀 u8 tabFlags → sub_5A5A92(j, v) → 切換 stage=11 CLobbyStage）；v=0 會清空 j[2009..2011] | C | `u8 tabFlags (TW Feat(22)=T)` |
 | 14 | `0x0E` | [TCP] Stage_Virt200：Stage 虛擬槽 +200 | C | （空負載，僅 u16 opcode） |
@@ -3282,7 +3323,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 49 | `0x31` | [TCP] TCP_S2C_49 | CChat | `str` |
 | 50 | `0x32` | [TCP] Lobby_MapUnlockList：大廳地圖/模式解鎖清單（CStage::sub_4A27CB：讀至封包結束，每筆 u32 id + 15×u8，對應 C→S 40 清空後重建） | C | `until EOF: {u32 mapId, u8 flags[15]}` |
 | 52 | `0x34` | [TCP] SelectServer_Ping：選伺服器 Ping 回覆（u32） | CSelectServer | `u32` → `u32` |
-| 53 | `0x35` | [TCP] Sync_filterstr：Stage B 資源同步：filterstr.ssd 禁語表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發，固定順序 189 → 2 → 1 → 53；版本以 Adler-32 比對。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5C89D7（sub_5C8BE3 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0("multisvr.ssd", ...) 落檔，證實 payload 即該資源的 ss1 內層。 | C | `u8` → `smartstream` |
+| 53 | `0x35` | [TCP] Sync_filterstr：Stage B 資源同步：filterstr 禁語過濾表（u8 hasUpdate + SmartStream，sub_5C8BE3） | C | `u8 hasUpdate`, `if hasUpdate!=0: smartstream(filterstr.ssd inner payload)` |
 | 55 | `0x37` | [TCP] TCP_S2C_55_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | C | （空負載，僅 u16 opcode） |
 | 57 | `0x39` | [TCP] TCP_S2C_57 | CChat | `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `u32` → `… |
 | 58 | `0x3A` | [TCP] TCP_S2C_58 | CChat | `u32` → `u32` → `str` → `str` |
@@ -3296,7 +3337,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 67 | `0x43` | [TCP] TCP_S2C_67_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CLobby | （空負載，僅 u16 opcode） |
 | 69 | `0x45` | [TCP] TCP_S2C_69 | C | `u16` → `u8` → `str` → `u8` |
 | 70 | `0x46` | [TCP] PUserInfoResult：玩家個人資訊查詢結果（CPacket 模板，~130 欄位） | TemplatePacket | `u32` `his0x24` → `u32` `his0x1c` → `u8` `his0x20` → `str` `his0x44` → `u8` `his0x8c` → `str` `hi… |
-| 71 | `0x47` | [TCP] User_WhereIsResult：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → "UsingChannelWaitRoom"（在頻道等待室大廳）。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。 | CChat | `u8 found`, `if found!=0: str nick, u8 state{1,10,11}, u32 f, str s1, i16 where, str s2` |
+| 71 | `0x47` | [TCP] User_WhereIsResult：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → "UsingChannelWaitRoom"（在頻道等待室大廳）；case 10 且 where==-2 → "UsingGameNow"。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。 | CChat | `u8 found`, `if found!=0: str nick, u8 state{1,10,11}, u32 f, str s1, i16 where, str s2` |
 | 72 | `0x48` | [TCP] TCP_S2C_72_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChat | （空負載，僅 u16 opcode） |
 | 73 | `0x49` | [TCP] TCP_S2C_73_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChat | （空負載，僅 u16 opcode） |
 | 75 | `0x4B` | [TCP] Channel_HashRequest：要求客戶端回報本地 channel2 版本（CStage::sub_4B94A6：sub_5D9F0B 讀取玩家/會話資訊後自動送 C→S 9(u32 localHash)） | C | `u32` → `u32` → `str` |
@@ -3312,7 +3353,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 85 | `0x55` | [TCP] Lobby_RoomMaskedUpdate：大廳房間遮罩更新（CLobbyStage::sub_4C3ED0 → sub_4C32E4：u16 roomNo, u32 roomId, u8 mask；嚴格依 01(started:u8)→02(mapId:u16,mapGroup:u32)→04(mode:u8)→08(f2002:u8)→20(hasPwd:u8)→10(title:str)→40(f39:u8)→80(title:str,hasPwd:u8,curPlayers:u8,zero:u8) 順序讀取） | CLobby | `u16 roomNo`, `u32 roomId`, `u8 mask` |
 | 86 | `0x56` | [TCP] Lobby_RoomRemove：大廳房間移除（sub_4C2722 → sub_4C20E9：u16 roomNo, u32 roomId；roomId 相符才清空目錄 inUse 旗標；注意與 C→S 86 準備室按鈕不同） | CLobby | `u16 roomNo`, `u32 roomId` |
 | 87 | `0x57` | [TCP] TCP_S2C_87 | CLobby, CPrepareGuild | `u32` → `u32` → `u32` → `u32` |
-| 88 | `0x58` | [TCP] TCP_S2C_88_Unverified：S→C 對應 op 88（C→S Room_SetTeamColor）。單一 u8 欄位，handler 為 sub_4C4B28（同一 CLobbyStage 提示族）。【依據】欄位位址 0x4C4B47 落在 sub_4C4B28（0x4C4B28–0x4C4D93）內；語意未進一步確認，仍屬待查。模擬器目前不送出此封包。 | CLobby | `u8` |
+| 88 | `0x58` | [TCP] Room_SetTeamColorResult：準備室換隊/服裝色的結果（sub_4C4B28，CLobbyStage；C→S 88 的回應）：u8 code，0=無事，1=成功，2/3/4/6/7 為失敗原因（對應字串 NoEmptySlot / DontHaveTMItemCreate / CantCreateRoom 等，走 sub_5CFDA3 彈窗）。整支沒有第二次 reader，故負載恰為 1 byte。 | CLobby | `u8 code` |
 | 89 | `0x59` | [TCP] TCP_S2C_89 | C | `u8` → `u32` |
 | 93 | `0x5D` | [TCP] Room_InfoChanged：準備室房名/密碼/模式變更（CPrepareStage::sub_4DA6E0 → sub_4D6BC2：str title, str pwd, u8 mode, u8 f2002；RoomInfoChanged） | CPrepare | `str title`, `str password`, `u8 mode` |
 | 99 | `0x63` | [TCP] TCP_S2C_99 | CShopNew, C, CUserMarket | `u16` |
@@ -3342,8 +3383,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 125 | `0x7D` | [TCP] Game_EnableRelayToPeer：開啟對指定槽位的伺服器 UDP 中繼（僅 CGameStage::sub_4F672F case 125：u8 peerSlot → sub_5ECBF0(time, peerSlot)；relayIp!=0 時設 CUDPPeer+76=1，之後 sub_5EC374 改送 [u32BE myUid][u32BE peerUid][raw inner] 至中繼端點） | CGame | `u8 peerSlot` |
 | 126 | `0x7E` | [TCP] TCP_S2C_126 | CExchange | `u8` |
 | 127 | `0x7F` | [TCP] TCP_S2C_127 | CExchange | `u8` |
-| 128 | `0x80` | [TCP] TCP_S2C_128 | CExchange | `u8` → `u32` → `u8` → `u32` `if (f#3(u8)>?` → `raw` `if (f#3(u8)>?` |
-| 129 | `0x81` | [TCP] TCP_S2C_129 | CExchange | `u8` → `u8` → `u8` `if (f#1(u8)<=0` → `u16` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u8` `if (… |
+| 128 | `0x80` | [TCP] TCP_S2C_128 | CExchange | `u8` → `u32` → `u8` → `u32` `if not(f#3(u8)>?)` → `raw` `if not(f#3(u8)>?)` |
+| 129 | `0x81` | [TCP] TCP_S2C_129 | CExchange | `u8` → `u8` → `u8` `if not(f#1(u8)<=0)` → `u16` `if not(f#1(u8)<=0)` → `u8` `if not(f#1(u8)<=0)` … |
 | 130 | `0x82` | [TCP] TCP_S2C_130 | CExchange | `u8` |
 | 133 | `0x85` | [TCP] TCP_S2C_133 | CSession | `u8` → `u8` |
 | 134 | `0x86` | [TCP] TCP_S2C_134 | CSession | `u8` |
@@ -3376,7 +3417,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 166 | `0xA6` | [TCP] Game_SubRoundTransition：小回合結算/獎勵/模式切換（sub_4F59E4：u8 mode, u32 stateSeed(寫入 this+64032)；mode==0 無尾段；mode==1 加 u16 id + raw[8] 並回 C→S 129(u8=1)；mode 2..5 加 u16 id + u8 subMode(sub_4F574C 內讀) 並回 C→S 130(u8=1)） | CGame | `u8 mode`, `u32 stateSeed (-> this+64032)`, `if mode==1: u16 id, raw[8] scores (-> C2S 129 u8=1)` |
 | 167 | `0xA7` | [TCP] Game_BonusSlots：對局獎勵槽位通知（sub_4EE4DF：u32 val, u8 n, n×u8 slots） | CGame | `u32 val`, `u8 count`, `count * u8 slot` |
 | 168 | `0xA8` | [TCP] TCP_S2C_168 | CGame | `u32` → `u32` → `u32` |
-| 169 | `0xA9` | [TCP] TCP_S2C_169 | CGame | `u8` → `u32` → `u8` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0… |
+| 169 | `0xA9` | [TCP] TCP_S2C_169 | CGame | `u8` → `u32` → `u8` → `u8` `if not(f#3(u8)==0) && not(f#3(u8)>0xF) && not(f#3(u8)<=0)` → `u8` `if… |
 | 170 | `0xAA` | [TCP] Game_ObjectSpawn12：生成地面物件實例（sub_4EAA9C：u8 typeId, u8 instId, u32 a, u32 b, u8 x, u8 y → 12B） | CGame | `u8 typeId`, `u8 instId`, `u32 a` |
 | 171 | `0xAB` | [TCP] Game_ComponentState6：對局元件 6 位元組狀態（sub_4EC561：6×u8） | CGame | `u8 v1`, `u8 n0xF9`, `u8 n0xC_1` |
 | 172 | `0xAC` | [TCP] TCP_S2C_172 | CGame | `u16` → `u16` → `u32` |
@@ -3397,22 +3438,22 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 193 | `0xC1` | [TCP] Sync_Fxstock：下發 fxstock.ini 商城道具表（CStage::sub_4B95B0 → sub_593FF6：直接為 smartstream，無 hasUpdate byte；內層 u16 count × ShopItem，0=空表） | C | `smartstream(fxstock.ini LE payload) — NO hasUpdate byte` |
 | 194 | `0xC2` | [TCP] TCP_S2C_194 | C | `u8` → `u32` → `u32` → `u8` → `u32` → `str` → `raw[8]` |
 | 195 | `0xC3` | [TCP] TCP_S2C_195_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | C | （空負載，僅 u16 opcode） |
-| 196 | `0xC4` | [TCP] TCP_S2C_196 | C | `u8` → `u32` `if (f#1(u8)<=0` → `str` `if (f#1(u8)<=0` |
+| 196 | `0xC4` | [TCP] TCP_S2C_196 | C | `u8` → `u32` `if not(f#1(u8)<=0)` → `str` `if not(f#1(u8)<=0)` |
 | 197 | `0xC5` | [TCP] TCP_S2C_197 | C | `u16` → `u32` → `u8` → `str` → `u32` → `u32` → `u32` → `str` → `u16` → `u8` |
-| 198 | `0xC6` | [TCP] Couple_Shop_198：情侶/商城對話框廣播 | CShopNew, Dlg:549E03 | `u32` → `u16` → `u8` `if (f#2(u16)!=0xF8` → `u32` `if (f#2(u16)!=0xF8` → `u32` `if (f#2(u16)!=0xF… |
+| 198 | `0xC6` | [TCP] Couple_Shop_198：情侶/商城對話框廣播 | CShopNew, Dlg:549E03 | `u32` → `u16` → `u8` `if not(f#2(u16)!=0xF8)` → `u32` `if not(f#2(u16)!=0xF8)` → `u32` `if not(f#… |
 | 199 | `0xC7` | [TCP] TCP_S2C_199 | CShopNew, Dlg:549E03, Dlg:5C279C | `u16` → `u8` |
 | 200 | `0xC8` | [TCP] Sync_Stringtable：下發 stringtable.ini 道具說明表（CStage::sub_4B95F7 → sub_594136：直接為 smartstream，無 hasUpdate byte；內層 u16 n × {u32 id, str text}；CShopStageNew 另有不同 op 200） | CShopNew, C, Dlg:549E03 | `smartstream(stringtable.ini LE payload) — NO hasUpdate byte` |
 | 201 | `0xC9` | [TCP] TCP_S2C_201 | CShopNew, Dlg:549E03 | `u8` → `u32` → `u32` |
 | 202 | `0xCA` | [TCP] TCP_S2C_202 | Dlg:549E03 | `u8` |
-| 203 | `0xCB` | [TCP] TCP_S2C_203 | C | `u8` → `u8` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0` → `u32` `if (f#1(u8… |
+| 203 | `0xCB` | [TCP] TCP_S2C_203 | C | `u8` → `u8` `if not(f#1(u8)<=0)` → `u8` `if not(f#1(u8)<=0)` → `u32` `if not(f#1(u8)<=0)` → `u32`… |
 | 204 | `0xCC` | [TCP] TCP_S2C_204 | CShopNew, C | `u8` → `u32` `if Region(8)=T` → `raw[8]` `if Region(8)=T` → `u32` `if Region(8)=T` → `u32` `if Re… |
 | 205 | `0xCD` | [TCP] TCP_S2C_205 | C | `smartstream` |
 | 206 | `0xCE` | [TCP] TCP_S2C_206 | C | `smartstream` |
 | 207 | `0xCF` | [TCP] TCP_S2C_207 | C | `u8` → `u32` → `u8` → `u16` → `u32` → `u8` → `u8` |
 | 210 | `0xD2` | [TCP] Sync_Packagemap：下發 packagemap.ini 地圖套裝表（CStage::sub_4B966A → sub_59426D：直接為 smartstream，無 hasUpdate byte；內層 u16 n × 4×u32） | C | `smartstream(packagemap.ini LE payload) — NO hasUpdate byte` |
-| 211 | `0xD3` | [TCP] TCP_S2C_211 | C | `u32` → `u8` → `u32` `if (f#2(u8)>var(frame-20)` → `raw` `if (f#2(u8)>var(frame-20)` |
+| 211 | `0xD3` | [TCP] TCP_S2C_211 | C | `u32` → `u8` → `u32` `if not(f#2(u8)>var(frame-20))` → `raw` `if not(f#2(u8)>var(frame-20))` |
 | 212 | `0xD4` | [TCP] TCP_S2C_212 | C, Dlg:549E03 | `u8` |
-| 213 | `0xD5` | [TCP] Stage_Virt240：Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。 | C | `u8` → `u8` → `str` `if (f#1(u8)==0` |
+| 213 | `0xD5` | [TCP] Stage_Virt240：Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。 | C | `u8` → `u8` → `str` `if f#1(u8)!=0` |
 | 214 | `0xD6` | [TCP] TCP_S2C_214 | CShopNew | `u32` → `u32` → `u32` |
 | 215 | `0xD7` | [TCP] TCP_S2C_215 | CShopNew | `u32` |
 | 220 | `0xDC` | [TCP] GuildBasket_220：公會/彩蛋籃對話框廣播（sub_5447F0） | Dlg:5447F0 | `u8` → `u8` → `u16` |
@@ -3438,11 +3479,11 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 244 | `0xF4` | [TCP] TCP_S2C_244 | Dlg:484668 | `u8` |
 | 245 | `0xF5` | [TCP] TCP_S2C_245 | Dlg:484668 | `u8` |
 | 246 | `0xF6` | [TCP] MyPage_246：個人資訊窗廣播（sub_5E369D） | Dlg:5E3AC9 | `u8` |
-| 248 | `0xF8` | [TCP] TCP_S2C_248 | C | `u8` → `u32` → `u32` `if (f#1(u8)>=?` → `raw` `if (f#1(u8)>=?` |
+| 248 | `0xF8` | [TCP] TCP_S2C_248 | C | `u8` → `u32` → `u32` `if not(f#1(u8)>=?)` → `raw` `if not(f#1(u8)>=?)` |
 | 249 | `0xF9` | [TCP] TCP_S2C_249 | CChat, C | `str` → `u32` → `u32` |
-| 250 | `0xFA` | [TCP] TCP_S2C_250 | C | `u8` → `u8` → `u8` → `str` `if (f#3(u8)>=1` |
+| 250 | `0xFA` | [TCP] TCP_S2C_250 | C | `u8` → `u8` → `u8` → `str` `if not(f#3(u8)>=1)` |
 | 251 | `0xFB` | [TCP] TCP_S2C_251 | C | `u8` → `str` → `str` → `u8` |
-| 252 | `0xFC` | [TCP] TCP_S2C_252 | C | `u8` → `u8` → `str` → `str` → `u8` `if (f#2(u8)!=0xC` |
+| 252 | `0xFC` | [TCP] TCP_S2C_252 | C | `u8` → `u8` → `str` → `str` → `u8` `if not(f#2(u8)!=0xC)` |
 | 253 | `0xFD` | [TCP] TCP_S2C_253 | C | `u8` → `u8` → `str` |
 | 254 | `0xFE` | [TCP] TCP_S2C_254 | C | `u8` |
 | 255 | `0xFF` | [TCP] TCP_S2C_255 | CShopNew, C | `u8` |
@@ -3452,7 +3493,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 259 | `0x103` | [TCP] TCP_S2C_259 | Dlg:5C279C | `u32` → `u32` → `u32` |
 | 260 | `0x104` | [TCP] Stage_Virt300：Stage 虛擬槽 +300（u8） | C | `u8` |
 | 261 | `0x105` | [TCP] TCP_S2C_261_NoPayload：僅讀取 u16 opcode，無額外負載或僅觸發 UI/轉送 | CChatting, CLobby, CPrepare, CUserMarket | （空負載，僅 u16 opcode） |
-| 262 | `0x106` | [TCP] TCP_S2C_262 | CLobby, Dlg:549E03 | `u32` → `u8` → `u32` → `str` → `u16` → `u8` `if (f#11(u16)!=0xF8` → `u32` `if (f#11(u16)!=0xF8` →… |
+| 262 | `0x106` | [TCP] TCP_S2C_262 | CLobby, Dlg:549E03 | `u32` → `u8` → `u32` → `str` → `u16` → `u8` `if not(f#11(u16)!=0xF8)` → `u32` `if not(f#11(u16)!=… |
 | 263 | `0x107` | [TCP] TCP_S2C_263 | CLobby | `u8` → `u32` |
 | 264 | `0x108` | [TCP] TCP_S2C_264 | CChat | `u8` → `u8` → `str` → `u8` |
 | 265 | `0x109` | [TCP] Challenge_265：伺服器挑戰（u32, str, u32 → 客戶端自動回 C→S 320） | C | `u32` → `str` → `u32` |
@@ -3506,7 +3547,6 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **協定／名稱**：`UDP` · **GameUdp_ActionSync1**
 - **說明**：CGameStage UDP 1（總長 13B）：u8 srcSlot(==sender localSlot), u8 slot, u8 peerByte(slot), u8 act, u16 x, u16 y, u8 f28, u8 f32, u8 f36
 - **直接處理 Stage**：`CGameStage`
-- **處理函式所屬類別**：`CStage`
 - **人工審計線路版面（TW，`0x4ECF93`）**：
   ```text
   u8 srcSlot (==sender localSlot)
@@ -3519,13 +3559,18 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 f32
   u8 f36
   ```
-  - 備註：total len = 13; CGameStage::sub_4ECF93 為多 opcode 分派器，依封包長度分支（a2[6]==9 → op2 版面，a2[6]==13 → op1 版面），故此 func 與其他 opcode 共用屬正常，不可去重。
+  - 備註：total len = 13
 - **變體 1**（0 個讀取點；來源：CGame）：
   （空負載，僅 u16 opcode）
 - **協定／名稱**：`TCP` · **Sync_multisvr**
-- **說明**：Stage B 資源同步：multisvr 伺服器群組表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5D782C（sub_5D7E8E 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0("multisvr.ssd", ...) 落檔，證實 payload 即該資源的 ss1 內層。
+- **說明**：Stage B 資源同步：multisvr 伺服器群組清單（u8 hasUpdate + SmartStream，sub_5D7E8E）
 - **直接處理 Stage**：`CStage`
-- **處理函式所屬類別**：`CStage`
+- **人工審計線路版面（TW，`0x5D7E8E`）**：
+  ```text
+  u8 hasUpdate
+  if hasUpdate!=0: smartstream(multisvr.ssd inner payload)
+  ```
+  - 備註：multisvr 伺服器群組清單。sub_5D7E8E：同樣 u8 hasUpdate + smartstream，並以 sub_6989C0 落檔 multisvr.ssd / multisvrn.ssd。
 - **變體 1**（2 個讀取點；來源：C）：
   `u8` → `smartstream`
 
@@ -3534,7 +3579,6 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **協定／名稱**：`UDP` · **GameUdp_TileSync2**
 - **說明**：CGameStage UDP 2（總長 9B）：u8 srcSlot, u8 slotNibble, u8 attr, u16 x, u16 y → sub_457A5B；注意 CLoginStage UDP 2（sub_565CC6）為登入階段 UDP 檢查
 - **直接處理 Stage**：`CGameStage`, `CLoginStage`
-- **處理函式所屬類別**：`CStage`
 - **人工審計線路版面（TW，`0x4ECF93`）**：
   ```text
   u8 srcSlot (==sender localSlot)
@@ -3543,13 +3587,18 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u16 x
   u16 y
   ```
-  - 備註：total len = 9; CGameStage::sub_4ECF93 為多 opcode 分派器，依封包長度分支（a2[6]==9 → op2 版面，a2[6]==13 → op1 版面），故此 func 與其他 opcode 共用屬正常，不可去重。
+  - 備註：total len = 9; CGameStage only (CLoginStage UDP 2 is unrelated)
 - **變體 1**（0 個讀取點；來源：CGame, CLogin）：
   （空負載，僅 u16 opcode）
 - **協定／名稱**：`TCP` · **Sync_csysstr**
-- **說明**：Stage B 資源同步：csysstr.ssd 系統字串表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5CFE6C（sub_5D00B9 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0("multisvr.ssd", ...) 落檔，證實 payload 即該資源的 ss1 內層。
+- **說明**：Stage B 資源同步：csysstr 系統字串表（u8 hasUpdate + SmartStream，sub_5D00B9）/ UDP 登入同步
 - **直接處理 Stage**：`CStage`
-- **處理函式所屬類別**：`CStage`
+- **人工審計線路版面（TW，`0x5D00B9`）**：
+  ```text
+  u8 hasUpdate
+  if hasUpdate!=0: smartstream(csysstr.ssd inner payload)
+  ```
+  - 備註：csysstr 系統字串表。sub_5D00B9：sub_6974B0 讀 u8 hasUpdate，非 0 時 sub_697660 讀 smartstream。
 - **變體 1**（2 個讀取點；來源：C）：
   `u8` → `smartstream`
 
@@ -3587,7 +3636,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   ```
   - 備註：v18 is the real UID (sub_5D92B6 -> C2S 6 / MTUDP sender_uid); v23 must be non-zero for every account or sub_5D941A clears the login state.
 - **變體 1**（3 個讀取點；來源：CLogin）：
-  `u8` → `u8` → `u8` `if (f#2(u8)<=0`
+  `u8` → `u8` → `u8` `if not(f#2(u8)<=0)`
 - **協定／名稱**：`UDP` · **GameUdp_MsgCache4**
 - **說明**：CGameStage UDP 4（sub_57A288 → CGameMsgCache / sub_579EA0）：u8 senderSlot(==localSlot), u16 objId + vtbl+132 虛擬編解碼
 - **直接處理 Stage**：`CGameStage`
@@ -3599,7 +3648,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   vtbl+132 virtual payload
   ```
 - **變體 1**（3 個讀取點；來源：CGame_UDP）：
-  `u16` → `u8` `if (f#1(u16)!=4` → `u16` `if (f#1(u16)!=4 && (f#2(u8)!=[*u32(dword_929A7C)+64032]`
+  `u16` → `u8` `if not(f#1(u16)!=4)` → `u16` `if not(f#1(u16)!=4) && not(f#2(u8)!=[*u32(dword_929A7C)+64032])`
 - **系統字串線索**：`ErrLoginConnectionForbiddenUntil`（這個帳號目前是鎖定狀態，%d月%d號後將會解除鎖定）；`ErrLoginConnectionForbidden`（此帳號無法連線）；`ErrLoginUnknown`（登入失敗）；`ErrLoginAlready`（帳號已在使用中，要中斷連線嗎？）；`ReqDisconn`（提出終止連線的要求，15秒後重新連線。）
 
 #### S→C 5 (`0x05`)
@@ -3677,7 +3726,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CLoginStage`, `CStage`
 - **處理函式所屬類別**：`CLoginStage`, `CStage`
 - **變體 1**（11 個讀取點；來源：CLogin）：
-  `str` → `u16` → `u16` → `u16` → `u8` `if Feat(17)=T` → `str` `if Feat(17)=T && (f#5(u8)!=1` → `str` `if Feat(17)=T && (f#5(u8)!=1` → `u16` `if Feat(17)=T && (f#5(u8)!=1` → `u8` `if Feat(17)=T && (f#5(u8)!=1` → `u8` `if Feat(17)=T && (f#5(u8)!=1` → `str` `if Feat(17)=T && (f#5(u8)!=1`
+  `str` → `u16` → `u16` → `u16` → `u8` `if Feat(17)=T` → `str` `if Feat(17)=T && not(f#5(u8)!=1)` → `str` `if Feat(17)=T && not(f#5(u8)!=1)` → `u16` `if Feat(17)=T && not(f#5(u8)!=1)` → `u8` `if Feat(17)=T && not(f#5(u8)!=1)` → `u8` `if Feat(17)=T && not(f#5(u8)!=1)` → `str` `if Feat(17)=T && not(f#5(u8)!=1)`
 - **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
 
 #### S→C 12 (`0x0C`)
@@ -3693,7 +3742,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   ```
   - 備註：NOT 0=open! Low byte feeds sub_59DBD9(); 43..71 enables sub_59DC29() (8-slot prepare UI + S2C 113 slot loop).
 - **變體 1**（2 個讀取點；來源：C, CLogin）：
-  `u16` → `u16` `if (f#1(u16)!=?`
+  `u16` → `u16` `if not(f#1(u16)!=?)`
 - **變體 2**（2 個讀取點；來源：CSelectServer）：
   `u16` → `u16`
 - **系統字串線索**：`SSNMismatched`（身份證號碼不符合。）；`NexonPassMismatched`（NEXON 暱稱 密碼錯誤）；`ErrorWhileDeletingItems`（刪除道具時發生錯誤）；`ResellItemClose`（目前無法使用販賣功能。）；`ResellItemFail`（販賣時出現錯誤。）
@@ -3983,9 +4032,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 53 (`0x35`)
 
 - **協定／名稱**：`TCP` · **Sync_filterstr**
-- **說明**：Stage B 資源同步：filterstr.ssd 禁語表。u8 hasUpdate，true 時續接 smartstream。由 C→S 0 於同一輪觸發，固定順序 189 → 2 → 1 → 53；版本以 Adler-32 比對。【RE】sub_6974B0(a2) 讀布林 hasUpdate；非 0 時 sub_697660(a2, stream) 讀 smartstream，再交給 sub_5C89D7（sub_5C8BE3 為入口） 解析。sub_5D7E8E 另可見以 sub_6989C0("multisvr.ssd", ...) 落檔，證實 payload 即該資源的 ss1 內層。
+- **說明**：Stage B 資源同步：filterstr 禁語過濾表（u8 hasUpdate + SmartStream，sub_5C8BE3）
 - **直接處理 Stage**：`CStage`
-- **處理函式所屬類別**：`CStage`
+- **人工審計線路版面（TW，`0x5C8BE3`）**：
+  ```text
+  u8 hasUpdate
+  if hasUpdate!=0: smartstream(filterstr.ssd inner payload)
+  ```
+  - 備註：filterstr 禁語過濾表。sub_5C8BE3：u8 hasUpdate + smartstream，交 sub_5C89D7 解析。
 - **變體 1**（2 個讀取點；來源：C）：
   `u8` → `smartstream`
 
@@ -4158,7 +4212,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 71 (`0x47`)
 
 - **協定／名稱**：`TCP` · **User_WhereIsResult**
-- **說明**：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → "UsingChannelWaitRoom"（在頻道等待室大廳）。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。
+- **說明**：玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → "UsingChannelWaitRoom"（在頻道等待室大廳）；case 10 且 where==-2 → "UsingGameNow"。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 state 10 表房間號。
 - **直接處理 Stage**：`CChatStage`
 - **處理函式所屬類別**：`CChatStage`
 - **人工審計線路版面（TW，`0x4ACB63`）**：
@@ -4209,7 +4263,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   if match: u8 hasUpdate, [if hasUpdate==1: smartstream(channel2 LE payload)]
   ```
 - **變體 1**（2 個讀取點；來源：C）：
-  `u32` → `u8` `if (f#1(u32)!=?`
+  `u32` → `u8` `if not(f#1(u32)!=?)`
 
 #### S→C 77 (`0x4D`)
 
@@ -4379,10 +4433,15 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### S→C 88 (`0x58`)
 
-- **協定／名稱**：`TCP` · **TCP_S2C_88_Unverified**
-- **說明**：S→C 對應 op 88（C→S Room_SetTeamColor）。單一 u8 欄位，handler 為 sub_4C4B28（同一 CLobbyStage 提示族）。【依據】欄位位址 0x4C4B47 落在 sub_4C4B28（0x4C4B28–0x4C4D93）內；語意未進一步確認，仍屬待查。模擬器目前不送出此封包。
+- **協定／名稱**：`TCP` · **Room_SetTeamColorResult**
+- **說明**：準備室換隊/服裝色的結果（sub_4C4B28，CLobbyStage；C→S 88 的回應）：u8 code，0=無事，1=成功，2/3/4/6/7 為失敗原因（對應字串 NoEmptySlot / DontHaveTMItemCreate / CantCreateRoom 等，走 sub_5CFDA3 彈窗）。整支沒有第二次 reader，故負載恰為 1 byte。
 - **直接處理 Stage**：`CLobbyStage`
 - **處理函式所屬類別**：`CChatStage`, `CLobbyStageGuild`
+- **人工審計線路版面（TW，`0x4C4B28`）**：
+  ```text
+  u8 code
+  ```
+  - 備註：CLobbyStage::sub_4C4B28 只呼叫一次 sub_6974B0，其後全為 code 分支。
 - **變體 1**（1 個讀取點；來源：CLobby）：
   `u8`
 - **系統字串線索**：`DontHaveTMItemCreate`（因為您身上沒有「指定道具」因此無法進行遊戲。）；`CantCreateRoom`（無法建立房間，請稍後再試）；`NoEmptySlot`（房間不足，無法建立遊戲房間，請稍後再試）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
@@ -4443,9 +4502,9 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   CSlotAccessoryPacket: u8 n1, [if n1>0: u8, n1*{u8,u16}], u8 n2, [if n2>0: u8, n2*{u32,u32,u32}], u8, u8, u8, u32, u8 n3, [if n3>0: n3*{u32,u32,u32}]
   ```
 - **變體 1**（31 個讀取點；來源：CChatting, CExchange, CSlot）：
-  `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if (f#3(u8)==0` → `raw[3]` `if (f#3(u8)==0` → `str` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u16` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `str` `if (f#3(u8)==0 && Feat(15)=T` → `u32` `if (f#3(u8)==0 && Feat(15)=T` → `u8` → `u8` → `u8` `if (f#40(u8)<=0` → `u16` `if (f#40(u8)<=0` → `u8` `if (f#40(u8)<=0`
+  `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if not(f#3(u8)==0)` → `raw[3]` `if not(f#3(u8)==0)` → `str` `if not(f#3(u8)==0)` → `u8` `if not(f#3(u8)==0)` → `u8` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u16` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u8` `if not(f#3(u8)==0)` → `u16` `if not(f#3(u8)==0)` → `u16` `if not(f#3(u8)==0)` → `u16` `if not(f#3(u8)==0)` → `u16` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u8` `if not(f#3(u8)==0)` → `str` `if not(f#3(u8)==0) && Feat(15)=T` → `u32` `if not(f#3(u8)==0) && Feat(15)=T` → `u8` → `u8` → `u8` `if not(f#40(u8)<=0)` → `u16` `if not(f#40(u8)<=0)` → `u8` `if not(f#40(u8)<=0)`
 - **變體 2**（14 個讀取點；來源：CSession）：
-  `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if (f#3(u8)==0` → `raw[3]` `if (f#3(u8)==0` → `u32` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0` → `str` `if (f#3(u8)==0 && Feat(15)=T` → `u32` `if (f#3(u8)==0 && Feat(15)=T` → `str` `if (f#3(u8)==0` → `u8` `if (f#3(u8)==0`
+  `u8` → `u32` → `u8` → `u8` → `u8` → `u8` → `u8` `if not(f#3(u8)==0)` → `raw[3]` `if not(f#3(u8)==0)` → `u32` `if not(f#3(u8)==0)` → `u8` `if not(f#3(u8)==0)` → `str` `if not(f#3(u8)==0) && Feat(15)=T` → `u32` `if not(f#3(u8)==0) && Feat(15)=T` → `str` `if not(f#3(u8)==0)` → `u8` `if not(f#3(u8)==0)`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 103 (`0x67`)
@@ -4487,7 +4546,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **變體 2**（2 個讀取點；來源：CChatting, CExchange, CGame）：
   `u8` → `raw[3]`
 - **變體 3**（2 個讀取點；來源：CPreparePractice）：
-  `u8` → `raw[3]` `if (f#1(u8)>=[stage_this+7928]`
+  `u8` → `raw[3]` `if not(f#1(u8)>=[stage_this+7928])`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 105 (`0x69`)
@@ -4668,7 +4727,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 f5
   ```
 - **變體 1**（9 個讀取點；來源：CGame）：
-  `u8` → `u8` → `u8` → `u8` → `u16` → `u8` `if (f#1(u8)>u7` → `u16` → `u16` → `u32`
+  `u8` → `u8` → `u8` → `u8` → `u16` → `u8` `if not(f#1(u8)>u7)` → `u16` → `u16` → `u32`
 - **變體 2**（6 個讀取點；來源：CPrepare）：
   `u8` → `u8` → `u8` → `u8` → `u16` → `u8`
 - **變體 3**（5 個讀取點；來源：CChatting, CExchange）：
@@ -4800,7 +4859,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CExchangeStage`
 - **處理函式所屬類別**：`CExchangeStage`, `CSessionStage`
 - **變體 1**（5 個讀取點；來源：CExchange）：
-  `u8` → `u32` → `u8` → `u32` `if (f#3(u8)>?` → `raw` `if (f#3(u8)>?`
+  `u8` → `u32` → `u8` → `u32` `if not(f#3(u8)>?)` → `raw` `if not(f#3(u8)>?)`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 129 (`0x81`)
@@ -4809,7 +4868,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CExchangeStage`
 - **處理函式所屬類別**：`CExchangeStage`, `CSessionStage`
 - **變體 1**（9 個讀取點；來源：CExchange）：
-  `u8` → `u8` → `u8` `if (f#1(u8)<=0` → `u16` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#9(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#9(u8)<=0` → `u32` `if (f#1(u8)<=0 && (f#9(u8)<=0`
+  `u8` → `u8` → `u8` `if not(f#1(u8)<=0)` → `u16` `if not(f#1(u8)<=0)` → `u8` `if not(f#1(u8)<=0)` → `u8` `if not(f#1(u8)<=0)` → `u32` `if not(f#1(u8)<=0) && not(f#9(u8)<=0)` → `u32` `if not(f#1(u8)<=0) && not(f#9(u8)<=0)` → `u32` `if not(f#1(u8)<=0) && not(f#9(u8)<=0)`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）
 
 #### S→C 130 (`0x82`)
@@ -5078,7 +5137,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   ```
   - 備註：CGameStage vtbl+344. Three leading u8 before any branch; panelKind selects the guild-survival (1) or standard scoreboard layout. The 12-entry loop is sub_6974B0(entryKind) with two distinct bodies -- entryKind==2 is the short three-u8 + u16 form. Reconstructed by reading the reader calls in order; no field here is inferred from a name.
 - **變體 1**（7 個讀取點；來源：CGame）：
-  `u8` → `u8` → `u8` → `u8` `if (f#3(u8)!=1` → `u8` `if (f#3(u8)!=1` → `u8` `if (f#3(u8)!=1` → `u8`
+  `u8` → `u8` → `u8` → `u8` `if not(f#3(u8)!=1)` → `u8` `if not(f#3(u8)!=1)` → `u8` `if not(f#3(u8)!=1)` → `u8`
 
 #### S→C 149 (`0x95`)
 
@@ -5118,7 +5177,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   ```
   - 備註：Batch item drop; NOTE per-cell order is instId, col, row (col BEFORE row). Aborts the whole packet if target cell already has an item. Do NOT send for normal box-break drops (pre-assigned via itemSeed and spawned locally by sub_458500 on break).
 - **變體 1**（8 個讀取點；來源：CGame）：
-  `u16` → `u16` → `u8` → `u8` → `u16` → `u8` `if (f#7(u16)==? && (f#6(u8)<=0` → `u8` `if (f#7(u16)==? && (f#6(u8)<=0` → `u8` `if (f#7(u16)==? && (f#6(u8)<=0`
+  `u16` → `u16` → `u8` → `u8` → `u16` → `u8` `if not(f#7(u16)==?) && not(f#6(u8)<=0)` → `u8` `if not(f#7(u16)==?) && not(f#6(u8)<=0)` → `u8` `if not(f#7(u16)==?) && not(f#6(u8)<=0)`
 
 #### S→C 152 (`0x98`)
 
@@ -5290,7 +5349,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CGameStage`
 - **處理函式所屬類別**：`CGameStage`
 - **變體 1**（7 個讀取點；來源：CGame）：
-  `u8` → `u32` → `u8` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0` → `u8` `if (f#3(u8)==0 && (f#3(u8)>0xF && (f#3(u8)<=0`
+  `u8` → `u32` → `u8` → `u8` `if not(f#3(u8)==0) && not(f#3(u8)>0xF) && not(f#3(u8)<=0)` → `u8` `if not(f#3(u8)==0) && not(f#3(u8)>0xF) && not(f#3(u8)<=0)` → `u8` `if not(f#3(u8)==0) && not(f#3(u8)>0xF) && not(f#3(u8)<=0)` → `u8` `if not(f#3(u8)==0) && not(f#3(u8)>0xF) && not(f#3(u8)<=0)`
 
 #### S→C 170 (`0xAA`)
 
@@ -5544,7 +5603,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
-  `u8` → `u32` `if (f#1(u8)<=0` → `str` `if (f#1(u8)<=0`
+  `u8` → `u32` `if not(f#1(u8)<=0)` → `str` `if not(f#1(u8)<=0)`
 
 #### S→C 197 (`0xC5`)
 
@@ -5561,7 +5620,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CShopStageNew`
 - **處理函式所屬類別**：`CShopStageNew`
 - **變體 1**（6 個讀取點；來源：Dlg:549E03）：
-  `u32` → `u16` → `u8` `if (f#2(u16)!=0xF8` → `u32` `if (f#2(u16)!=0xF8` → `u32` `if (f#2(u16)!=0xF8` → `raw` `if (f#2(u16)!=0xF8`
+  `u32` → `u16` → `u8` `if not(f#2(u16)!=0xF8)` → `u32` `if not(f#2(u16)!=0xF8)` → `u32` `if not(f#2(u16)!=0xF8)` → `raw` `if not(f#2(u16)!=0xF8)`
 - **變體 2**（2 個讀取點；來源：CShopNew）：
   `u32` → `u8` `if Region(4)=F`
 
@@ -5583,7 +5642,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   smartstream(stringtable.ini LE payload) — NO hasUpdate byte
   ```
 - **變體 1**（5 個讀取點；來源：Dlg:549E03）：
-  `u16` → `u8` `if (f#1(u16)!=0xF8` → `u32` `if (f#1(u16)!=0xF8` → `u32` `if (f#1(u16)!=0xF8` → `raw` `if (f#1(u16)!=0xF8`
+  `u16` → `u8` `if not(f#1(u16)!=0xF8)` → `u32` `if not(f#1(u16)!=0xF8)` → `u32` `if not(f#1(u16)!=0xF8)` → `raw` `if not(f#1(u16)!=0xF8)`
 - **變體 2**（1 個讀取點；來源：C, CShopNew）：
   `smartstream`
 
@@ -5606,7 +5665,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（9 個讀取點；來源：C）：
-  `u8` → `u8` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0` → `u32` `if (f#1(u8)<=0` → `u8` `if (f#1(u8)<=0` → `u16` `if (f#1(u8)<=0` → `str` `if (f#1(u8)<=0` → `str` `if (f#1(u8)<=0`
+  `u8` → `u8` `if not(f#1(u8)<=0)` → `u8` `if not(f#1(u8)<=0)` → `u32` `if not(f#1(u8)<=0)` → `u32` `if not(f#1(u8)<=0)` → `u8` `if not(f#1(u8)<=0)` → `u16` `if not(f#1(u8)<=0)` → `str` `if not(f#1(u8)<=0)` → `str` `if not(f#1(u8)<=0)`
 - **系統字串線索**：`PresentLucci`（%s玩家贈送給%s玩家%dLucci）；`EventLucci`（%s玩家獲得活動商品%dLucci）；`ReceiveLucci`（%s玩家獲得%dLucci）；`PresentExp`（%s玩家贈送給%s玩家%d點經驗值）；`EventExp`（%s玩家獲得活動商品%d點經驗值）
 
 #### S→C 204 (`0xCC`)
@@ -5661,7 +5720,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
-  `u32` → `u8` → `u32` `if (f#2(u8)>var(frame-20)` → `raw` `if (f#2(u8)>var(frame-20)`
+  `u32` → `u8` → `u32` `if not(f#2(u8)>var(frame-20))` → `raw` `if not(f#2(u8)>var(frame-20))`
 
 #### S→C 212 (`0xD4`)
 
@@ -5678,7 +5737,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **說明**：Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。
 - **直接處理 Stage**：`CStage`
 - **變體 1**（3 個讀取點；來源：C）：
-  `u8` → `u8` → `str` `if (f#1(u8)==0`
+  `u8` → `u8` → `str` `if f#1(u8)!=0`
 
 #### S→C 214 (`0xD6`)
 
@@ -5914,7 +5973,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
-  `u8` → `u32` → `u32` `if (f#1(u8)>=?` → `raw` `if (f#1(u8)>=?`
+  `u8` → `u32` → `u32` `if not(f#1(u8)>=?)` → `raw` `if not(f#1(u8)>=?)`
 
 #### S→C 249 (`0xF9`)
 
@@ -5931,7 +5990,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（4 個讀取點；來源：C）：
-  `u8` → `u8` → `u8` → `str` `if (f#3(u8)>=1`
+  `u8` → `u8` → `u8` → `str` `if not(f#3(u8)>=1)`
 - **系統字串線索**：`LeaveCouple2`（%s的要求與 %s分手了.）
 
 #### S→C 251 (`0xFB`)
@@ -5948,7 +6007,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CStage`
 - **處理函式所屬類別**：`CStage`
 - **變體 1**（5 個讀取點；來源：C）：
-  `u8` → `u8` → `str` → `str` → `u8` `if (f#2(u8)!=0xC`
+  `u8` → `u8` → `str` → `str` → `u8` `if not(f#2(u8)!=0xC)`
 
 #### S→C 253 (`0xFD`)
 
@@ -6027,7 +6086,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 - **直接處理 Stage**：`CLobbyStage`
 - **處理函式所屬類別**：`CChatStage`
 - **變體 1**（9 個讀取點；來源：Dlg:549E03）：
-  `u32` → `u8` → `u32` → `str` → `u16` → `u8` `if (f#11(u16)!=0xF8` → `u32` `if (f#11(u16)!=0xF8` → `u32` `if (f#11(u16)!=0xF8` → `raw` `if (f#11(u16)!=0xF8`
+  `u32` → `u8` → `u32` → `str` → `u16` → `u8` `if not(f#11(u16)!=0xF8)` → `u32` `if not(f#11(u16)!=0xF8)` → `u32` `if not(f#11(u16)!=0xF8)` → `raw` `if not(f#11(u16)!=0xF8)`
 - **系統字串線索**：`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）；`eventExpUp`（經驗值獎勵活動時間，您將額外獲得 %d% %經驗值。詳細活動）
 
 #### S→C 263 (`0x107`)
@@ -6073,6 +6132,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   u8 count
   count x {u32 a, u32 b, u32 c}
   ```
+  - 備註：sub_4B9E20 reads u8 count (sub_6974B0), then loops count times through sub_5832DB, which reads three u32s (sub_697580) and appends them.
 - **變體 1**（2 個讀取點；來源：C）：
   `u8` → `u32*3`
 
@@ -6538,7 +6598,7 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
 | C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 180 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播（**須有 `callers_map.json`**；缺失時 `consolidate.py` 會容錯降級為僅直接歸屬，重建管線請依序執行勿平行 OOM） |
 | 人工考證語意命名 | **C→S 80 項 / S→C 119 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）／快速進房（67）、準備室、投票踢人、開局載圖與 112 錯誤碼、回合開始、中繼協商（149/147→125）、對局權威鏡像與物件事件（C→S 107–113/120/**123→S→C 154 Drill**/134/138 ↔ S→C 137–142/144/145/151/**154 `Game_DrillBoxAck`**/156/165/167/170/173/174/180/181）、對局控制/不同步回報（**125** 箱子診斷／126/129–131/136–143/148）、回合結算（153）與 8 槽重建、離房（78/103/157） |
-| 人工審計線路版面（`verified_layout`） | **TCP C→S 44 個 / TCP S→C 69 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
+| 人工審計線路版面（`verified_layout`） | **TCP C→S 44 個 / TCP S→C 73 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 

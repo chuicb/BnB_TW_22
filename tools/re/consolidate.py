@@ -15,6 +15,32 @@ OUT_DIR = os.path.join(REPO_ROOT, 'protocol')
 # Hand-verified semantic names for handshake / login / session / core packets.
 NAMES = {
     'C2S': {
+        68: ('Chat_MacroSlotSave', '巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293）'),
+        98: ('Room_DetailInfoRequest', '房間詳細資訊請求（sub_4B8E1D：u8，對應 S→C 83 Room_DetailInfoResult）'),
+        100: ('Room_SlotInfoRequest', '準備室槽位資訊請求（sub_558142：u8 n3 + u32(this+4120) + u8 sub_55CDA8()）'),
+        101: ('Room_MemberNameRequest', '準備室成員名稱請求（sub_55B5B0：單一 str）'),
+        104: ('Lobby_RoomSlotUpdate', '房內槽位狀態變更（sub_4BE3C5：u16(this+520) + u32(this+524) + u8 a2）'),
+        105: ('Lobby_PermissionChange', '房內權限/期間設定變更（sub_476AD6：str(this+6284) + u16 + u8 + str(sub_4641FF)；字串 ChoosePeriod / ChoosePermission / InsertReason）'),
+        114: ('Game_SpawnObjectBatch', '對局物件生成批次（sub_50EA21：u16(this+372) + u16(this+376) + u16 n + n×{u8,u8}）'),
+        117: ('Game_MapObjStateSync', '地圖動作物件狀態同步（u16 objKey + u16 actionCode + 依 actionCode 而異的尾段；RTTI：CMapActionObjState / CMapActionSay / CScriptObject / CGONpcIceMon）'),
+        118: ('Game_TileActionBatch', '地圖格動作批次（第二個 u8 為 kind 1/2/3/4，各自不同尾段；sub_4EA34D 等四支）'),
+        119: ('Game_SelfStateSync', '自身格位狀態同步（sub_522252：u16 4 + u32 + u16(x/40) + u16(y/40)；走 sub_57B69C reset-op 而非 ctor）'),
+        121: ('Room_SlotMoveRequest', '房內槽位搬移／交換（sub_44B89A：三個 u8 槽位索引）'),
+        122: ('Room_SlotDeniedNotice', '操作被拒通知（sub_44E413：u8 charId(this+45936) + str；呼叫端 sub_587178 在使用道具超過 99 個時送出）'),
+        135: ('Game_ScoreSnapshot', '分數快照（sub_4EA8FA：五個 u32，每個皆為 double×10000.0 的定點化值，伺服器須以同一倍率還原）'),
+        139: ('Game_ItemBoxOpenGrid', '破箱格點清單（sub_4FAF56：u8 a6 + u8 cnt + cnt×{u8,u8} + u8 cnt2 + cnt2×{u8,u8,u8}；兩段可變長度，自動抽取器只抓到第一段）'),
+        153: ('Game_RoundSettleReport', '回合結算回報（sub_50E705：取地圖 owner → sub_4E1292 找第一個 uid!=0 的玩家 → u8(this+45900) + u8 + u8 sub_44525F(+20)）'),
+        277: ('Shop_LeaveRequest', '離開商店（sub_589D78，空負載直接送出；呼叫端 sub_52B00A：sub_5CDBD9(65) 為假即送，否則僅在 sub_5D9366 取得空字串時送）'),
+        283: ('Shop_SellItem', '商店賣出道具（sub_58BFE0：SureToSellThis 確認框 → u32 charId(char+8) + u32 itemIdx；先驗 sellPrice/2 + fee <= 上限，超過則 CantSellOverLucci 而不送包）'),
+        297: ('Chat_WhisperFail', '密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg）'),
+        303: ('Room_EventTooltipAction', '活動提示框動作（CStage::sub_4BB107：u8 n + n×u8；字串 GlobalUI/Glob_EventToolTip / BuyItem / BuyItemPeriodChanger）'),
+        307: ('Gachapon_DrawRequest', '轉蛋機抽獎請求（CGachaponDlg::sub_5C3330：u32；字串 GachaponCouponNotFound / ItemBagLimitOver）'),
+        312: ('Basket_OpenLottery', '抽獎籃開獎（sub_5C1CBD：u8 + u32×4；字串 BasketDlgBreakingEgg / BasketDlgBagIsFull / BasketDlgNoHaveHammer / BasketDlgNoHaveBasket）'),
+        315: ('Basket_CloseRequest', '抽獎籃關閉請求（sub_5BF4F8：u32 + u8(this+172)）'),
+        322: ('Chat_BuddyNameSearch', '好友名稱搜尋（CChatStage::sub_4B0A63：兩個 str；字串 NoSearchResult / DbErrOrNotExistId）'),
+        326: ('UserMarket_UseTicket', '拍賣中心使用交易券（sub_5753E3：u32 charId + u32；字串 UMConfirmUseMarketTicket / UserMarketTicket / GoToShopToBuy）'),
+        327: ('UserMarket_StopSelling', '拍賣中心下架（sub_56EE29：UMConfirmStopSelling 確認後送 u32）'),
+        330: ('UserMarket_BuyItem', '拍賣中心購買（sub_577C7E：u32；失敗字串 UMErrNotEnoughLucci）'),
         0: ('Handshake_ClientHello', 'TCP 握手：用戶端資源/版本雜湊（4×u32，sub_5A1E40）'),
         2: ('Handshake_Phase2', '連線階段封包 2（sub_5D8BD8）'),
         3: ('NewUser_CheckId', '新手註冊視窗檢查帳號 ID（str accountId [+ u8]，CNewUserDlg::sub_498367 / sub_496AA6；NotValidID2 / ErrWrongId）'),
@@ -37,7 +63,11 @@ NAMES = {
         64: ('Lobby_RoomPageReq', 'CLobbyStage OnEnter（sub_4C99DC → sub_4A48F2）請求同房間 channel 目錄分頁（u16 startRoomNo，0=從頭 → S→C 82 × N，每頁 50 房 [start, start+50)，各 (world, channel) 擁有獨立 room_no 空間）'),
         67: ('Lobby_QuickJoin', '大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4）'),
         70: ('UserInfo_Request', '查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult）'),
-        71: ('User_WhereIs', '查詢好友/玩家所在位置（u8，sub_4A63C9 → S→C 71）'),
+        71: ('User_WhereIs', '查詢玩家所在位置（sub_4A63C9 → S→C 71）。【已修正】sub_4A63C9 簽名為 '
+                            'void __stdcall sub_4A63C9(int a1)，直接以 CSendPacketBase::sub_695630 寫入 a1，'
+                            '並非「localAccountIdx」。三個呼叫端：CSelectUserDlg（選角對話框，索引經 sub_5D949D '
+                            '驗證範圍）、以及兩處僅在 sub_59DBD9()==128（頻道模式）時才發送的分支。因此此 u8 '
+                            '欄位只在頻道模式 128 存在，語意為「選取的目標索引」，確切對應關係尚未確立。'),
         72: ('Chat_MegaphoneColor', '彩色喇叭（u8 1..5 喇叭種類, u8 15=喇叭道具類型, str msg，sub_4A3E36；無庫存彈 CNoSpeakerDlg）'),
         75: ('Room_CreateDialog', '一般大廳建房對話框 CCreateDlg 送出（CNormalLobbyStrategy::sub_4CD379：str title, str password, u8 mode, u8 nLocal × u8 charOr12, u8 f2002, u32 mapGroup → S→C 79；非房長建房是 C→S 81）'),
         76: ('Lobby_JoinRoom', '加入房間（sub_4C4D93 無密碼房：u16 roomNo, u32 roomId, [u8 if mode==128]；sub_4C7D37 密碼對話框 CSessionPasswdDlg：u16 roomNo, u32 roomId, [u8 if mode==128], str password, u8 nAcc × u8 charOr12 → S→C 80）'),
@@ -84,10 +114,13 @@ NAMES = {
         96: ('Practice_StartOrSlotCfg', '練習模式準備室設定/開始（CPrepareStagePractice::sub_4D0627：u8 idx(按鈕 3600/3700 系列), u8 isRandom；僅在場 ≤2 人時發送）'),
         148: ('Game_SyncErrorReport', '對局狀態校驗失敗/不同步回報（sub_4EAB99：u8 slot(255=-1 自己), u32 uid(j[141+slot] 或自己 UID), u8 code；例如 S→C 138 kind>10 報 code=1、S→C 140 sub_4E7716 失敗報 code=2；與 S→C 148 擊殺面板完全不同）'),
         150: ('Room_GameStartAck', '準備室開局確認（空負載，CPrepareStage::sub_4D2D9E → sub_4D18B3）'),
-        265: ('Challenge265_Internal', '內部觸發'),
         276: ('Sync_RequestFxstock', 'S→C 16 中 fxstock.ini 版本不符或缺檔時請求下發（空負載，sub_594353 → S→C 193）'),
         278: ('Sync_RequestStringtable', 'S→C 16 中 stringtable.ini 版本不符或缺檔時請求下發（空負載，sub_59449A → S→C 200）'),
         281: ('Sync_RequestPackagemap', 'S→C 16 中 packagemap.ini 版本不符或缺檔時請求下發（空負載，sub_5943FB → S→C 210）'),
+        296: ('Lobby_InitPull296', '大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。'
+              'CSendPacket(296) 後直接 sub_57B757，中間無任何 writer，故負載為空；不期待 S→C 回應，伺服器僅記錄。'),
+        301: ('Lobby_ChannelInfoPull', '大廳頻道資訊拉取（CLobbyStage::sub_4C99DC，位於 sub_5CDBF2(1) 功能閘門之後）。'
+              '同樣是 CSendPacket(301) 後直接 sub_57B757，負載為空；後續由客戶端本地的 LoadingChannelInfo 流程接手，伺服器僅記錄。'),
         320: ('Challenge265_Reply', '回覆 S→C 265（u32, str, u32，sub_4BB408）'),
         329: ('UserMarket_ExchangeLucci', '拍賣中心兌換 Lucci 遊戲幣（u8 type, u32 amount；CUserMarketStage::sub_573F64 彈出 CChangeLucciDlg 後 atol 送出）'),
         333: ('Challenge284_Reply', '回覆 S→C 284（u32，sub_4BAE58）'),
@@ -127,7 +160,13 @@ NAMES = {
         60: ('Login_Extra_60', '登入階段額外資訊（u32, str）'),
         61: ('Login_Extra_61', '登入階段通知（無負載）'),
         70: ('PUserInfoResult', '玩家個人資訊查詢結果（CPacket 模板，~130 欄位）'),
-        71: ('User_WhereIsResult', '玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, u8 state(1=LoginServer2, 2=ShopServer2, 3=ChannelWaitRoom, 4=GameNow, 5=Exchange, 6=Practice), u32, str, u16, str）'),
+        71: ('User_WhereIsResult', '玩家位置查詢結果（sub_4ACB63：u8 found；若 found!=0 續讀 str nick, '
+                                  'u8 state, u32, str, i16 where, str）。【已修正】state 實際為 switch(v5) 的 '
+                                  'case 1 / 10 / 11，非先前記載的 1..6：case 1 → "LoggedToLoginServer2"；'
+                                  'case 11 → "LoggedToBnBShopServer2"；case 10 且 where==-1 → '
+                                  '"UsingChannelWaitRoom"（在頻道等待室大廳）；case 10 且 where==-2 → '
+                                  '"UsingGameNow"。where（i16，sub_697510）為 -1 表等待室大廳，其他值配合 '
+                                  'state 10 表房間號。'),
         75: ('Channel_HashRequest', '要求客戶端回報本地 channel2 版本（CStage::sub_4B94A6：sub_5D9F0B 讀取玩家/會話資訊後自動送 C→S 9(u32 localHash)）'),
         76: ('Channel_ListReply', 'C→S 9 的回應（CStage::sub_4B945F：u32 hashEcho 必須等於 sub_5D3C81() 收包當下值（+48140 僅在 sub_5D3BFC 重算，S→C 10 寫檔不改它，故應原樣 echo C→S 9 的值），相符才呼叫 sub_5D42CF 讀 u8 hasUpdate [+ smartstream] 並 sub_5D82C4）'),
         78: ('Lobby_UserList', '頻道在線玩家名單（sub_5935DC：u32 count(≤12) × {u8 pageSlot(0..11), u32 uid, str nick}；回應 C→S 80 自 startUserIdx 起最多 12 人及 C→S 78 離房回大廳；與 S→C 16 尾段共用格式；固定 12×28B 陣列，count>12 或 pageSlot≥12 會越界寫入；僅同 (world, channel)）'),
@@ -138,6 +177,7 @@ NAMES = {
         85: ('Lobby_RoomMaskedUpdate', '大廳房間遮罩更新（CLobbyStage::sub_4C3ED0 → sub_4C32E4：u16 roomNo, u32 roomId, u8 mask；嚴格依 01(started:u8)→02(mapId:u16,mapGroup:u32)→04(mode:u8)→08(f2002:u8)→20(hasPwd:u8)→10(title:str)→40(f39:u8)→80(title:str,hasPwd:u8,curPlayers:u8,zero:u8) 順序讀取）'),
         86: ('Lobby_RoomRemove', '大廳房間移除（sub_4C2722 → sub_4C20E9：u16 roomNo, u32 roomId；roomId 相符才清空目錄 inUse 旗標；注意與 C→S 86 準備室按鈕不同）'),
         83: ('Room_DetailInfoResult', '房間詳細資訊彈窗（CLobbyStage::sub_4C3DEB → CNormalLobbyStrategy::sub_4CD139：u8 ok，0=NotValidRoomInfo；1 → N×{u8 present [+ u8 slot, str nick, u16, u8, u8]} + u32，其中 N = sub_59DC63() ? 3 : 8，即頻道模式 44..70 為 3 槽，其餘（如 43/71）為 8 槽）'),
+        88: ('Room_SetTeamColorResult', '準備室換隊/服裝色的結果（sub_4C4B28，CLobbyStage；C→S 88 的回應）：u8 code，0=無事，1=成功，2/3/4/6/7 為失敗原因（對應字串 NoEmptySlot / DontHaveTMItemCreate / CantCreateRoom 等，走 sub_5CFDA3 彈窗）。整支沒有第二次 reader，故負載恰為 1 byte。'),
         93: ('Room_InfoChanged', '準備室房名/密碼/模式變更（CPrepareStage::sub_4DA6E0 → sub_4D6BC2：str title, str pwd, u8 mode, u8 f2002；RoomInfoChanged）'),
         102: ('Session_SlotFullState', '槽位成員完整狀態（CSlotStage::sub_4B89E4 = CSetPlayerOnPreparePacket；CChatStage 覆寫為好友名單 Buddy_List；CLobbyStage 覆寫 vtbl+328）'),
         103: ('Session_MemberDelta', '成員進出/更新（CPrepareStage::sub_4D4154 ← CSessionStage::sub_4B789B 讀 i8 slot(<0 離開), u32 uid, u8 banFlag，再讀 u16, u8 slot|0x80；CChatStage 覆寫為好友狀態更新 Buddy_Update）'),
@@ -158,7 +198,10 @@ NAMES = {
         158: ('Game_PlayerDeath', '角色真正死亡/變幽靈（CGameStage::sub_4F13F5 → sub_4E0C44 → CGOBomber::sub_44A253：u8 slot；全程式唯一將 player+50416 設為 1 死亡旗標之路徑！設 anim 43、計算幽靈復活需求 sub_5857C6/(rand()%2+2)、sub_444A39(p,1) 停用碰撞，並在生存模式 dword_929D68!=0 時觸發 RebirthToGhost UI 事件；一般戳破水球流程為先收 S→C 144 act=4 噴裝/記擊殺，再收 158 真正死亡）'),
         116: ('Room_ChiefAbuseWarning', '濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay）'),
         117: ('Room_KickNoChief', '無房主導致離開房間（無負載；BanCauseNoChief）'),
-        118: ('Ladder_MatchWait', '天梯配對等待（無負載，sub_4D62E7；LadderWait）'),
+        118: ('Ladder_MatchWait', '天梯配對等待（無負載）。【已修正】原以 sub_4D62E7 作為 handler 不正確：'
+                                '該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的'
+                                '本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderWait"。'
+                                '字串本身佐證了語意，但真正的 S→C 118 接收點尚未定位。'),
         119: ('Ladder_MatchCancel', '天梯配對取消（無負載，sub_4D639F；LadderCancel）'),
         120: ('Event_BonusRates', '活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom）'),
         124: ('Room_StartCheckFail', '開局檢查失敗（u8 code，sub_4D645F；InvalidTMItem / InvalidGachapon / InvalidLucci / InvalidGrade）'),
@@ -205,7 +248,7 @@ NAMES = {
         257: ('UserMarket_Dialog_257', '拍賣中心對話框廣播'),
         260: ('Stage_Virt300', 'Stage 虛擬槽 +300（u8）'),
         265: ('Challenge_265', '伺服器挑戰（u32, str, u32 → 客戶端自動回 C→S 320）'),
-        268: ('Packet_268', 'sub_4B9E20'),
+        268: ('Packet_268_CountedU32Triples', '計數型三元組封包（u8 count，count×{u32,u32,u32}，sub_4B9E20 → sub_5832DB）'),
         278: ('UserMarket_ItemExpiredNotice', '拍賣物品到期通知（CLobbyStage::sub_4C5863：str accountOrNick, u32, u32…；UMItemExpired1 / UMItemExpired2；CShopStageNew/CUserMarketStage::sub_539A17；注意 stringtable 下發是 S→C 200，非 278）'),
         281: ('Empty_Notify_281', '空通知（sub_4B8F3F）'),
         284: ('Challenge_284', '伺服器挑戰（無負載 → 客戶端自動回 C→S 333）'),
@@ -215,12 +258,26 @@ NAMES = {
 
 
 def clean_conds(conds):
+    """Strip the negation wrapper from an extractor condition WITHOUT losing the negation.
+
+    s2c_extractor labels the false edge of every branch as `!(<pred>)` and the true edge as
+    `<pred>`, so 4,061 of the 4,667 raw conditions are negated. This used to do `c[1:-1]`,
+    which drops `!` and the closing paren but keeps the opening one, turning
+    `!(f#2(u8)<=0)` into `(f#2(u8)<=0)` -- an unbalanced string whose remaining operator is
+    the *inverse* of the branch it describes. `render_spec.py` printed it verbatim and
+    `bnb_inspect._eval_cond` matched the bare `<=` in it, so a field gated by `field>0` was
+    skipped whenever the field was 0. Keep the negation and mark it, rather than dropping it:
+    `!` is information, and `not(expr)` is still parseable by the existing evaluator.
+    """
     out = []
     for c in conds or []:
         if not isinstance(c, str):
             continue
         if c.startswith('!') and len(c) > 1:
-            c = c[1:-1] if c[1] == '(' and c[-1] == ')' else c[1:]
+            inner = c[1:]
+            if inner.startswith('(') and inner.endswith(')'):
+                inner = inner[1:-1]
+            c = f'not({inner})'
         if 'f#' in c or c.startswith('Feat(') or c.startswith('Region(') or 'LOOP' in c:
             out.append(c)
     return list(dict.fromkeys(out))
@@ -408,7 +465,12 @@ def main():
     for fa_hex, fobj in c2s_raw.items():
         fa = int(fa_hex, 16)
         for pk_key, p in fobj['packets'].items():
-            if not p['sent'] and not p['writes']:
+            # `writes` only records *recognised* writer calls. A packet built entirely from
+            # inline byte stores (sub_4E8BEA / sub_4E8C5B queue the payload into a caller-owned
+            # buffer, then a helper sends it) has writes==[] while still being a real opcode.
+            # Dropping those silently deleted C->S 111 from every rebuild even though
+            # VERIFIED_LAYOUTS still cited 0x4E8BEA. Keep anything we can name or verify.
+            if not p['sent'] and not p['writes'] and op not in NAMES['C2S']:
                 continue
             op = p['op']
             proto = p['proto']
@@ -538,6 +600,176 @@ def main():
                 'stages': sorted(stgs), 'variants': [{'fields': [], 'stages': sorted(stgs)}]
             })
 
+    # C->S 0 opens a fixed bootstrap round whose four packets are NOT dispatched through a
+    # stage switch: sub_5A1E40 drains them in a straight-line sub_5D80FF / sub_. It is the only
+    # consumer for 189 -> 2 -> 1 -> 53, so s2c_extractor (which walks switch tables) never sees
+    # them, and every rebuild dropped op 53 entirely while keeping ops 1/2 only because they
+    # happen to collide with UDP opcodes 1/2.
+    S2C_BOOTSTRAP_CHAIN = {
+        # op: (handler, layout, note)
+        2: ('0x5D00B9', ['u8 hasUpdate', 'if hasUpdate!=0: smartstream(csysstr.ssd inner payload)'],
+            'csysstr 系統字串表。sub_5D00B9：sub_6974B0 讀 u8 hasUpdate，非 0 時 sub_697660 讀 smartstream。'),
+        1: ('0x5D7E8E', ['u8 hasUpdate', 'if hasUpdate!=0: smartstream(multisvr.ssd inner payload)'],
+            'multisvr 伺服器群組清單。sub_5D7E8E：同樣 u8 hasUpdate + smartstream，並以 sub_6989C0 落檔 multisvr.ssd / multisvrn.ssd。'),
+        53: ('0x5C8BE3', ['u8 hasUpdate', 'if hasUpdate!=0: smartstream(filterstr.ssd inner payload)'],
+             'filterstr 禁語過濾表。sub_5C8BE3：u8 hasUpdate + smartstream，交 sub_5C89D7 解析。'),
+    }
+    for op_num, (fn, fields, note) in S2C_BOOTSTRAP_CHAIN.items():
+        name, desc = NAMES['S2C'].get(op_num, (f'TCP_S2C_{op_num}', ''))
+        existing = [e for e in ops[op_num]['s2c'] if e['proto'] == 'TCP']
+        if existing:
+            for e in existing:
+                e['name'], e['desc'] = name, desc or e['desc']
+        else:
+            ops[op_num]['s2c'].append({
+                'proto': 'TCP', 'name': name, 'desc': desc, 'stages': ['CStage'],
+                'variants': [{'fields': [], 'stages': ['CStage'], 'entry': fn}],
+            })
+        for e in ops[op_num]['s2c']:
+            if e['proto'] == 'TCP':
+                e['verified_layout'] = {'func': fn, 'fields': fields, 'note': note}
+                # The auto extractor produced NO variant for these (they are not reached
+                # through a stage switch), so bnb_inspect would have nothing to walk and
+                # would fall back to dumping the payload. Give it the concrete shape the
+                # handler reads: one u8, then an optional smartstream that is only present
+                # when that u8 is non-zero (sub_6974B0 / sub_697660).
+                if not any((v.get('fields') or []) for v in e.get('variants', [])):
+                    e['variants'] = [{
+                        'fields': [
+                            {'idx': 1, 'type': 'u8', 'detail': 'hasUpdate: 1 = 續接 smartstream'},
+                            {'idx': 2, 'type': 'smartstream', 'detail': '僅 hasUpdate==1 時存在'},
+                        ],
+                        'stages': ['CStage'], 'entry': fn,
+                    }]
+    for e in ops[88]['s2c']:
+        if e['proto'] == 'TCP':
+            e['name'], e['desc'] = NAMES['S2C'][88]
+            e['verified_layout'] = {'func': '0x4C4B28', 'fields': ['u8 code'],
+                                    'note': 'CLobbyStage::sub_4C4B28 只呼叫一次 sub_6974B0，其後全為 code 分支。'}
+            # The extractor's `entry` for 88 comes from the dispatch slot and resolves to
+            # CDialogWnd::sub_6A0780 -- UI code, not a handler. The reader is sub_4C4B28, so
+            # pin the entry to it unconditionally (a stale 0x6A0780 is exactly what
+            # test_documented_s2c_entries_point_at_packet_handlers_not_ui_helpers catches).
+            if not any((v.get('fields') or []) for v in e.get('variants', [])):
+                e['variants'] = [{'fields': [{'idx': 1, 'type': 'u8', 'detail': 'code'}],
+                                  'stages': ['CLobbyStage'], 'entry': '0x4C4B28'}]
+            for v in e['variants']:
+                v['entry'] = '0x4C4B28'
+
+    # ── Hand-audited content that no extractor can derive ──────────────────────────────
+    # Everything below used to live ONLY in protocol/opcodes.json. Each rebuild silently
+    # reverted it, and nothing failed: the four wire tests that read these fields went red
+    # only because a full rebuild was finally run against the committed file. Sourcing them
+    # here is what makes the JSON reproducible instead of merely committed.
+    S2C_MANUAL_FIELDS = {
+        0: {'variants': [[{'idx': 1, 'type': 'u16', 'pc': '0x52A25F'},
+                          {'idx': 2, 'type': 'u16', 'pc': '0x52A266'},
+                          {'idx': 3, 'type': 'u32', 'pc': '0x52A26D'},
+                          {'idx': 4, 'type': 'str', 'pc': '0x52A27A', 'detail': " args=['&pkt[frame-40]']"},
+                          {'idx': 5, 'type': 'u8', 'pc': '0x52A281'}]],
+            'desc': '基底槽 +180 / UDP 遊戲同步 0【低信度】此為「虛擬槽」條目：op 0 在 S→C 主要由 UDP 遊戲同步使用，TCP 側是否真有 5 欄位負載未經證實；原 entry 0x69E5F0 經查為 std::map 查找（紅黑樹遍歷），非封包處理函式，已移除。'},
+        17: {'desc': '切換至 stage 16（無負載）。【已修正】原引用 sub_4B96E5 有誤：該函式本體僅一行 return sub_5AAA5C(dword_929D6C, 16)，是呼叫端的 stage 切換動作，並非封包處理函式；真正的 S→C 17 接收點尚未定位。'},
+        48: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x529E8D'}],
+                          [{'idx': 1, 'type': 'u8', 'pc': '0x529E8D'}, {'idx': 2, 'type': 'u8'},
+                           {'idx': 3, 'type': 'u32'}, {'idx': 4, 'type': 'u32'}, {'idx': 5, 'type': 'u16'}]],
+             'var_stages': 'CShopStage_TCP'},
+        81: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x4C4658'}]],
+             'var_stages': 'CLobbyStage_TCP', 'var_entry': '0x4C4635',
+             'desc': '進房裝備/等級檢查結果（u8 code；0 成功切 stage=12；DontHaveTMItemJoin / InvalidGachapon / InvalidLucci / InvalidGrade）。【RE】handler 為 sub_4C4635，開頭即 `sub_6974B0(*(a2+116))` 讀單一 u8 錯誤碼（sub_6974B0 為 u8 讀取器，回傳 char），非 0 時依碼帶出對應 CSystemString。錯誤碼名稱序列 InvalidGrade/InvalidLucci/InvalidGachapon/DontHaveTMItemJoin 已於 CA.exe 二進位中以連續字串表形式確認。模擬器目前不送出此封包（無 TM 道具/轉蛋等前置條件）。'},
+        103: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x4B78B4'}, {'idx': 2, 'type': 'u32', 'pc': '0x4B78BD'},
+                            {'idx': 3, 'type': 'u8', 'pc': '0x4B78C7'}],
+                           [{'idx': 1, 'type': 'u8', 'pc': '0x536611'}, {'idx': 2, 'type': 'u32', 'pc': '0x53661A'}],
+                           [{'idx': 1, 'type': 'u8', 'pc': '0x4B789B'}, {'idx': 2, 'type': 'u32'},
+                            {'idx': 3, 'type': 'u8'}, {'idx': 4, 'type': 'u16', 'pc': '0x4D4154'},
+                            {'idx': 5, 'type': 'u8'}]],
+              'var_stages': ['CSessionStage_TCP/CSlotStage_TCP', 'CShopStageNew_TCP', 'CPrepareStage_TCP'],
+              # variant 3 has no entry: its reader lives in CPrepareStage and was never pinned
+              # to a dispatcher slot, so leaving it absent keeps that gap visible.
+              'var_entries': ['0x40277A', '0x43827E', None]},
+        109: {'variants': [[{'idx': 1, 'type': 'u16', 'pc': '0x4B20FD'}, {'idx': 2, 'type': 'u32'}]],
+              'var_stages': 'CChattingStage_TCP/CPrepareStage_TCP', 'var_entry': '0x43827E'},
+        119: {'desc': '天梯配對取消（無負載）。【已修正】原以 sub_4D639F 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderCancel"。字串本身佐證了語意，但真正的 S→C 119 接收點尚未定位。'},
+        166: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x4F59E4'}, {'idx': 2, 'type': 'u32'}],
+                           [{'idx': 1, 'type': 'u8'}, {'idx': 2, 'type': 'u32'}, {'idx': 3, 'type': 'u16'},
+                            {'idx': 4, 'type': 'raw'}],
+                           [{'idx': 1, 'type': 'u8'}, {'idx': 2, 'type': 'u32'}, {'idx': 3, 'type': 'u16'},
+                            {'idx': 4, 'type': 'u8'}]],
+               'var_stages': 'CGameStage_TCP'},
+        213: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x4BC34D'}, {'idx': 2, 'type': 'u8', 'pc': '0x4BC357'},
+                            {'idx': 3, 'type': 'str', 'pc': '0x4BC37F', 'detail': " args=['&pkt[frame-40]']",
+                             'conds': ['f#1(u8)!=0']}]],
+              'var_stages': 'CStage_TCP', 'var_entry': '0x4BC337',
+              # conds is written here, not taken from the extractor: the committed JSON had
+              # "(f#1(u8)==0" -- an unbalanced string *and* the inverted predicate. sub_4BC337
+              # reads the string only inside `if (v1 != 0)`, so != is what the code says.
+              'desc': 'Stage 虛擬槽 +240【已修正】原 entry 0x69FEE0 實為 CDialogWnd::possible_ctor_or_dtor（UI 建構子），非封包 handler；改為欄位位址 0x4BC34D 所屬的 CStage::sub_4BC337。'},
+        268: {'variants': [[{'idx': 1, 'type': 'u8', 'detail': 'count'},
+                            {'idx': 2, 'type': 'u32*3', 'detail': 'count 個 {u32,u32,u32}，共 12B/項'}]],
+              'var_stages': 'CStage',
+              'desc': '可變長度清單：u8 count，接著 count 個 {u32 a, u32 b, u32 c}。【已修正】原僅標註 sub_4B9E20，實測該函式以 sub_6974B0 讀 u8 count，再迴圈呼叫 sub_5832DB；後者以 sub_697580 讀 u32 定項數，每項再讀 3 個 u32（共 12 位元組），逐項餵給 sub_582E93。故此封包並非無負載。'},
+        281: {'desc': '空通知（無負載）。【已修正】原引用的 sub_4B8F3F 實為 C→S 332 的發送端：CSendPacket::possible_ctor_or_dtor_3(v1, 332) 建構 opcode 332，負載由 sub_4B8B1B 決定（依 sub_5CDBD9(flag) 回傳 163/1/36/22/13/4/0 之一）。該函式不是 S→C 281 的接收點，原歸屬有誤。'},
+    }
+    # `entry` for these came from a field address, not from a dispatcher: the code we point at
+    # is the *reader* location, and the function containing it is not necessarily a handler
+    # (op 0's 0x69E5F0 turned out to be std::map lookup). Marking them keeps the doubt visible
+    # instead of letting a field address read as a verified dispatch target.
+    ENTRY_UNVERIFIED = {0, 17, 118, 119}
+    for op_num in ENTRY_UNVERIFIED:
+        for e in ops[op_num]['s2c']:
+            if e['proto'] == 'TCP':
+                for v in e.get('variants', []):
+                    v['entry_unverified'] = True
+    for op_num, spec in S2C_MANUAL_FIELDS.items():
+        for e in ops[op_num]['s2c']:
+            if e['proto'] != 'TCP':
+                continue
+            if 'desc' in spec:
+                e['desc'] = spec['desc']
+            if 'variants' in spec:
+                stages = spec.get('var_stages', 'CStage_TCP')
+                stg = stages if isinstance(stages, list) else [stages]
+                e['variants'] = [{'fields': f, 'stages': (stg[i] if len(stg) > i else stg[-1]).split('/')}
+                                 for i, f in enumerate(spec['variants'])]
+                if spec.get('var_entry'):
+                    e['variants'][0]['entry'] = spec['var_entry']
+                for vi, ve in enumerate(spec.get('var_entries', [])):
+                    if ve and vi < len(e['variants']):
+                        e['variants'][vi]['entry'] = ve
+                if op_num in ENTRY_UNVERIFIED:
+                    for v in e['variants']:
+                        v['entry_unverified'] = True
+
+    C2S_MANUAL_FIELDS = {
+        13: {'payload_note': 'sub_4C1944 is a pure CSendPacket site (ctor 13 -> sub_57B757); '
+                             'the peer reads no fields.'},
+        150: {'payload_note': 'sub_4D2D9E calls CStage::sub_4B8F0E + sub_4879BC without reading '
+                              'the payload; empty by design.'},
+        111: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x4E8BEA'}, {'idx': 2, 'type': 'u8'},
+                            {'idx': 3, 'type': 'u8'}]], 'var_stages': 'CGameStage_TCP'},
+        112: {'variants': [[{'idx': 1, 'type': 'u8', 'pc': '0x4E8C5B'}, {'idx': 2, 'type': 'u8'},
+                            {'idx': 3, 'type': 'u8'}]], 'var_stages': 'CGameStage_TCP'},
+    }
+    for op_num, spec in C2S_MANUAL_FIELDS.items():
+        for e in ops[op_num]['c2s']:
+            if e['proto'] != 'TCP':
+                continue
+            if 'payload_note' in spec:
+                e['payload_note'] = spec['payload_note']
+            if 'variants' in spec:
+                e['variants'] = [{'fields': spec['variants'][0], 'stages': [spec['var_stages']]}]
+
+    # Every name in the hand-written tables must end up in the output. The reverse used to be
+    # untested: 296/301/268 were renamed straight into protocol/opcodes.json by hand, so the
+    # next full rebuild reverted them to placeholders with no error anywhere.
+    emitted = set()
+    for obj in ops.values():
+        for side in ('c2s', 's2c'):
+            emitted.update(e['name'] for e in obj[side])
+    orphans = [(side, n) for side in ('C2S', 'S2C') for n in NAMES[side].values() for _ in [0]
+               if n[0] not in emitted]
+    if orphans:
+        raise SystemExit('NAMES entries that never reach the output: ' + repr(orphans))
+
     # Attach csysstr hints from stage dispatch direct handler calls
     for op_i, obj in ops.items():
         hints = []
@@ -622,8 +854,8 @@ def main():
         # emu_server's echo behaviour, which the S2C 76 round-trip confirms. `func` is omitted
         # rather than pointed at an unrelated function.
         ('C2S', 9): {'fields': ['u32 localChannelAdler32'],
-                     'note': 'receiver unlocated in this dump; field shape confirmed by the '
-                             'S2C 76 hashEcho round-trip, not by a decompiled reader'},
+                     'note': 'receiver not located in this dump; the single u32 is the client '
+                             'sender shape, confirmed by the S2C 76 hashEcho round-trip'},
         ('C2S', 14): {'func': '0x5AA9CC', 'fields': ['u32 timeGetTime', 'u32 counter ([*dword_974D8C+24])'],
                       'note': '4B short form (single u32) also occurs; 8B full heartbeat marks end of the client batch that processed a stage-switch packet.'},
         ('C2S', 40): {'func': '0x56DBA5/0x4A29A1', 'fields': ['u8 zero'],
@@ -764,7 +996,12 @@ def main():
             'note': 'Normal chat packs "nick : message" into the single first str.'},
         ('S2C', 24): {'func': '0x4AE106', 'fields': ['u8 code', 'if code==0: str nick (NotInSameChannel)']},
         ('S2C', 48): {'func': '0x529E8D', 'fields': ['u8 ok', 'if ok==1: u8 f, u32 arg, u32 ipLE(inet_aton), u16 port']},
-        ('S2C', 71): {'func': '0x4ACB63', 'fields': ['u8 found', 'if found!=0: str nick, u8 state(1..6), u32 f, str s1, u16 portOrCh, str s2']},
+        ('S2C', 71): {'func': '0x4ACB63',
+                      # state enum read off sub_4ACB63: 1 and 11 are the two server-login states,
+                      # 10 is the channel wait room and is exactly the case that carries where==-1.
+                      'fields': ['u8 found', 'if found!=0: str nick, u8 state{1,10,11}, u32 f, str s1, i16 where, str s2'],
+                      'state_enum': {'1': 'LoggedToLoginServer2', '10': 'UsingChannelWaitRoom(where==-1)',
+                                     '11': 'LoggedToBnBShopServer2'}},
         ('S2C', 50): {'func': '0x4A27CB', 'fields': ['until EOF: {u32 mapId, u8 flags[15]}']},
         ('S2C', 76): {'func': '0x4B945F', 'fields': [
             'u32 hashEcho (== client local channel2 Adler32 at RX time)',
@@ -905,10 +1142,11 @@ def main():
         ('C2S', 71): {'func': '0x4A63C9', 'sites': ['0x4A63C9'],
                       'fields': ['u8 a1  (僅頻道模式 128；sub_695630 直接寫入)'],
                       'callers': ['CSelectUserDlg (line 199359)', 'channel-mode branch (line 197226)', 'line 176114'],
-                      'note': 'Sender only: sub_4A63C9 constructs CSendPacket(71) and writes one scalar via sub_695630. No dispatch branch found for op 71.'},
+                      },
         ('S2C', 268): {'func': '0x4B9E20', 'helper': '0x5832DB',
                        'fields': ['u8 count', 'count x {u32 a, u32 b, u32 c}'],
-                       'note': 'sub_4B9E20 reads u8 count (sub_6974B0), then loops count times through sub_5832DB, which reads three u32s (sub_697580) and appends them.'},
+                       'note': 'sub_4B9E20 reads u8 count (sub_6974B0), then loops count times through '
+                               'sub_5832DB, which reads three u32s (sub_697580) and appends them.'},
         ('S2C', 193): {'func': '0x4B95B0', 'fields': ['smartstream(fxstock.ini LE payload) — NO hasUpdate byte']},
         ('S2C', 200): {'func': '0x4B95F7', 'fields': ['smartstream(stringtable.ini LE payload) — NO hasUpdate byte']},
         ('S2C', 210): {'func': '0x4B966A', 'fields': ['smartstream(packagemap.ini LE payload) — NO hasUpdate byte']},

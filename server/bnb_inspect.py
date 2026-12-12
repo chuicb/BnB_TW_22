@@ -44,6 +44,9 @@ REPO_ROOT = br.REPO_ROOT
 # ===========================================================================
 
 _COND_RE = re.compile(r"f#(\d+)\([^)]*\)\s*(==|!=|<=|>=|<|>)\s*(.+)")
+# consolidate.clean_conds now emits `not(<pred>)` for the false edge of a branch instead of
+# dropping the `!`. Recognise it here, or every negated read would be evaluated backwards.
+_NEG_RE = re.compile(r"^\s*not\((.*)\)\s*$")
 
 
 def _parse_int(tok: str) -> Optional[int]:
@@ -57,6 +60,10 @@ def _parse_int(tok: str) -> Optional[int]:
 
 def _eval_cond(expr: str, values: Dict[int, Any]) -> Optional[bool]:
     """Return True/False if decidable, None if RHS references runtime client memory."""
+    neg = _NEG_RE.match(expr)
+    if neg:
+        inner = _eval_cond(neg.group(1), values)
+        return None if inner is None else (not inner)
     m = _COND_RE.search(expr)
     if not m:
         return None

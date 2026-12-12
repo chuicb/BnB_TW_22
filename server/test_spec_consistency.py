@@ -556,6 +556,111 @@ def _row(label_prefix: str) -> dict:
     raise AssertionError(f"no ENUMERATED_SETS row labelled {label_prefix!r}")
 
 
+class TestHandAuditedFields(unittest.TestCase):
+    """The hand-audited parts of opcodes.json need guards of their own.
+
+    Three of them were carried only by the committed JSON and had no test at all: a mutation
+    pass (revert each fix, rebuild, run the suite) left the suite green for all three. Each
+    test below fails when its fix is reverted, which is the only thing that makes the fix real.
+    """
+
+    def setUp(self):
+        self.ops = json.loads(_read(OPCODES))["opcodes"]
+
+    @staticmethod
+    def _tcp(entry, side):
+        return [e for e in (entry.get(side) or []) if e["proto"] == "TCP"]
+
+    def test_negated_conditions_keep_their_negation(self):
+        """clean_conds turned `!(f#1(u8)==0)` into `(f#1(u8)==0)` -- the inverse predicate.
+
+        4,061 of the 4,667 raw extractor conditions are the false edge of a branch, i.e. they
+        are negated. `c[1:-1]` dropped the `!` and the closing paren, so the spec printed a
+        predicate with the wrong operator and bnb_inspect evaluated it backwards. The negation
+        must survive the rewrite; where the fix landed, no field may carry a bare open paren.
+        """
+        doc = json.loads(_read(OPCODES))
+        conds = []
+
+        def walk(o):
+            if isinstance(o, dict):
+                for k, v in o.items():
+                    if k == "conds" and isinstance(v, list):
+                        conds.extend(c for c in v if isinstance(c, str))
+                    else:
+                        walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+
+        walk(doc)
+        self.assertGreater(len(conds), 50, f"only found {len(conds)} conditions to check")
+        unbalanced = sorted({c for c in conds if c.count("(") != c.count(")")})
+        self.assertEqual(unbalanced, [],
+                         f"conditions with unbalanced parens (= lost negation): {unbalanced[:5]}")
+        self.assertTrue(any(c.startswith("not(") for c in conds),
+                        "no negated condition survived -- clean_conds is dropping `!` again")
+
+    def test_variant_conditions_are_syntactically_balanced(self):
+        """A `conds` string is a predicate; an unbalanced one cannot be evaluated.
+
+        S->C 213 carried `"(f#1(u8)==0"` -- one unclosed paren *and* the inverse of what
+        sub_4BC337 does (it reads the nick string inside `if (v1 != 0)`). The paren gap is the
+        part that can be checked mechanically, and it is also what made the wrong predicate
+        invisible to a reader skimming the spec.
+        """
+        bad = []
+        for k, entry in self.ops.items():
+            for side in ("c2s", "s2c"):
+                for e in self._tcp(entry, side):
+                    for v in (e.get("variants") or []):
+                        for f in (v.get("fields") or []):
+                            for c in (f.get("conds") or []):
+                                if c.count("(") != c.count(")"):
+                                    bad.append((int(k), side, c))
+        self.assertEqual(bad, [], f"unbalanced conds predicates: {bad}")
+
+    def test_op213_string_is_read_when_the_leading_u8_is_nonzero(self):
+        """sub_4BC337: `v1 = sub_6974B0(a1); if (v1 != 0) { ... sub_698270(a1, v13) ... }`.
+
+        So the str field exists only when the first u8 is non-zero. Pinned exactly, because
+        the predicate is not derivable from the JSON and was inverted once.
+        """
+        e = self._tcp(self.ops["213"], "s2c")[0]
+        conds = [c for v in e["variants"] for f in v["fields"] if f["type"] == "str"
+                 for c in (f.get("conds") or [])]
+        self.assertEqual(conds, ["f#1(u8)!=0"],
+                         f"S->C 213 str guard should be f#1(u8)!=0, got {conds}")
+
+    def test_multivariant_s2c_103_names_the_reader_of_each_variant(self):
+        """Op 103 has three distinct readers in three stages; two of them were never traced.
+
+        The extractor leaves `entry` off a variant it cannot attribute, so the JSON showed
+        three variants with no reader at all. 0x40277A and 0x43827E come from hand tracing;
+        the third variant's reader (CPrepareStage) is still unlocated, and staying absent is
+        the honest outcome for it.
+        """
+        e = self._tcp(self.ops["103"], "s2c")[0]
+        got = [v.get("entry") for v in e["variants"]]
+        self.assertEqual(got, ["0x40277A", "0x43827E", None],
+                         f"S->C 103 variant entries drifted: {got}")
+
+    def test_op71_state_enum_is_the_switch_cases_not_a_guess(self):
+        """sub_4ACB63 switches on the state byte with exactly cases 1, 10 and 11.
+
+        The spec asserted `1=LoginServer2, 2=ShopServer2, ... 6=Practice`, which is a plausible
+        1..6 enum that the binary does not contain. Only 1 ("LoggedToLoginServer2") and 11
+        ("LoggedToBnBShopServer2") exist as strings; state 10 splits on where == -1 / -2 into
+        "UsingChannelWaitRoom" / "UsingGameNow".
+        """
+        desc = self._tcp(self.ops["71"], "s2c")[0]["desc"]
+        for want in ("LoggedToLoginServer2", "LoggedToBnBShopServer2",
+                     "UsingChannelWaitRoom", "UsingGameNow", "case 1 / 10 / 11"):
+            self.assertIn(want, desc, f"S->C 71 desc lost {want!r}")
+        for stale in ("6=Practice", "5=Exchange", "4=GameNow"):
+            self.assertNotIn(stale, desc, f"S->C 71 desc still carries the invented {stale!r}")
+
+
 class TestEnumeratedCodeSets(unittest.TestCase):
     """Every enumerated code set the spec declares must equal what both sides define.
 
@@ -673,6 +778,93 @@ class TestEnumeratedCodeSets(unittest.TestCase):
         self.assertTrue(ts_codes <= set(entry["spec_pairs"]),
                         f"TS emits undefined S->C 80 codes: {sorted(ts_codes)}")
 
+
+class TestGeneratorIsTheOnlySource(unittest.TestCase):
+    """protocol/opcodes.json must be reproducible from tools/re/, not hand-edited.
+
+    History: three separate hand-edits went straight into the JSON and were lost (or about to
+    be lost) by the next rebuild, with nothing failing:
+      * C->S 296 / 301 renamed to Lobby_InitPull296 / Lobby_ChannelInfoPull (commit 06dcd03
+        touched protocol/opcodes.json but not tools/re/consolidate.py).
+      * S->C 268 renamed to Packet_268_CountedU32Triples.
+      * S->C 88 named Room_SetTeamColorResult, which collided with the C->S 88 entry name
+        Room_SetTeamColor and made the two directions indistinguishable by name.
+    These tests read the generator's own tables, so a rename that only lives in the JSON is a
+    failure here instead of a silent regression at the next rebuild.
+    """
+
+    def test_hand_written_name_tables_reach_the_output(self):
+        """Every NAMES[f方向] entry must appear in protocol/opcodes.json.
+
+        consolidate.py now raises on violation; this asserts the same property from the
+        outside so a rebuild is not required to notice.
+        """
+        src = _read(os.path.join(ROOT, "tools", "re", "consolidate.py"))
+        names = json.loads(_read(OPCODES))["opcodes"]
+        emitted = set()
+        for entry in names.values():
+            for side in ("c2s", "s2c"):
+                emitted.update(e["name"] for e in (entry.get(side) or []))
+        # Only the literal string pairs of the two dicts, in declaration order.
+        want = []
+        for block in ("'C2S': {", "'S2C': {"):
+            i = src.find(block)
+            self.assertGreater(i, 0, f"cannot find {block} in consolidate.py")
+            j = src.find("\n    },", i)
+            body = src[i:j]
+            # Only `N: ('Name', '...')` -- a bare '0x...' string is a handler address in
+            # VERIFIED_LAYOUTS-style tables, not an opcode name.
+            want += re.findall(r"\n\s+\d+: \('([A-Za-z][A-Za-z0-9_]*)',", body)
+        self.assertGreater(len(want), 150, f"parsed only {len(want)} names -- parser is broken")
+        missing = sorted(n for n in want if n not in emitted)
+        self.assertEqual(missing, [],
+                         f"names declared in consolidate.py but absent from opcodes.json: {missing}")
+
+    def test_c2s_and_s2c_never_share_a_name(self):
+        """A shared name destroys the only orientation a reader has for an unnamed opcode."""
+        doc = json.loads(_read(OPCODES))["opcodes"]
+        # TCP only: the UDP names (GameUdp_*) are shared on purpose -- same opcode number,
+        # same layout, opposite direction, so one name is the correct description.
+        c2s = {e["name"] for v in doc.values() for e in (v.get("c2s") or [])
+               if e["proto"] == "TCP"}
+        s2c = {e["name"] for v in doc.values() for e in (v.get("s2c") or [])
+               if e["proto"] == "TCP"}
+        both = sorted(c2s & s2c)
+        self.assertEqual(both, [], f"same TCP name used in both directions: {both}")
+
+    def test_no_name_carries_an_unverified_marker(self):
+        """"_Unverified" in a name reads as a calibrated warning but behaves as a label.
+
+        S->C 88 kept that suffix while its handler was already fully decoded (one u8 code, five
+        branches). Names should state what the opcode is; doubt belongs in `desc`/`verified_layout`.
+        The `_NoPayload` suffix is deliberately NOT checked: it is the generator's established
+        convention for "reaches a handler that reads zero fields", which is a shape statement,
+        not a doubt, and ts/src/protocol/opcodes.ts carries the same strings.
+        """
+        doc = json.loads(_read(OPCODES))["opcodes"]
+        bad = sorted({e["name"] for v in doc.values()
+                      for side in ("c2s", "s2c") for e in (v.get(side) or [])
+                      if "Unverified" in e["name"]})
+        self.assertEqual(bad, [], f"names carrying a doubt marker: {bad}")
+
+    def test_bootstrap_round_is_not_dropped(self):
+        """C->S 0 opens a fixed 189 -> 2 -> 1 -> 53 round with no stage-dispatcher involvement.
+
+        Those four packets are drained by straight-line sub_5D80FF / op-compare calls inside
+        sub_5A1E40, so s2c_extractor (which walks switch tables) never sees them. Op 53 used to
+        disappear from every rebuild. Pin all four, including the handler each one names.
+        """
+        doc = json.loads(_read(OPCODES))["opcodes"]
+        expect = {189: None, 2: "0x5D00B9", 1: "0x5D7E8E", 53: "0x5C8BE3"}
+        for op, fn in expect.items():
+            entries = [e for e in (doc[str(op)].get("s2c") or []) if e["proto"] == "TCP"]
+            self.assertTrue(entries, f"S->C {op} vanished from opcodes.json")
+            if fn:
+                vl = entries[0].get("verified_layout") or {}
+                self.assertEqual(vl.get("func"), fn,
+                                 f"S->C {op} should cite {fn}, cites {vl.get('func')}")
+                self.assertTrue(vl.get("fields"),
+                                f"S->C {op} claims {fn} but documents no fields")
 
 
 if __name__ == "__main__":
