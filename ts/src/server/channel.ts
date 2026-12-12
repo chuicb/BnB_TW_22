@@ -408,24 +408,25 @@ export class ChannelDispatcher implements Dispatcher {
     // One-shot: remove before doing anything else so a replay cannot succeed.
     this.cfg.tickets.delete(key);
 
-    // A nonzero UID came from S->C 4. Do not silently replace it with a new row if an
-    // operator deleted/recreated the account while the transfer was in flight. UID 0 is the
-    // legacy no-S->C-4 simulator path and has no persistent identity to compare yet.
-    if (ticket.uid !== 0 && this.store.get(ticket.account)?.uid !== ticket.uid) {
+    // Verify identity, refresh the account and load cash in one SQLite write transaction.
+    // UID 0 is the legacy simulator path without an S->C 4 identity, not authentication.
+    let snapshot: ReturnType<AccountStore['channelSnapshot']>;
+    try {
+      snapshot = this.store.channelSnapshot(ticket.account, ticket.uid, ticket.nick, Date.now());
+    } catch (error) {
+      this.log(`[${session.peer}] C->S 6 rejected: account snapshot failed: ${String(error)}`);
+      session.close();
+      return;
+    }
+    if (snapshot === null) {
       this.log(`[${session.peer}] C->S 6 rejected: persistent identity changed during transfer`);
       session.close();
       return;
     }
-    const row = this.store.ensure(ticket.account, ticket.nick, Date.now());
-    if (ticket.uid !== 0 && row.uid !== ticket.uid) {
-      this.log(`[${session.peer}] C->S 6 rejected: persistent identity changed during transfer`);
-      session.close();
-      return;
-    }
+    const { row, cash } = snapshot;
     session.uid = row.uid;
     session.account = row.account;
     session.nick = row.nick;
-    const cash = this.store.cashSnapshot(ticket.account);
     session.cashInventoryRevision = cash.revision;
     session.profile = {
       nick: row.nick,
@@ -655,7 +656,7 @@ export class ChannelDispatcher implements Dispatcher {
           return;
         }
         const row = this.store.get(target.account);
-        if (row === null) {
+        if (row === null || row.uid !== target.uid) {
           userInfoAbsent(session);
           return;
         }
@@ -1152,7 +1153,7 @@ export class ChannelDispatcher implements Dispatcher {
         const row = this.store.get(session.account);
         this.log(
           `[${session.peer}] C->S 329 market exchange type=${mtype} amount=${amount} ` +
-            `lucci=${row?.lucci ?? 0} (not hosted)`,
+            `lucci=${row?.uid === session.uid ? row.lucci : 0} (not hosted)`,
         );
         return;
       }

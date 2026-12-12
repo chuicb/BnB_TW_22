@@ -99,13 +99,117 @@ describe('persistent account identity and round rewards', () => {
     db.close();
   }, 20000);
 
+  test('channel snapshot rejects a replacement UID without changing it and loads a coherent profile', () => {
+    const path = join(dir, 'channel-snapshot.sqlite');
+    const db = openDatabase(path);
+    const other = openDatabase(path);
+    const store = new AccountStore(db);
+    const writer = new AccountStore(other);
+    try {
+      const first = store.ensure('account', 'First', 1);
+      writer.setCashItem('account', 91, 3);
+      const snapshot = store.channelSnapshot('account', first.uid, 'First', 2)!;
+      expect(snapshot.row.uid).toBe(first.uid);
+      expect(snapshot.row.last_seen).toBe(2);
+      expect([...snapshot.cash.items]).toEqual([[91, 3]]);
+      expect(snapshot.cash.revision).toBe(writer.cashSnapshot('account').revision);
+      other.run("DELETE FROM accounts WHERE account = 'account'");
+      const replacement = writer.ensure('account', 'Replacement', 3);
+      writer.setCashItem('account', 91, 7);
+      expect(replacement.uid).not.toBe(first.uid);
+      expect(store.channelSnapshot('account', first.uid, 'First', 4)).toBeNull();
+      expect(store.get('account')).toEqual(replacement);
+      expect([...store.cashSnapshot('account').items]).toEqual([[91, 7]]);
+      expect(store.channelSnapshot('missing', first.uid, 'Missing', 4)).toBeNull();
+      expect(store.get('missing')).toBeNull();
+      const legacy = store.channelSnapshot('legacy', 0, 'Legacy', 5)!;
+      expect(legacy.row.account).toBe('legacy');
+      expect(legacy.cash.revision).toBe(0);
+      expect(legacy.cash.items.size).toBe(0);
+    } finally { other.close(); db.close(); }
+  });
+
+  test('a separate SQLite writer cannot change the account inside a channel snapshot', () => {
+    const path = join(dir, 'channel-lock.sqlite');
+    const db = openDatabase(path);
+    const store = new AccountStore(db);
+    try {
+      const first = store.ensure('locked', 'Initial', 1);
+      const script = `import { Database } from 'bun:sqlite';
+        const db = new Database(${JSON.stringify(path)}); db.run('PRAGMA busy_timeout=0');
+        try { db.run("UPDATE accounts SET nick='OtherWriter' WHERE account='locked'"); console.log('updated'); }
+        catch (e) { console.log('busy:' + e.code); } finally { db.close(); }`;
+      const attempt = () => {
+        const p = Bun.spawnSync(['bun', '-e', script], { stdout: 'pipe', stderr: 'pipe' });
+        expect(p.exitCode).toBe(0);
+        return p.stdout.toString().trim();
+      };
+      expect(attempt()).toBe('updated'); // positive control: the second process can write normally
+      const originalGet = store.get.bind(store);
+      let tried = false;
+      store.get = (account) => {
+        if (!tried) {
+          tried = true;
+          expect(attempt()).toMatch(/^busy:SQLITE_BUSY/);
+        }
+        return originalGet(account);
+      };
+      const result = store.channelSnapshot('locked', first.uid, 'Session', 2)!;
+      expect(tried).toBe(true);
+      expect(result.row.uid).toBe(first.uid);
+      expect(result.row.nick).toBe('Session');
+      expect(store.get('locked')?.nick).toBe('Session');
+    } finally { db.close(); }
+  }, 20000);
+
+  test('an identity-changing account trigger rolls the channel snapshot back', () => {
+    const db = openDatabase(':memory:');
+    const store = new AccountStore(db);
+    try {
+      const before = store.ensure('account', 'Original', 1);
+      db.run(`CREATE TRIGGER change_identity AFTER UPDATE OF nick ON accounts
+        BEGIN UPDATE accounts SET uid = uid + 10 WHERE account = NEW.account; END`);
+      expect(() => store.channelSnapshot('account', before.uid, 'NewNick', 2)).toThrow(/identity changed/);
+      expect(store.get('account')).toEqual(before);
+    } finally { db.close(); }
+  });
+
+  test('round rewards require a UID and reject a same-name replacement atomically', () => {
+    const db = openDatabase(':memory:');
+    const store = new AccountStore(db);
+    try {
+      const first = store.ensure('a', 'A', 1);
+      const old = store.ensure('b', 'B', 1);
+      db.run("DELETE FROM accounts WHERE account = 'b'");
+      const replacement = store.ensure('b', 'New', 2);
+      const entry = { roomId: 1, mapId: 298, teamMode: false, outcome: 'ffa:0', winners: [0],
+        rewards: [
+          { account: 'a', uid: first.uid, reward: { won: true, lucciMultiplier: 1 } },
+          { account: 'b', uid: old.uid, reward: { won: false, lucciMultiplier: 1 } },
+        ] };
+      expect(() => store.recordRound(entry)).toThrow(/UID changed/);
+      expect(store.get('a')).toEqual(first);
+      expect(store.get('b')).toEqual(replacement);
+      expect(db.query<{ n: number }, []>('SELECT count(*) AS n FROM round_log').get()!.n).toBe(0);
+      for (const uid of [0, NaN, undefined as unknown as number]) {
+        expect(() => store.recordRound({ ...entry, rewards: [{ ...entry.rewards[0]!, uid }] })).toThrow(/invalid round account UID/);
+        expect(store.get('a')).toEqual(first);
+        expect(db.query<{ n: number }, []>('SELECT count(*) AS n FROM round_log').get()!.n).toBe(0);
+      }
+      const rows = store.recordRound({ ...entry, rewards: [entry.rewards[0]!, { ...entry.rewards[1]!, uid: replacement.uid }] });
+      expect(rows[0]!.wins).toBe(1);
+      expect(rows[1]!.losses).toBe(1);
+      expect(db.query<{ n: number }, []>('SELECT count(*) AS n FROM round_log').get()!.n).toBe(1);
+    } finally { db.close(); }
+  });
+
   test('an audit insert failure leaves every reward unchanged', () => {
     const db = openDatabase(':memory:');
     const store = new AccountStore(db);
-    store.ensure('a', 'A', 1);
+    const { uid } = store.ensure('a', 'A', 1);
     db.run("CREATE TRIGGER fail_round BEFORE INSERT ON round_log BEGIN SELECT RAISE(ABORT, 'injected'); END");
     expect(() => store.recordRound({ roomId: 1, mapId: 298, teamMode: false, outcome: 'ffa:0',
-      winners: [0], rewards: [{ account: 'a', reward: { won: true, lucciMultiplier: 1 } }] })).toThrow(/injected/);
+      winners: [0], rewards: [{ account: 'a', uid, reward: { won: true, lucciMultiplier: 1 } }] })).toThrow(/injected/);
     expect(store.get('a')!.wins).toBe(0);
     expect(db.query<{ n: number }, []>('SELECT count(*) AS n FROM round_log').get()!.n).toBe(0);
     db.close();
@@ -114,11 +218,11 @@ describe('persistent account identity and round rewards', () => {
   test('a missing account rolls back earlier updates and the audit row', () => {
     const db = openDatabase(':memory:');
     const store = new AccountStore(db);
-    store.ensure('a', 'A', 1);
+    const { uid } = store.ensure('a', 'A', 1);
     expect(() => store.recordRound({ roomId: 1, mapId: 298, teamMode: false, outcome: 'ffa:0',
       winners: [0], rewards: [
-        { account: 'a', reward: { won: true, lucciMultiplier: 1 } },
-        { account: 'missing', reward: { won: false, lucciMultiplier: 1 } },
+        { account: 'a', uid, reward: { won: true, lucciMultiplier: 1 } },
+        { account: 'missing', uid: 1002, reward: { won: false, lucciMultiplier: 1 } },
       ] })).toThrow(/no longer exists/);
     expect(store.get('a')!.wins).toBe(0);
     expect(db.query<{ n: number }, []>('SELECT count(*) AS n FROM round_log').get()!.n).toBe(0);

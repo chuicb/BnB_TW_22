@@ -562,6 +562,7 @@ export class BnbServer {
               winners,
               rewards: rewarded.map((m) => ({
                 account: m.session.account,
+                uid: m.session.uid,
                 reward: { won: won(m.slot), lucciMultiplier: LUCCI_MULTIPLIER_NORMAL },
               })),
             });

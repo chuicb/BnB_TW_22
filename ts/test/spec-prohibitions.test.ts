@@ -646,6 +646,35 @@ describe('C->S 142 carried-item scatter ownership', () => {
     expect(guestRow.exp).toBe(20);
   }, 25_000);
 
+  test('round results cannot be applied to a replacement account with the same name', async () => {
+    const messages: string[] = [];
+    const ports = await start((msg) => messages.push(msg));
+    const { chief: chiefClient } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const chief = room.members.get(0)!.session;
+    const guest = room.members.get(1)!.session;
+    const chiefBefore = server!.accountStore.get(chief.account)!;
+    const chiefProfile = { ...chief.profile };
+    const guestProfile = { ...guest.profile };
+    const oldUid = guest.uid;
+    server!.database.run('DELETE FROM accounts WHERE account = ?', [guest.account]);
+    const replacement = server!.accountStore.ensure(guest.account, 'replacement', Date.now());
+    expect(replacement.uid).not.toBe(oldUid);
+    const games = server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, { alive: boolean }> };
+    };
+    games.roundOf(room).players.get(1)!.alive = false;
+    games.finishRound(room, 0);
+    expect(server!.accountStore.get(chief.account)).toEqual(chiefBefore);
+    expect(server!.accountStore.get(guest.account)).toEqual(replacement);
+    expect(chief.profile).toEqual(chiefProfile);
+    expect(guest.profile).toEqual(guestProfile);
+    expect(server!.database.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM round_log').get()!.n).toBe(0);
+    expect(messages.some(msg => msg.includes('round result persistence failed'))).toBe(true);
+    expect(await chiefClient.until(153, ROUND_END_DELAY_MS + 3000).then(() => true, () => false)).toBe(true);
+  }, 25_000);
+
   test('a failed result write rolls back every player and still settles the round', async () => {
     const messages: string[] = [];
     const ports = await start((msg) => messages.push(msg));

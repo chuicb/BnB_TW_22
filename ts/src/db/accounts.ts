@@ -84,43 +84,72 @@ export class AccountStore {
    * reusing IDs after account deletion; it cannot recover IDs deleted before migration.
    */
   ensure(account: string, nick: string, now: number): AccountRow {
-    return this.db.transaction(() => {
-      const existing = this.get(account);
-      if (existing) {
-        this.db.run('UPDATE accounts SET nick = ?, last_seen = ? WHERE account = ?', [nick, now, account]);
-        return this.get(account)!;
-      }
-      const next = this.db.query<{ value: number }, []>(
-        `UPDATE server_sequences SET value = value + 1
-         WHERE name = 'account_uid' AND value < 4294967295 RETURNING value`,
-      ).get();
-      if (next === null) throw new Error('account UID sequence missing or exhausted');
-      this.db.run(
-        `INSERT INTO accounts (account, uid, nick, lucci, last_seen)
-         VALUES (?, ?, ?, ?, ?)`,
-        [account, next.value, nick, STARTING_LUCCI, now],
-      );
+    return this.db.transaction(() => this.ensureInTransaction(account, nick, now)).immediate();
+  }
+
+  private ensureInTransaction(account: string, nick: string, now: number): AccountRow {
+    const existing = this.get(account);
+    if (existing) {
+      this.db.run('UPDATE accounts SET nick = ?, last_seen = ? WHERE account = ?', [nick, now, account]);
       return this.get(account)!;
+    }
+    const next = this.db.query<{ value: number }, []>(
+      `UPDATE server_sequences SET value = value + 1
+       WHERE name = 'account_uid' AND value < 4294967295 RETURNING value`,
+    ).get();
+    if (next === null) throw new Error('account UID sequence missing or exhausted');
+    this.db.run(
+      `INSERT INTO accounts (account, uid, nick, lucci, last_seen)
+       VALUES (?, ?, ?, ?, ?)`,
+      [account, next.value, nick, STARTING_LUCCI, now],
+    );
+    return this.get(account)!;
+  }
+
+  /**
+   * Atomically verify the ticket identity, refresh the profile, and read inventory. A UID of
+   * zero is the legacy simulator path with no login-stage identity; it may create the account.
+   */
+  channelSnapshot(account: string, expectedUid: number, nick: string, now: number): {
+    row: AccountRow; cash: { items: Map<number, number>; revision: number };
+  } | null {
+    if (!Number.isSafeInteger(expectedUid) || expectedUid < 0 || expectedUid > 0xffffffff) {
+      throw new RangeError('invalid channel ticket UID');
+    }
+    return this.db.transaction(() => {
+      if (expectedUid !== 0 && this.get(account)?.uid !== expectedUid) return null;
+      const row = this.ensureInTransaction(account, nick, now);
+      // An account trigger must not silently change the identity while refreshing it.
+      // Throw, rather than return null, so even that trigger's writes are rolled back.
+      if (expectedUid !== 0 && row.uid !== expectedUid) {
+        throw new Error('persistent identity changed during channel snapshot');
+      }
+      return { row, cash: this.cashSnapshot(account) };
     }).immediate();
   }
 
   /**
-   * Apply the post-round reward and return the updated row.
-   *
-   * Arithmetic happens in SQLite, not a separate read followed by an overwrite. Concurrent
-   * connections therefore cannot lose an intervening reward update.
+   * Unconditional account-name update for administrative / standalone callers.
+   * Game results must use recordRound, which checks the session's persistent UID.
    */
   applyRound(account: string, reward: RoundReward): AccountRow | null {
+    return this.updateRound(account, reward, null);
+  }
+
+  /** Perform arithmetic and (when supplied) identity verification in the same SQL update. */
+  private updateRound(account: string, reward: RoundReward, expectedUid: number | null): AccountRow | null {
     const columns = 'account, uid, nick, grade, exp, lucci, wins, losses, last_seen';
     if (reward.won) {
-      return this.db.query<AccountRow, [number, number, number, number, string]>(
+      return this.db.query<AccountRow, [number, number, number, number, string, number | null]>(
         `UPDATE accounts SET exp = exp + ?, grade = max(grade, 1 + (exp + ?) / ?),
-         lucci = lucci + ?, wins = wins + 1 WHERE account = ? RETURNING ${columns}`,
-      ).get(WIN_EXP, WIN_EXP, EXP_PER_GRADE, LUCCI_PER_WIN * Math.max(1, reward.lucciMultiplier), account);
+         lucci = lucci + ?, wins = wins + 1
+         WHERE account = ? AND uid = coalesce(?, uid) RETURNING ${columns}`,
+      ).get(WIN_EXP, WIN_EXP, EXP_PER_GRADE, LUCCI_PER_WIN * Math.max(1, reward.lucciMultiplier), account, expectedUid);
     }
-    return this.db.query<AccountRow, [number, string]>(
-      `UPDATE accounts SET exp = exp + ?, losses = losses + 1 WHERE account = ? RETURNING ${columns}`,
-    ).get(LOSS_EXP, account);
+    return this.db.query<AccountRow, [number, string, number | null]>(
+      `UPDATE accounts SET exp = exp + ?, losses = losses + 1
+       WHERE account = ? AND uid = coalesce(?, uid) RETURNING ${columns}`,
+    ).get(LOSS_EXP, account, expectedUid);
   }
 
   /** All rewards and the corresponding audit record commit together, or all roll back. */
@@ -130,13 +159,17 @@ export class AccountStore {
     teamMode: boolean;
     outcome: string;
     winners: readonly number[];
-    rewards: readonly { account: string; reward: RoundReward }[];
+    rewards: readonly { account: string; uid: number; reward: RoundReward }[];
   }): AccountRow[] {
     return this.db.transaction(() => {
       this.logRound(entry);
-      return entry.rewards.map(({ account, reward }) => {
-        const row = this.applyRound(account, reward);
-        if (row === null) throw new Error(`round account no longer exists: ${account}`);
+      return entry.rewards.map(({ account, uid, reward }) => {
+        // A missing UID must never fall through to the unconditional administrative path.
+        if (!Number.isSafeInteger(uid) || uid < 1 || uid > 0xffffffff) {
+          throw new Error(`invalid round account UID: ${account}`);
+        }
+        const row = this.updateRound(account, reward, uid);
+        if (row === null) throw new Error(`round account no longer exists or UID changed: ${account}`);
         return row;
       });
     }).immediate();

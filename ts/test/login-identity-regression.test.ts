@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
-import { Client, sendAccountName, stageAandB } from './harness.ts';
+import { Client, loginToChannel, sendAccountName, stageAandB } from './harness.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'bnb-login-identity-'));
 const clients: Client[] = [];
@@ -134,6 +134,51 @@ test('a deleted identity cannot silently change UID during channel transfer', as
     await Promise.race([rejection, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('identity rejection timeout')), 2000); })]);
   } finally { if (timer) clearTimeout(timer); }
   expect(server.accountStore.get('removed')).toBeNull();
+  expect(server.channelDispatcher.populationOf(1, 0)).toBe(0);
+  expect(server.ticketCount).toBe(0);
+});
+
+
+test('user info never substitutes a replacement account for the active session', async () => {
+  server = new BnbServer({ host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1' });
+  const ports = await server.start();
+  const client = await loginToChannel(ports, 'info-user'); clients.push(client);
+  const uid = server.accountStore.get('info-user')!.uid;
+  const request = () => client.send(new PacketWriter(70, 2).u8(0).string(''));
+  request();
+  let reader = new PacketReader((await client.until(70)).pkt.payload, 3);
+  expect(reader.u32()).toBe(1);
+  expect(reader.u32()).toBe(uid);
+  server.database.run('DELETE FROM accounts WHERE account = ?', ['info-user']);
+  const replacement = server.accountStore.ensure('info-user', 'Replacement', Date.now());
+  expect(replacement.uid).not.toBe(uid);
+  request();
+  reader = new PacketReader((await client.until(70)).pkt.payload, 3);
+  expect(reader.u32()).toBe(0);
+  expect(reader.remaining).toBe(0);
+});
+
+
+test('a channel snapshot database failure closes transfer and does not partially refresh the account', async () => {
+  let notify!: () => void;
+  const failed = new Promise<void>(resolve => { notify = resolve; });
+  server = new BnbServer({ host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
+    log: msg => { if (msg.includes('account snapshot failed')) notify(); } });
+  const ports = await server.start();
+  const login = await webLogin(ports.loginPort, 'snapshot-error');
+  login.c.send(new PacketWriter(5, 2).u8(1).u32(0));
+  await login.c.until(7);
+  const before = server.accountStore.get('snapshot-error');
+  server.database.run(`CREATE TRIGGER fail_snapshot BEFORE UPDATE ON accounts
+    WHEN OLD.account = 'snapshot-error' BEGIN SELECT RAISE(ABORT, 'snapshot injected'); END`);
+  const ch = await Client.connect(ports.channelPort); clients.push(ch);
+  await ch.next(0, true);
+  ch.send(new PacketWriter(6, 2).u8(1).string('snapshot-error').u32(login.uid).u32(1).u8(0).u32(0).u32(0));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([failed, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('snapshot failure timeout')), 2000); })]);
+  } finally { if (timer) clearTimeout(timer); }
+  expect(server.accountStore.get('snapshot-error')).toEqual(before);
   expect(server.channelDispatcher.populationOf(1, 0)).toBe(0);
   expect(server.ticketCount).toBe(0);
 });
