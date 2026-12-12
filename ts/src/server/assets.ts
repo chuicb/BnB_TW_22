@@ -14,7 +14,7 @@ import { BomberCatalog, ItemCatalog } from '../game/items.ts';
 import { buildTemplates, parseI16, type MapData, type ObjectTemplate } from '../game/map.ts';
 import { parseMapGroups, type MapGroup } from '../game/mapgroup.ts';
 import {
-  adler32Bnb, smartstreamDecodeInner, ssi1Decode,
+  resourceVersion, smartstreamDecodeInner, ssi1Decode,
 } from '../wire/smartstream.ts';
 import { existsSync, readFileSync as nodeReadFileSync } from 'node:fs';
 
@@ -26,9 +26,7 @@ export interface GameAssetsInit {
  * The three lobby resources the client pulls with C->S 276/278/281.
  *
  * Each entry is the decompressed SmartStream payload and the version dword the client is told
- * about in S->C 16. The version is the Adler-32 of the *decoded payload*, which is why it must
- * be computed rather than held as a constant: a client whose cached copy has a different version
- * is supposed to re-pull, and a hardcoded 0 tells every client it is already current.
+ * about in S->C 16. The version hashes the encoded SmartStream body the server sends, not the decoded payload.
  */
 /** A minimal well-formed empty SmartStream table: u16 count = 0. */
 export const EMPTY_U16_TABLE = new Uint8Array([0, 0]);
@@ -36,7 +34,7 @@ export const EMPTY_U16_TABLE = new Uint8Array([0, 0]);
 export interface LobbyResource {
   /** The decompressed SmartStream payload, sent verbatim inside S->C 193/200/210. */
   readonly payload: Uint8Array;
-  /** Adler-32 of the decoded payload; the `+20` version dword carried by S->C 16. */
+  /** Adler-32 of the encoded SmartStream body advertised in S->C 16. */
   readonly version: number;
 }
 
@@ -111,9 +109,9 @@ export class GameAssets {
    */
   lobbyResources: { fxstock: LobbyResource; stringtable: LobbyResource; packagemap: LobbyResource } =
     {
-      fxstock: { payload: EMPTY_U16_TABLE, version: 0 },
-      stringtable: { payload: EMPTY_U16_TABLE, version: 0 },
-      packagemap: { payload: EMPTY_U16_TABLE, version: 0 },
+      fxstock: { payload: EMPTY_U16_TABLE, version: resourceVersion(EMPTY_U16_TABLE) },
+      stringtable: { payload: EMPTY_U16_TABLE, version: resourceVersion(EMPTY_U16_TABLE) },
+      packagemap: { payload: EMPTY_U16_TABLE, version: resourceVersion(EMPTY_U16_TABLE) },
     };
 
   static fromArchive(archive: Archive, log?: (msg: string) => void): GameAssets {
@@ -180,9 +178,7 @@ function readFileSync(path: string): Uint8Array {
  * Decode one resource file, or fall back to the empty table.
  *
  * Three container shapes, matching the reference's `load_local_payload`: `ssi1` (checksummed
- * SmartStream), a bare `0x18` SmartStream, or raw bytes. The version dword is always the
- * Adler-32 of the decoded payload, which is what the client compares against its own cached
- * copy -- so it is computed, never stored.
+ * SmartStream), a bare `0x18` SmartStream, or raw bytes. The advertised version hashes the encoded body that will be sent.
  */
 /**
  * Decode one SmartStream container to its inner payload, or `null` when the file is missing.
@@ -205,13 +201,9 @@ export function loadSsiPayload(root: string, name: string): Uint8Array | null {
 
 function loadOneResource(root: string, name: string): LobbyResource {
   const path = `${root}/${name}`;
-  if (!existsSync(path)) return { payload: EMPTY_U16_TABLE, version: 0 };
+  if (!existsSync(path)) return { payload: EMPTY_U16_TABLE, version: resourceVersion(EMPTY_U16_TABLE) };
   const payload = loadSsiPayload(root, name)!;
-  // The version dword is the Adler-32 of the *decoded* payload (sub_6984C0 caches it at +20).
-  // It is NOT the checksum stored at offset 4 of an ssi1 file: that one covers the encoded
-  // stream and differs. Measured on stringtable.ini: decoded-payload Adler-32 = 2120240403,
-  // ssi1 header dword = 1147386057, and S->C 16 must carry the former.
-  return { payload, version: adler32Bnb(0, payload) >>> 0 };
+  return { payload, version: resourceVersion(payload) };
 }
 
 function loadLobbyResources(root: string): {

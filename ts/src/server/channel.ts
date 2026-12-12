@@ -14,7 +14,7 @@
  * silent guest login is how a player ends up in someone else's account.
  */
 import { PacketCodecError } from '../wire/errors.ts';
-import { adler32Bnb } from '../wire/smartstream.ts';
+import { resourceVersion } from '../wire/smartstream.ts';
 import { PacketReader, PacketWriter } from '../wire/packet.ts';
 import { AccountStore } from '../db/accounts.ts';
 import type { Database } from 'bun:sqlite';
@@ -482,7 +482,7 @@ export class ChannelDispatcher implements Dispatcher {
         // Compare against the Adler-32 of the payload the server would send, not against zero.
         // `clientHash !== 0` said "stale" to every client that had any hash at all, so a client
         // whose cache was current still downloaded the whole table on every login.
-        const channelVersion = payload === undefined ? 0 : adler32Bnb(0, payload) >>> 0;
+        const channelVersion = payload === undefined ? 0 : resourceVersion(payload);
         if (session.channelPushed) {
           // The table already went out (or S->C 10 wrote it to disk); answer "reuse your local
           // copy" rather than re-sending the smartstream on every re-request.

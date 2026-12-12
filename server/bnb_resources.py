@@ -9,7 +9,7 @@ Their *decompressed* payloads use CISmartStream Little-Endian primitives:
   u32  = 4 bytes LE                    (sub_699610)
   str  = u32 LE byte_len + raw bytes   (sub_6997B0; trailing NUL stripped by std::string)
 
-Resource version reported in C->S op 0 = adler32_bnb(0, decompressed_payload) (sub_6984C0).
+Resource version = Adler-32 of the encoded SmartStream body (sub_6984C0).
 """
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ class LEWriter:
 
 def resource_version(payload: bytes) -> int:
     """Version dword stored by CISmartStream at +20 (sub_6984C0) and cached by CLocalCache."""
-    return bc.adler32_bnb(0, payload)
+    return bc.adler32_bnb(0, bc.smartstream_encode_inner(payload)[5:])
 
 
 def load_local_payload(filename: str, root: str = REPO_ROOT) -> bytes | None:

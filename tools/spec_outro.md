@@ -212,7 +212,7 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 #2 C2S Normal m=2 op=0 (0x00) ctr=40 chk=0xAB wire=23B payload=16B
   ├─ StageB_ClientHello (sub_5A1E40) (OK) [verified]
   │  ├─ ver_fxdynimginfo: u32 = '0x00000000'
-  │  ├─ ver_csysstr: u32 = '0x4C234FF1'
+  │  ├─ ver_csysstr: u32 = '0xE734D04F'
   │  ├─ ver_multisvr: u32 = '0x00000000'
   │  └─ clientBuild: u32 = '0x00000016'
 #7 C2S Normal m=2 op=31 (0x1F) ctr=43 chk=0xA8 wire=20B payload=13B

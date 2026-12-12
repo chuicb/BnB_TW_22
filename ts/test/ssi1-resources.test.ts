@@ -4,15 +4,15 @@
  * Two different checksums live in this format and they are easy to confuse:
  *   * the dword at offset 4 covers `bytes[8:]` — the *encoded* stream, used only as a
  *     corruption check when a file is opened;
- *   * the "version hash" the client compares against its cached copy is the Adler-32 of the
- *     *decoded* payload (`sub_6984C0` stores it at `+20`), i.e. a different number entirely.
+ *   * the client version hash covers the encoded body, including the flag, excluding the
+ *     5-byte SmartStream header (`sub_6984C0` stores it at `+20`).
  *
  * Every expected value below was measured once from the shipped file. Nothing here is
  * re-derived by running the decoder and then asserted against itself, so a wrong constant in
  * the shared implementation fails here instead of agreeing with itself.
  */
 import { describe, expect, test } from 'bun:test';
-import { adler32Bnb, ssi1Decode, smartstreamDecodeInner } from '../src/wire/smartstream.ts';
+import { adler32Bnb, resourceVersion, ssi1Decode, smartstreamDecodeInner, smartstreamEncodeInner } from '../src/wire/smartstream.ts';
 
 const read = (name: string): Uint8Array =>
   new Uint8Array(require('fs').readFileSync(new URL(`../../${name}`, import.meta.url).pathname));
@@ -22,8 +22,9 @@ interface SsiFile {
   readonly innerBytes: number;
   /** Adler-32 of the stored dword-4 region, i.e. `adler32(bytes[8:])`. */
   readonly streamChecksum: number;
-  /** Adler-32 of the decoded payload — the value S->C 16 / 189 / 200 must carry. */
+  /** Adler-32 of the stored encoded body; decodedHash is provided for contrast. */
   readonly versionHash: number;
+  readonly decodedHash: number;
 }
 
 /**
@@ -32,10 +33,10 @@ interface SsiFile {
  * fixture, and these are the real bytes the client reads.
  */
 const FILES: Readonly<Record<string, SsiFile>> = {
-  'csysstr.ssd': { fileBytes: 82_481, innerBytes: 226_599, streamChecksum: 0xc240d0ce, versionHash: 0x4c234ff1 },
-  'filterstr.ssd': { fileBytes: 173, innerBytes: 410, streamChecksum: 0x76064a25, versionHash: 0xbdb356fc },
-  'esfn.ssd': { fileBytes: 39, innerBytes: 25, streamChecksum: 0x4f120754, versionHash: 0x491e0722 },
-  'stringtable.ini': { fileBytes: 3961, innerBytes: 9801, streamChecksum: 0x4463b8c9, versionHash: 0x7e604d13 },
+  'csysstr.ssd': { fileBytes: 82_481, innerBytes: 226_599, streamChecksum: 0xc240d0ce, versionHash: 0xe734d04f, decodedHash: 0x4c234ff1 },
+  'filterstr.ssd': { fileBytes: 173, innerBytes: 410, streamChecksum: 0x76064a25, versionHash: 0x000e496d, decodedHash: 0xbdb356fc },
+  'esfn.ssd': { fileBytes: 39, innerBytes: 25, streamChecksum: 0x4f120754, versionHash: 0x491e0722, decodedHash: 0x491e0722 },
+  'stringtable.ini': { fileBytes: 3961, innerBytes: 9801, streamChecksum: 0x4463b8c9, versionHash: 0x6683b836, decodedHash: 0x7e604d13 },
 };
 
 describe('ssi1 resource container', () => {
@@ -50,13 +51,21 @@ describe('ssi1 resource container', () => {
       expect(stored).toBe(want.streamChecksum);
       expect(adler32Bnb(0, blob.subarray(8))).toBe(want.streamChecksum);
 
-      // ...and the decoded payload has a *different* Adler-32, which is the version hash.
+      // Separately check the decoded payload, file body, and newly encoded body.
       const payload = ssi1Decode(blob);
       expect(payload.length).toBe(want.innerBytes);
-      expect(adler32Bnb(0, payload)).toBe(want.versionHash);
+      expect(adler32Bnb(0, payload)).toBe(want.decodedHash);
+      expect(adler32Bnb(0, blob.subarray(13))).toBe(want.versionHash);
+      expect(resourceVersion(payload)).toBe(adler32Bnb(0, smartstreamEncodeInner(payload).subarray(5)));
       expect(want.versionHash).not.toBe(want.streamChecksum);
     });
   }
+
+  test('compressed payload version hashes the encoded body', () => {
+    const payload = new Uint8Array(512).fill(97);
+    expect(resourceVersion(payload)).not.toBe(adler32Bnb(0, payload));
+    expect(resourceVersion(new Uint8Array())).toBe(0);
+  });
 
   test('a corrupted stream is rejected instead of decoded', () => {
     const original = read('filterstr.ssd');

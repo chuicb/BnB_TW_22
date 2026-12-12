@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
-import { adler32Bnb } from '../src/wire/smartstream.ts';
+import { resourceVersion } from '../src/wire/smartstream.ts';
 import type { Round } from '../src/game/round.ts';
 import { TYPE_ID_DRILL, TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
@@ -2501,7 +2501,7 @@ describe('the C->S 9 reply compares the client hash against the real version', (
     // version is 0, so the two rules agree for every non-zero hash and a test built on the
     // default server cannot tell them apart -- which is why this one configures a payload and
     // sends back its real Adler-32.
-    const payload = new Uint8Array([0, 2, 0, 7, 0, 9]); // any bytes; only the hash matters
+    const payload = new Uint8Array(512).fill(97); // compresses; encoded and decoded hashes differ
     server = new BnbServer({
       host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
       defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,
@@ -2510,7 +2510,7 @@ describe('the C->S 9 reply compares the client hash against the real version', (
     });
     const ports = await server.start();
     const ch = await loginToChannel(ports, `cs9m${Date.now() % 100000}`);
-    const version = adler32Bnb(0, payload) >>> 0;
+    const version = resourceVersion(payload);
 
     ch.send(new PacketWriter(9, 2).u32(version));
     const { pkt } = await ch.until(76);

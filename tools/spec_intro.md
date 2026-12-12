@@ -308,14 +308,14 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 "ssi1" (4B ASCII) + [u32 LE adler32_bnb(seed=0, smartstream_bytes)] + [COSmartStream 內層緩衝]
 ```
 
-解壓後的 `COSmartStream` 負載使用 **`CISmartStream` Little-Endian 原語**（`sub_6995D0` = u8；`sub_6995F0` = LE u16；`sub_699610` = LE u32；`sub_6997B0` = `u32 LE len` + bytes，讀入 `std::string` 時以第一個 `NUL` 截斷）。`server/bnb_resources.py` 提供雙向讀寫器，各資源結構如下：
+解壓後的 `COSmartStream` 負載使用 **`CISmartStream` Little-Endian 原語**（`sub_6995D0` = u8；`sub_6995F0` = LE u16；`sub_699610` = LE u32；`sub_6997B0` = `u32 LE len` + bytes，讀入 `std::string` 時以第一個 `NUL` 截斷）。`server/bnb_resources.py` 提供雙向讀寫器。版本是編碼 body 的 hash，而非解碼 payload；不同壓縮器或客戶端重寫快取可產生不同值，見資產層 §4.2。各資源結構如下：
 
-| 資源 | 磁碟檔 | 解壓後 LE 結構 | 本 build 數量 / 大小 | 版本雜湊 `adler32_bnb(0, payload)` |
+| 資源 | 磁碟檔 | 解壓後 LE 結構 | 本 build 數量 / 大小 | 本地編碼 body 版本 `adler32_bnb(0, body)` |
 |---|---|---|---|---|
-| `csysstr` | `csysstr.ssd`（82,481 B） | `u16 n` × `{ str key, str val }` | **5,335** 筆；226,599 B（壓縮後內層 **82,473 B**） | `0x4C234FF1` |
-| `stringtable` | `stringtable.ini`（3,961 B） | `u16 n` × `{ u32 id, str text }` | **114** 筆；9,801 B | `0x7E604D13` |
-| `filterstr` | `filterstr.ssd`（173 B） | `u16 n` × `{ u8 flag, str word, str replacement }` | **30** 筆；410 B | `0xBDB356FC` |
-| `multisvr` | 由 S→C op 1 下發（無本地 `.ssd`） | `u8 nGrp` × `{ str grpName, str desc, u32 val }; u16 nSvr` × `{ u32 ipLE, u16 port, u8 flag }; u8 defaultGrp` | 依伺服器組態（`emu_server.py` 預設 1 群組 / 1 伺服器） | 對序列化後 LE payload 計算 Adler-32 |
+| `csysstr` | `csysstr.ssd`（82,481 B） | `u16 n` × `{ str key, str val }` | **5,335** 筆；226,599 B（壓縮後內層 **82,473 B**） | `0xE734D04F` |
+| `stringtable` | `stringtable.ini`（3,961 B） | `u16 n` × `{ u32 id, str text }` | **114** 筆；9,801 B | `0x6683B836` |
+| `filterstr` | `filterstr.ssd`（173 B） | `u16 n` × `{ u8 flag, str word, str replacement }` | **30** 筆；410 B | `0x000E496D` |
+| `multisvr` | 由 S→C op 1 下發（無本地 `.ssd`） | `u8 nGrp` × `{ str grpName, str desc, u32 val }; u16 nSvr` × `{ u32 ipLE, u16 port, u8 flag }; u8 defaultGrp` | 依伺服器組態（`emu_server.py` 預設 1 群組 / 1 伺服器） | 對傳送的 SmartStream 編碼 body 計算 Adler-32 |
 | `fxdynimginfo` | `fxdynimginfo.ssd`（**本 build 不存在**） | 動態圖片資源表 | 無 → S→C 189 送 `hasUpdate=0` | `0`（本地版本 `[dword_92AAF8+8] = 0`） |
 | `esfn`（彩蛋籃相關資源） | `esfn.ssd`（39 B） | 開頭 `u8 1` + `u32 len=8` + `"Basket00"`；後續 12 B 的結構未確認（見資產層記錄 §8.1） | 25 B | `0x491E0722` |
 
@@ -699,7 +699,7 @@ S→C 16 (CStage::sub_4BB82A，Lobby_EnterInfo):
   u8 w1, u8 w2                                     ; sub_5ED2DC / sub_5ED196
   u32 a, u32 b                                     ; sub_5ED2F2 / sub_5ED522（b 會被 0..max 夾取，填 0 恆安全）
   u32 fxstockVer                                   ; sub_594353：不符 → 客戶端送 C→S 276
-  u32 stringtableVer                               ; sub_59449A：不符 → 客戶端送 C→S 278（本地檔為 0x7E604D13）
+  u32 stringtableVer                               ; sub_59449A：不符 → 客戶端送 C→S 278（本地檔編碼 body 為 0x6683B836）
   u32 packagemapVer                                ; sub_5943FB：不符 → 客戶端送 C→S 281
   str channelName                                  ; sub_4411A7 頻道標題
   ; 台版 Feat(23)=False：無 sub_5B988A 區塊

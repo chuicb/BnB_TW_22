@@ -24,7 +24,7 @@ import type { StageBResources } from './handshake.ts';
 import { S2C_MODE } from './session.ts';
 import type { Session } from './session.ts';
 import { ipToWireU32 } from '../protocol/ip.ts';
-import { adler32Bnb } from '../wire/smartstream.ts';
+import { resourceVersion } from '../wire/smartstream.ts';
 import { CHANNEL_MODE_NORMAL } from './room.ts';
 import type { Dispatcher } from './tcp.ts';
 
@@ -239,7 +239,7 @@ export class LoginDispatcher implements Dispatcher {
         // says "any client that has a hash at all is stale", which forces a full smartstream
         // download on every login and, worse, never lets an up-to-date client skip it.
         const payload = this.cfg.resources.payloads.get(1);
-        const channelVersion = payload === undefined ? 0 : adler32Bnb(0, payload) >>> 0;
+        const channelVersion = payload === undefined ? 0 : resourceVersion(payload);
         if (session.channelPushed) {
           // A second C->S 9 (the client re-requesting after S->C 10) must not resend the table:
           // S->C 10 already wrote channel2_*.ssd to disk, so hasUpdate=0 tells the client to

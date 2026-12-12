@@ -18,7 +18,21 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(items["ErrVersionMisMatch"], "版本不符")
         self.assertEqual(items["ErrWrongPassword"], "密碼錯誤")
         self.assertEqual(br.encode_csysstr(items), payload)
-        self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, payload))
+        self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, bc.smartstream_encode_inner(payload)[5:]))
+
+    def test_version_is_encoded_body_not_decoded_payload(self):
+        # Independently measured in the checked-in ssi1 bytes at offset 13.
+        for name, expected in (("csysstr.ssd", 0xe734d04f),
+                               ("filterstr.ssd", 0x000e496d),
+                               ("stringtable.ini", 0x6683b836),
+                               ("esfn.ssd", 0x491e0722)):
+            with self.subTest(name=name), open(os.path.join(br.REPO_ROOT, name), "rb") as f:
+                blob = f.read()
+                payload = br.load_local_payload(name)
+                self.assertEqual(bc.adler32_bnb(0, blob[13:]), expected)
+                self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, bc.smartstream_encode_inner(payload)[5:]))
+        self.assertNotEqual(br.resource_version(b"a" * 512), bc.adler32_bnb(0, b"a" * 512))
+        self.assertEqual(br.resource_version(b""), 0)
 
     def test_stringtable_roundtrip_exact(self):
         payload = br.load_local_payload("stringtable.ini")
@@ -83,7 +97,7 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(applied[0]["population"], 2)
         self.assertEqual(applied[0]["capacity"], 18)
         self.assertEqual(applied[1]["capacity"], 300)
-        self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, payload))
+        self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, bc.smartstream_encode_inner(payload)[5:]))
         # Overlong channel names are clamped to the client's 32B _mbsncpy buffer on a CP950
         # character boundary (never split a double-byte char or crash with UnicodeEncodeError).
         clamped = br.decode_channel_list(br.encode_channel_list([{"name": "新" * 20}]))
@@ -308,6 +322,12 @@ class TestResourceContainers(unittest.TestCase):
         third_len = int.from_bytes(esfn[off + 2:off + 6], "little")
         self.assertEqual(third_len, 0x0001FFFF)
         self.assertGreater(third_len, len(esfn) - (off + 6))
+        r = br.LEReader(esfn)
+        self.assertEqual(r.u8(), 1)
+        self.assertEqual(r.raw_str(), b"Basket00")
+        self.assertEqual(r.u16(), 800)
+        with self.assertRaisesRegex(br.ResourceFormatError, "underflow at 19: need 131071, have 6"):
+            r.raw_str()
 
 
 if __name__ == "__main__":

@@ -92,6 +92,13 @@ export function smartstreamEncodeInner(payload: Uint8Array): Uint8Array {
   return out;
 }
 
+/** Client cache version: Adler-32 of the encoded body, including its compression flag.
+ * Hash the bytes generated for transmission, not the decompressed payload or ssi1 header.
+ */
+export function resourceVersion(payload: Uint8Array): number {
+  return adler32Bnb(0, smartstreamEncodeInner(payload).subarray(5)) >>> 0;
+}
+
 /** Parse an inner block. Returns the payload and the number of bytes consumed. */
 export function smartstreamDecodeInner(
   buf: Uint8Array,
@@ -150,7 +157,7 @@ export function smartstreamEncodePacket(payload: Uint8Array, mode: number): Uint
  *
  * The checksum covers the *encoded* stream, not the decoded payload, so it is verified before
  * decompression. A mismatch means the file is corrupt or was swapped mid-write; returning the
- * payload anyway would ship a resource whose version dword (the same Adler-32) said something
+ * payload anyway would bypass the encoded-stream corruption check and accept something
  * different from its contents.
  */
 export function ssi1Decode(blob: Uint8Array, verify = true): Uint8Array {

@@ -14,6 +14,7 @@ import { BnbServer } from '../src/server/bnb-server.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
 import { Client, loginToChannel } from './harness.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
+import { adler32Bnb } from '../src/wire/smartstream.ts';
 import { Archive } from '../src/game/archive.ts';
 import { buildTemplates, cellKey, parseI16 } from '../src/game/map.ts';
 import { BomberCatalog, ItemCatalog } from '../src/game/items.ts';
@@ -1181,12 +1182,16 @@ describe('lobby resources are advertised and served', () => {
     const st = r.u32();
     const pm = r.u32();
 
-    // stringtable.ini ships in this repository, so its version must be a real Adler-32.
-    // The other two files are absent, and the reference's fallback is an empty table at 0 --
-    // that 0 is a correct value for an empty payload, not a hardcoded placeholder.
-    expect(st).toBe(2120240403);
-    expect(fx).toBe(0);
-    expect(pm).toBe(0);
+    // Compare advertised values to the exact SmartStream bodies sent on the wire, not to
+    // decoded bytes or to the checked-in file's potentially differently compressed body.
+    for (const [request, response, version] of [[278, 200, st], [276, 193, fx], [281, 210, pm]] as const) {
+      cli.send(new PacketWriter(request, 2));
+      const { pkt: update } = await cli.until(response, 3000);
+      // mode-3 outer u32 length, then 0x18 + u32LE bodyLen, followed by encoded body.
+      expect(update.payload[4]).toBe(0x18);
+      expect(version).toBe(adler32Bnb(0, update.payload.subarray(9)));
+      expect(new PacketReader(update.payload, 3).smartstream().length).toBe(response === 200 ? 9801 : 2);
+    }
 
     cli.end();
   }, 30_000);
