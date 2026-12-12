@@ -118,7 +118,8 @@ describe('room IDs survive a SQLite-backed restart', () => {
 
   test('a missing sequence rejects creation with a reply, rather than reusing IDs', async () => {
     const { server, ports } = await start(join(dir, 'missing-sequence.sqlite'));
-    server.database.run('DROP TABLE server_sequences');
+    // Leave account_uid intact so login works; only the room allocator is under test.
+    server.database.run("DELETE FROM server_sequences WHERE name = 'room_id'");
     const client = await loginToChannel(ports, 'missing-sequence');
     clients.push(client);
     client.send(new PacketWriter(75, 2).string('no id').string('').u8(0).u8(1).u8(0).u8(0).u32(0));

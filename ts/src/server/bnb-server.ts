@@ -518,47 +518,32 @@ export class BnbServer {
         recordRoundResult: (room, round, winner) => {
           const alive = new Set(round.aliveSlots());
           const teamMode = round.teamMode;
-          // One audit row per decided round, before the per-account loop: the row records what
-          // the round *was*, and the loop below records what it paid each player. Written
-          // first so a failure mid-loop still leaves evidence the round happened. §134 --
-          // `round_log` existed in the schema and nothing ever wrote to it.
-          const winners = [...room.all()]
-            .filter((m) => (teamMode ? round.effectiveTeam(m.slot) === winner : alive.has(m.slot)))
-            .map((m) => m.slot)
-            .sort((a, b) => a - b);
-          this.accounts.logRound({
+          const members = room.all();
+          // FFA winners are living slots, not everyone wearing the winner's colour.
+          const won = (slot: number): boolean => teamMode
+            ? round.effectiveTeam(slot) === winner : alive.has(slot);
+          const winners = members.filter((m) => won(m.slot)).map((m) => m.slot).sort((a, b) => a - b);
+          const rewarded = members.filter((m) => m.session.account !== '');
+          // The log and every account update share one SQLite transaction. Only publish the
+          // returned rows to live sessions after COMMIT, so a failure cannot expose partial data.
+          const rows = this.accounts.recordRound({
             roomId: room.roomId,
             mapId: room.mapId,
             teamMode,
             outcome: teamMode ? `team:${winner}` : `ffa:${winner}`,
             winners,
+            rewards: rewarded.map((m) => ({
+              account: m.session.account,
+              reward: { won: won(m.slot), lucciMultiplier: LUCCI_MULTIPLIER_NORMAL },
+            })),
           });
-          for (const m of room.all()) {
-            const account = m.session.account;
-            if (account === '') continue;
-            const row = this.accounts.get(account);
-            if (row === null) continue;
-            // `_check_round_outcome`: `won = effective_team(s) == winner_team` in team mode,
-            // `s in alive` otherwise. `winner` is a *team* index and in FFA it comes from
-            // `alive[0].team` -- the outfit colour -- so an equality test there credits every
-            // player who picked the same colour.
-            const won = teamMode ? round.effectiveTeam(m.slot) === winner : alive.has(m.slot);
-            // The Lucci multiplier is a *room* property in the reference (S->C 141 byte0) that
-            // nothing ever raises, so both send sites use the one shared constant. Keeping it
-            // shared is what stops the reward and the packet from disagreeing -- see
-            // LUCCI_MULTIPLIER_NORMAL's comment.
-            const after = this.accounts.applyRound(account, {
-              won,
-              lucciMultiplier: LUCCI_MULTIPLIER_NORMAL,
-            });
-            if (after !== null) {
-              // Keep the live session in step so the next S->C 70 reports the new numbers
-              // instead of the grade from when the player logged in.
-              m.session.profile = {
-                ...m.session.profile,
-                grade: after.grade, exp: after.exp, lucci: after.lucci, wins: after.wins,
-              };
-            }
+          for (let i = 0; i < rewarded.length; i++) {
+            const session = rewarded[i]!.session;
+            const after = rows[i]!;
+            session.profile = {
+              ...session.profile,
+              grade: after.grade, exp: after.exp, lucci: after.lucci, wins: after.wins,
+            };
           }
         },
       });

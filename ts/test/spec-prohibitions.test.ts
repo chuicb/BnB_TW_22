@@ -24,7 +24,7 @@ const ROOT = new URL('../../', import.meta.url).pathname;
 const clients: Client[] = [];
 let server: BnbServer | null = null;
 
-async function start(): Promise<{ loginPort: number; channelPort: number }> {
+async function start(log: (msg: string) => void = () => {}): Promise<{ loginPort: number; channelPort: number }> {
   server = new BnbServer({
     host: '127.0.0.1',
     loginPort: 0,
@@ -36,7 +36,7 @@ async function start(): Promise<{ loginPort: number; channelPort: number }> {
     // for that, so they opt in explicitly (see ChannelConfig.autoStart).
     autoStart: true,
     assetRoot: ROOT,
-    log: () => {},
+    log,
   });
   return await server.start();
 }
@@ -640,6 +640,38 @@ describe('C->S 142 carried-item scatter ownership', () => {
     const guestRow = store.get(guestAccount)!;
     expect(guestRow.losses).toBe(1);
     expect(guestRow.exp).toBe(20);
+  }, 25_000);
+
+  test('a failed result write rolls back every player and still settles the round', async () => {
+    const messages: string[] = [];
+    const ports = await start((msg) => messages.push(msg));
+    const { chief: chiefClient } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const members = room.all();
+    const chief = members[0]!.session;
+    const guest = members[1]!.session;
+    const beforeChief = server!.accountStore.get(chief.account)!;
+    const beforeGuest = server!.accountStore.get(guest.account)!;
+    const beforeLive = { ...chief.profile };
+    const beforeGuestLive = { ...guest.profile };
+    // This trigger fires on the second player's write, after the first was already attempted.
+    server!.database.run(`CREATE TRIGGER reject_guest_result BEFORE UPDATE ON accounts
+      WHEN OLD.account = 'e2e1' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+    const games = server!.games as unknown as {
+      finishRound(r: unknown, w: number | null): void;
+      roundOf(r: unknown): { players: Map<number, { alive: boolean }> };
+      isRoundEnding(r: unknown): boolean;
+    };
+    games.roundOf(room).players.get(1)!.alive = false;
+    expect(() => games.finishRound(room, 0)).not.toThrow();
+    expect(server!.accountStore.get(chief.account)).toEqual(beforeChief);
+    expect(server!.accountStore.get(guest.account)).toEqual(beforeGuest);
+    expect(chief.profile).toEqual(beforeLive);
+    expect(guest.profile).toEqual(beforeGuestLive);
+    expect(server!.database.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM round_log').get()!.n).toBe(0);
+    expect(games.isRoundEnding(room)).toBe(true);
+    expect(messages.some((msg) => msg.includes('round result persistence failed') && msg.includes('injected failure'))).toBe(true);
+    expect(await chiefClient.until(153, ROUND_END_DELAY_MS + 3000).then(() => true, () => false)).toBe(true);
   }, 25_000);
 
   test('a round that began with one player credits nobody', async () => {

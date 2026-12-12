@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   created_at  INTEGER NOT NULL DEFAULT (unixepoch())
 );`;
 
-/** One row per completed round, so win/loss totals can be audited against the summaries. */
+/** One row per persisted decided round; slot-only winners cannot reconstruct account totals. */
 const ROUND_LOG = `
 CREATE TABLE IF NOT EXISTS round_log (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,12 +122,14 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
  * Open a database and apply the schema.
  *
  * `path` is ':memory:' for tests. File databases use WAL. Individual SQLite statements are
- * atomic; separate per-player updates are not yet one transaction. With synchronous=NORMAL,
+ * atomic; decided-round audit and reward updates share a transaction. With synchronous=NORMAL,
  * recent committed transactions may be lost after an OS crash or power failure.
  */
 export function openDatabase(path = ':memory:'): Database {
   const db = new Database(path, { create: true });
   db.run('PRAGMA foreign_keys = ON');
+  // Allow a second SQLite connection to wait briefly for a writer instead of failing immediately.
+  db.run('PRAGMA busy_timeout = 5000');
   if (path !== ':memory:') {
     db.run('PRAGMA journal_mode = WAL');
   }
@@ -139,6 +141,10 @@ export function openDatabase(path = ':memory:'): Database {
   db.run(`INSERT INTO server_sequences (name, value)
     VALUES ('room_id', max(coalesce((SELECT max(room_id) FROM rooms), 0),
                            coalesce((SELECT max(room_id) FROM round_log), 0), 0))
+    ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
+  // Existing rows seed the sequence; IDs deleted before migration cannot be reconstructed.
+  db.run(`INSERT INTO server_sequences (name, value)
+    VALUES ('account_uid', max(coalesce((SELECT max(uid) FROM accounts), 0), 1000))
     ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
   return db;
 }

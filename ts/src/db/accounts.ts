@@ -79,62 +79,67 @@ export class AccountStore {
   /**
    * Create the account if absent, otherwise refresh the nickname. Returns the row.
    *
-   * The uid is allocated as max(uid)+1 starting at 1001, matching the reference's
-   * `next_uid`. SQLite's AUTOINCREMENT is not used because uid is a wire-visible value
-   * that must not drift if rows are deleted.
+   * UIDs are wire-visible u32 values. Reserve them from a persistent high-water mark, in the
+   * same IMMEDIATE transaction as the insert. This serializes competing connections and avoids
+   * reusing IDs after account deletion; it cannot recover IDs deleted before migration.
    */
   ensure(account: string, nick: string, now: number): AccountRow {
-    const existing = this.get(account);
-    if (existing) {
-      if (existing.nick !== nick) {
-        this.db.run('UPDATE accounts SET nick = ? WHERE account = ?', [nick, account]);
-        existing.nick = nick;
+    return this.db.transaction(() => {
+      const existing = this.get(account);
+      if (existing) {
+        this.db.run('UPDATE accounts SET nick = ?, last_seen = ? WHERE account = ?', [nick, now, account]);
+        return this.get(account)!;
       }
-      this.db.run('UPDATE accounts SET last_seen = ? WHERE account = ?', [now, account]);
-      existing.last_seen = now;
-      return existing;
-    }
-    const next = this.nextUid();
-    this.db.run(
-      `INSERT INTO accounts (account, uid, nick, lucci, last_seen)
-       VALUES (?, ?, ?, ?, ?)`,
-      [account, next, nick, STARTING_LUCCI, now],
-    );
-    return this.get(account)!;
-  }
-
-  private nextUid(): number {
-    const row = this.db
-      .query<{ uid: number | null }, []>('SELECT MAX(uid) AS uid FROM accounts')
-      .get();
-    return Math.max(1001, (row?.uid ?? 1000) + 1);
+      const next = this.db.query<{ value: number }, []>(
+        `UPDATE server_sequences SET value = value + 1
+         WHERE name = 'account_uid' AND value < 4294967295 RETURNING value`,
+      ).get();
+      if (next === null) throw new Error('account UID sequence missing or exhausted');
+      this.db.run(
+        `INSERT INTO accounts (account, uid, nick, lucci, last_seen)
+         VALUES (?, ?, ?, ?, ?)`,
+        [account, next.value, nick, STARTING_LUCCI, now],
+      );
+      return this.get(account)!;
+    }).immediate();
   }
 
   /**
    * Apply the post-round reward and return the updated row.
    *
-   * Kept as one statement per side so the read-modify-write cannot interleave with a
-   * second round finishing: the whole server is single-threaded, but the statement form
-   * also makes the arithmetic auditable in one place.
+   * Arithmetic happens in SQLite, not a separate read followed by an overwrite. Concurrent
+   * connections therefore cannot lose an intervening reward update.
    */
   applyRound(account: string, reward: RoundReward): AccountRow | null {
-    const row = this.get(account);
-    if (row === null) return null;
-    const exp = row.exp + (reward.won ? WIN_EXP : LOSS_EXP);
-    const grade = reward.won
-      ? Math.max(row.grade, 1 + Math.floor(exp / EXP_PER_GRADE))
-      : row.grade;
-    const lucci = reward.won
-      ? row.lucci + LUCCI_PER_WIN * Math.max(1, reward.lucciMultiplier)
-      : row.lucci;
-    this.db.run(
-      `UPDATE accounts
-          SET exp = ?, grade = ?, lucci = ?,
-              wins = wins + ?, losses = losses + ?
-        WHERE account = ?`,
-      [exp, grade, lucci, reward.won ? 1 : 0, reward.won ? 0 : 1, account],
-    );
-    return this.get(account);
+    const columns = 'account, uid, nick, grade, exp, lucci, wins, losses, last_seen';
+    if (reward.won) {
+      return this.db.query<AccountRow, [number, number, number, number, string]>(
+        `UPDATE accounts SET exp = exp + ?, grade = max(grade, 1 + (exp + ?) / ?),
+         lucci = lucci + ?, wins = wins + 1 WHERE account = ? RETURNING ${columns}`,
+      ).get(WIN_EXP, WIN_EXP, EXP_PER_GRADE, LUCCI_PER_WIN * Math.max(1, reward.lucciMultiplier), account);
+    }
+    return this.db.query<AccountRow, [number, string]>(
+      `UPDATE accounts SET exp = exp + ?, losses = losses + 1 WHERE account = ? RETURNING ${columns}`,
+    ).get(LOSS_EXP, account);
+  }
+
+  /** All rewards and the corresponding audit record commit together, or all roll back. */
+  recordRound(entry: {
+    roomId: number;
+    mapId: number;
+    teamMode: boolean;
+    outcome: string;
+    winners: readonly number[];
+    rewards: readonly { account: string; reward: RoundReward }[];
+  }): AccountRow[] {
+    return this.db.transaction(() => {
+      this.logRound(entry);
+      return entry.rewards.map(({ account, reward }) => {
+        const row = this.applyRound(account, reward);
+        if (row === null) throw new Error(`round account no longer exists: ${account}`);
+        return row;
+      });
+    }).immediate();
   }
 
   /** Atomically reserve a non-reusable u32 room ID across database-backed restarts. */

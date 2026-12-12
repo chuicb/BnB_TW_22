@@ -49,6 +49,15 @@ describe('account creation', () => {
     expect(store.get('a')!.nick).toBe('New');
   });
 
+  test('deleting the highest uid never makes it available to a new account', () => {
+    const a = store.ensure('a', 'A', 1);
+    const b = store.ensure('b', 'B', 2);
+    db.run('DELETE FROM accounts WHERE account = ?', ['b']);
+    const c = store.ensure('c', 'C', 3);
+    expect(c.uid).toBeGreaterThan(b.uid);
+    expect(c.uid).toBeGreaterThan(a.uid);
+  });
+
   test('lookup by uid and by account agree', () => {
     const created = store.ensure('a', 'A', 1);
     expect(store.getByUid(created.uid)!.account).toBe('a');

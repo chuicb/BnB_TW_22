@@ -842,7 +842,13 @@ export class GameChannels {
     if (round === null) return;
     // The round is still alive here (settle happens four seconds later), so the callback can ask
     // it directly rather than being handed a number it has to reinterpret.
-    this.deps.recordRoundResult(room, round, winner);
+    try {
+      this.deps.recordRoundResult(room, round, winner);
+    } catch (error) {
+      // A failed transaction awards nobody; do not strand players in a permanently decided
+      // match. There is currently no durable retry queue, so make the lost result visible.
+      this.deps.log(`[room ${room.roomId}] round result persistence failed: ${String(error)}`);
+    }
   }
 
   private settleRound(room: Room, winner: number | null): void {
