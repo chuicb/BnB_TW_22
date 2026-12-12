@@ -76,7 +76,16 @@ export function handleRegistration(ctx: RegistrationContext, r: PacketReader): v
     session.send(new PacketWriter(replyOp, S2C_MODE).u8(2));
     return;
   }
-  if (opcode !== 3) ctx.ensureAccount?.(clean);
+  if (opcode !== 3) {
+    try {
+      if (ctx.ensureAccount === undefined) throw new Error('registration persistence provider missing');
+      ctx.ensureAccount(clean);
+    } catch (error) {
+      ctx.log?.(`[${session.peer}] C->S ${opcode} registration persistence failed: ${String(error)}`);
+      session.send(new PacketWriter(replyOp, S2C_MODE).u8(2));
+      return;
+    }
+  }
   ctx.log?.(`[${session.peer}] C->S ${opcode} registration acct=${JSON.stringify(clean)} code=0`);
   session.send(new PacketWriter(replyOp, S2C_MODE).u8(0));
 }

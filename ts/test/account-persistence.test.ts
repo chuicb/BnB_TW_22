@@ -60,6 +60,91 @@ describe('persistent account identity and round rewards', () => {
     db.close();
   });
 
+  test('preserving a nickname is atomic and still initializes new accounts', () => {
+    const db = openDatabase(':memory:');
+    const store = new AccountStore(db);
+    try {
+      const first = store.ensure('existing', 'Original', 1);
+      const refreshed = store.ensurePreservingNickname('existing', 10);
+      expect(refreshed.uid).toBe(first.uid);
+      expect(refreshed.nick).toBe('Original');
+      expect(refreshed.last_seen).toBe(10);
+      const created = store.ensurePreservingNickname('new', 20);
+      expect(created.nick).toBe('new');
+      expect(created.uid).toBeGreaterThan(first.uid);
+      expect(created.last_seen).toBe(20);
+      expect(store.ensure('existing', 'ExplicitRename', 30).nick).toBe('ExplicitRename');
+    } finally { db.close(); }
+  });
+
+  test('nickname-preserving ensure rolls back updates and UID allocation on failure', () => {
+    const db = openDatabase(':memory:');
+    const store = new AccountStore(db);
+    try {
+      const existing = store.ensure('existing', 'Original', 1);
+      db.run(`CREATE TRIGGER fail_update AFTER UPDATE ON accounts
+        BEGIN SELECT RAISE(ABORT, 'update failure'); END`);
+      expect(() => store.ensurePreservingNickname('existing', 2)).toThrow(/update failure/);
+      expect(store.get('existing')).toEqual(existing);
+      db.run('DROP TRIGGER fail_update');
+      db.run(`CREATE TRIGGER fail_insert AFTER INSERT ON accounts
+        BEGIN SELECT RAISE(ABORT, 'insert failure'); END`);
+      expect(() => store.ensurePreservingNickname('new', 3)).toThrow(/insert failure/);
+      expect(store.get('new')).toBeNull();
+      db.run('DROP TRIGGER fail_insert');
+      expect(store.ensurePreservingNickname('new', 4).uid).toBe(existing.uid + 1);
+    } finally { db.close(); }
+  });
+
+  test('nickname-preserving ensure respects a replacement committed before its transaction', () => {
+    const path = join(dir, 'nickname-replacement.sqlite');
+    const db = openDatabase(path);
+    const other = openDatabase(path);
+    try {
+      const store = new AccountStore(db);
+      const writer = new AccountStore(other);
+      const old = store.ensure('account', 'Old', 1);
+      other.run("DELETE FROM accounts WHERE account = 'account'");
+      const replacement = writer.ensure('account', 'New', 2);
+      expect(replacement.uid).not.toBe(old.uid);
+      const result = store.ensurePreservingNickname('account', 3);
+      expect(result.uid).toBe(replacement.uid);
+      expect(result.nick).toBe('New');
+      expect(result.last_seen).toBe(3);
+    } finally { other.close(); db.close(); }
+  });
+
+  test('nickname-preserving ensure holds a SQLite writer lock across the read', () => {
+    const path = join(dir, 'nickname-lock.sqlite');
+    const db = openDatabase(path);
+    const store = new AccountStore(db);
+    try {
+      const before = store.ensure('locked', 'Initial', 1);
+      const script = `import { Database } from 'bun:sqlite';
+        const db = new Database(${JSON.stringify(path)}); db.run('PRAGMA busy_timeout=0');
+        try { db.run("UPDATE accounts SET nick='OtherWriter' WHERE account='locked'"); console.log('updated'); }
+        catch (e) { console.log('busy:' + e.code); } finally { db.close(); }`;
+      const attempt = () => {
+        const p = Bun.spawnSync(['bun', '-e', script], { stdout: 'pipe', stderr: 'pipe' });
+        expect(p.exitCode).toBe(0);
+        return p.stdout.toString().trim();
+      };
+      expect(attempt()).toBe('updated');
+      const originalGet = store.get.bind(store);
+      let tried = false;
+      store.get = account => {
+        if (!tried) { tried = true; expect(attempt()).toMatch(/^busy:SQLITE_BUSY/); }
+        return originalGet(account);
+      };
+      const row = store.ensurePreservingNickname('locked', 2);
+      expect(tried).toBe(true);
+      expect(row.uid).toBe(before.uid);
+      expect(row.nick).toBe('OtherWriter');
+      expect(row.last_seen).toBe(2);
+      expect(attempt()).toBe('updated');
+    } finally { db.close(); }
+  }, 20000);
+
   test('a failed insert rolls back the UID reservation', () => {
     const db = openDatabase(':memory:');
     const store = new AccountStore(db);

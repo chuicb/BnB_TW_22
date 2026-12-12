@@ -87,10 +87,15 @@ export class AccountStore {
     return this.db.transaction(() => this.ensureInTransaction(account, nick, now)).immediate();
   }
 
-  private ensureInTransaction(account: string, nick: string, now: number): AccountRow {
+  /** Preserve an existing nickname, or use the account name when creating a new row. */
+  ensurePreservingNickname(account: string, now: number): AccountRow {
+    return this.db.transaction(() => this.ensureInTransaction(account, null, now)).immediate();
+  }
+
+  private ensureInTransaction(account: string, nick: string | null, now: number): AccountRow {
     const existing = this.get(account);
     if (existing) {
-      this.db.run('UPDATE accounts SET nick = ?, last_seen = ? WHERE account = ?', [nick, now, account]);
+      this.db.run('UPDATE accounts SET nick = ?, last_seen = ? WHERE account = ?', [nick ?? existing.nick, now, account]);
       return this.get(account)!;
     }
     const next = this.db.query<{ value: number }, []>(
@@ -101,7 +106,7 @@ export class AccountStore {
     this.db.run(
       `INSERT INTO accounts (account, uid, nick, lucci, last_seen)
        VALUES (?, ?, ?, ?, ?)`,
-      [account, next.value, nick, STARTING_LUCCI, now],
+      [account, next.value, nick ?? account, STARTING_LUCCI, now],
     );
     return this.get(account)!;
   }

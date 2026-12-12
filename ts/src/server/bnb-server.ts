@@ -298,11 +298,10 @@ export class BnbServer {
         log: this.log,
         // Registration reserves the row so the id keeps one uid from the moment it is created.
         ensureAccount: (account) => {
-          this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
+          this.accounts.ensurePreservingNickname(account, Date.now());
         },
         resolveIdentity: (account) => {
-          const existing = this.accounts.get(account);
-          return this.accounts.ensure(account, existing?.nick ?? account, Date.now());
+          return this.accounts.ensurePreservingNickname(account, Date.now());
         },
         // The transfer ticket identifies the same row returned in S->C 4.
         issueTicket: (account, uid, nick, world, channel) => {
@@ -429,7 +428,7 @@ export class BnbServer {
         // hook the login dispatcher gets, for the same reason: without it the dialog reports
         // success and the first login of that account then fails.
         ensureAccount: (account) => {
-          this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
+          this.accounts.ensurePreservingNickname(account, Date.now());
         },
       });
 
