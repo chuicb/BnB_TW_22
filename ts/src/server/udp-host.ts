@@ -20,7 +20,18 @@ import { MtudpRelay, type Endpoint, type RelayHost, type RelayRoom, type RelaySt
 import { normalizePeerIp } from './peer-ip.ts';
 
 export interface UdpHostOptions {
-  port: number;
+  /**
+   * Port to bind, or `null` to follow the channel listener.
+   *
+   * `null` is the "the client will derive it" case: spec 5.1 says the client sends to
+   * `channelPort + 1` (`sub_5A2042 -> sub_5B206F`), so the relay has to sit on the port the
+   * channel listener *actually bound* plus one -- not on a number worked out from the
+   * configuration before anything was bound. With `--game-port 0` the config says 0, the OS
+   * picks (say) 41234, and `0 + 1 = 1` would try to bind port 1: `EACCES` for an operator, and
+   * on a privileged process it would succeed and advertise a relay nobody is sending to.
+   * `BnbServer.start` resolves `null` once the channel is listening.
+   */
+  port: number | null;
   /**
    * Bind address. Defaults to `::`, which is dual-stack on Linux/Bun and therefore reaches both
    * address families.
@@ -76,6 +87,8 @@ export type UdpSocketFactory = (init: UdpSocketInit) => Promise<UdpSocketLike>;
 export class UdpRelayHost {
   private socket: UdpSocketLike | null = null;
   private boundPort: number | null = null;
+  /** Filled by `resolvePort` when the configured port is `null` ("follow the channel"). */
+  private resolvedPort: number | null = null;
   private readonly relay: MtudpRelay;
   private readonly log: (msg: string) => void;
   private sendFailures = 0;
@@ -128,15 +141,34 @@ export class UdpRelayHost {
   }
 
   /**
+   * Turn a `null` ("derive it") port into a concrete one, before `start`.
+   *
+   * Separate from `start` so the caller supplies the value and the relay does not have to know
+   * where it came from. A port that is already explicit is left alone: an operator who passed
+   * `--udp-port` asked for that number, whatever the channel ended up on.
+   */
+  resolvePort(port: number): void {
+    this.resolvedPort = port;
+  }
+
+  /**
    * Bind the socket. Asynchronous because Bun's factory is: it returns a promise, so a
    * synchronous `start` would hand out a port before the socket exists and the first
    * datagrams would be lost.
    */
   async start(): Promise<number> {
     if (this.boundPort !== null) return this.boundPort;
-    this.socket = await this.factory({
-      hostname: this.opts.host ?? DEFAULT_BIND_HOST,
-      port: this.opts.port,
+    const want = this.opts.port ?? this.resolvedPort;
+    if (want === null) {
+      // Unreachable through `BnbServer`, which always resolves first. Thrown rather than
+      // silently binding 0: a relay on an OS-chosen port is advertised to clients that compute
+      // `channelPort + 1` and would never reach it, so the failure would be invisible.
+      throw new Error('UdpRelayHost.start: port is null and resolvePort() was never called');
+    }
+    try {
+      this.socket = await this.factory({
+        hostname: this.opts.host ?? DEFAULT_BIND_HOST,
+        port: want,
       socket: {
         data: (_socket, data, port, address) => {
           // A datagram can still be delivered after `stop()`, because close() only asks the
@@ -165,6 +197,18 @@ export class UdpRelayHost {
         },
       },
     });
+    } catch (err) {
+      // Name the port and, when it was derived, *why* it is that number. A bare `bind EACCES`
+      // on port 1 sent an operator looking at the TCP listeners; the relay was the only thing
+      // failing and its port was an artefact of `channelPort + 1`.
+      const reason = this.opts.port === null
+        ? `derived from the channel port (channelPort + 1, spec 5.1)`
+        : `from --udp-port`;
+      throw new Error(
+        `MTUDP relay could not bind ${this.opts.host ?? DEFAULT_BIND_HOST}:${want} ` +
+          `(${reason}): ${(err as Error).message}`,
+      );
+    }
     // With port 0 the OS picks the port; S->C 135 must advertise what was actually bound.
     this.boundPort = this.socket.port;
     return this.boundPort;

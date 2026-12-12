@@ -101,7 +101,16 @@ export interface BnbServerConfig {
    */
   readonly defaultMapName?: string;
   /** UDP relay port for match traffic. 0 binds an OS-chosen port; omitted disables the relay. */
-  readonly udpPort?: number;
+  /**
+   * Relay port, or `null` to derive it from the channel listener once it is bound.
+   *
+   * `null` exists because the client does not read a relay port from a default table: spec 5.1
+   * has it send to `channelPort + 1` (`sub_5A2042 -> sub_5B206F`). So when the channel port is
+   * left to the OS the relay port cannot be computed from configuration at all -- it is
+   * `boundChannelPort + 1`, knowable only after `channel.start()`. Omitted (`undefined`) still
+   * means "no relay"; `null` means "a relay, on the port the client will compute".
+   */
+  readonly udpPort?: number | null;
   /**
    * Bind address for the UDP relay, independent of `host` (which is the TCP bind).
    *
@@ -576,7 +585,16 @@ export class BnbServer {
     let udpPort = 0;
     try {
       this.channel.start();
-      udpPort = this.udp === null ? 0 : await this.udp.start();
+      // Spec 5.1: the client computes the relay port as `channelPort + 1` from the S->C 7
+      // redirect it was just given, so the relay has to sit exactly there. A configured
+      // `udpPort === null` means "derive it", and the only honest time to derive it is now --
+      // `this.channel.port` is the port the OS bound, not the one the flag asked for.
+      if (this.udp !== null) {
+        // `null` as the configured port means "let the channel decide": resolve it here, where
+        // the bound port is finally known, and hand the relay a concrete number.
+        this.udp.resolvePort(this.channel.port + 1);
+        udpPort = await this.udp.start();
+      }
       // The channel listener may have been given port 0; S->C 7 must advertise the port the
       // OS actually bound, or the client dials nothing. The relay's own advertisement is read
       // live from `this.udp.port` (the `relay` dependency), so it tracks this too.

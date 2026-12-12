@@ -136,6 +136,40 @@ describe('toServerConfig translates without dropping or inverting', () => {
     expect(toServerConfig(parseCli(['--no-udp', '--game-port', '9000'])).udpPort).toBeUndefined();
   });
 
+  test('--game-port 0 defers the relay port instead of deriving 1', () => {
+    // Found by driving the CLI with `--game-port 0`, which both this CLI and Bun accept as
+    // "let the OS pick". `gamePort + 1` then derived port **1**: an unprivileged operator got
+    // `bind EACCES ::` (which names neither the flag nor the relay -- the relay was the only
+    // thing failing!), and a privileged process would have bound port 1 and advertised a relay
+    // no client ever sends to, because spec 5.1 has them compute `boundChannelPort + 1`.
+    //
+    // `null` is the sentinel for "derive it once the channel is actually bound", which is the
+    // only moment the right number exists.
+    expect(toServerConfig(parseCli(['--game-port', '0'])).udpPort).toBeNull();
+    // A non-zero port still derives eagerly: nothing is left to discover.
+    expect(toServerConfig(parseCli(['--game-port', '9000'])).udpPort).toBe(9001);
+    // An explicit --udp-port 0 keeps the oracle's meaning ("ephemeral"), and must NOT be
+    // rewritten into the sentinel: the operator asked for" let the OS choose", not "follow
+    // the channel".
+    expect(toServerConfig(parseCli(['--game-port', '0', '--udp-port', '0'])).udpPort).toBe(0);
+    expect(toServerConfig(parseCli(['--udp-port', '0'])).udpPort).toBe(0);
+  });
+
+  test('out-of-range ports are rejected with the flag name, not a Bun RangeError', () => {
+    // The relay failure above surfaced as a bare socket error. The same shape of failure
+    // existed for every port flag: argparse takes `type=int` and says nothing about range, so
+    // the reference dies inside `asyncio.start_server` naming neither flag nor value, and this
+    // port died inside `Bun.listen` with `SocketOptions.port must be in the range [0, 65535]`.
+    for (const bad of ['70000', '-1', '1.5']) {
+      expect(() => parseCli(['--game-port', bad])).toThrow(/--game-port expects a port in 0\.\.65535/);
+    }
+    expect(() => parseCli(['--port', '70000'])).toThrow(/--port expects a port in 0\.\.65535/);
+    expect(() => parseCli(['--udp-port', '-5'])).toThrow(/--udp-port expects a port in 0\.\.65535/);
+    // The boundaries themselves are legal.
+    expect(parseCli(['--game-port', '0']).gamePort).toBe(0);
+    expect(parseCli(['--game-port', '65535']).gamePort).toBe(65535);
+  });
+
   test('an IPv6 relay address is rejected at startup, not mid-match', () => {
     // The relay address rides S->C 7 / S->C 135 in a 4-byte field, so `::1` cannot be encoded.
     // Before this check the throw happened inside `relayEndpoint` while the first 135s were being

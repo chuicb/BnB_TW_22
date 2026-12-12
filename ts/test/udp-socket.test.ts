@@ -103,6 +103,67 @@ describe('UDP send backpressure is not silently discarded', () => {
       .host.sendUdp(to, new Uint8Array([1]));
   };
 
+  test('a socket-level error is logged instead of crashing the callback', async () => {
+    // The `error` handler is the only place a relay socket failure surfaces at all. Bun types
+    // the argument as `Error` but does not guarantee one, and `error.message` on `undefined`
+    // throws *inside the callback* -- which surfaces as an unhandled rejection far from the
+    // real cause, so the log line meant to explain the failure becomes the failure. Neither
+    // shape was exercised: this was the last uncovered line in `udp-host.ts`.
+    const logs: string[] = [];
+    let captured: { error(s: unknown, e: unknown): void } | null = null;
+    const host = new UdpRelayHost(
+      { port: 0, host: '127.0.0.1', relayRooms: () => [], log: (m) => logs.push(m) },
+      async (init) => {
+        captured = init.socket as unknown as { error(s: unknown, e: unknown): void };
+        return { port: 1234, send: () => true, close: () => {} };
+      },
+    );
+    await host.start();
+    expect(captured).not.toBeNull();
+    const handler = captured as unknown as { error(s: unknown, e: unknown): void };
+    // The documented shape.
+    handler.error({}, new Error('EAFNOSUPPORT while sending'));
+    expect(logs.some((l) => l.includes('EAFNOSUPPORT while sending'))).toBe(true);
+    // And the shape Bun actually produces sometimes: no argument at all. Throwing here would
+    // escape as an unhandled rejection, so the assertion is that it returns and logs `unknown`.
+    logs.length = 0;
+    expect(() => handler.error({}, undefined)).not.toThrow();
+    expect(logs).toEqual(['[udp] socket error: unknown']);
+  });
+
+  test('a null ("follow the channel") port must be resolved before start', async () => {
+    // `port: null` means "the client will compute it as channelPort + 1, so bind wherever the
+    // channel listener landed". The host cannot know that number, so it refuses to guess.
+    //
+    // It used to be reachable only through `BnbServer`, which always resolves first; the guard
+    // exists because silently binding 0 instead would produce a relay on an OS-chosen port that
+    // every client computes its way past -- a failure with no symptom on the server side.
+    const built: number[] = [];
+    const host = new UdpRelayHost(
+      { port: null, host: '127.0.0.1', relayRooms: () => [] },
+      async (init) => {
+        built.push(init.port);
+        throw new Error('should not reach the factory');
+      },
+    );
+    expect(host.port).toBeNull();
+    await expect(host.start()).rejects.toThrow(/port is null and resolvePort\(\) was never called/);
+    // Reached the factory zero times: the guard fired before anything was bound.
+    expect(built).toHaveLength(0);
+
+    // With the port resolved it binds that exact number instead of the configured null.
+    const resolved = new UdpRelayHost(
+      { port: null, host: '127.0.0.1', relayRooms: () => [] },
+      async (init) => {
+        built.push(init.port);
+        return { port: init.port, send: () => true, close: () => {} };
+      },
+    );
+    resolved.resolvePort(8521);
+    await expect(resolved.start()).resolves.toBe(8521);
+    expect(built).toEqual([8521]);
+  });
+
   test('a refused datagram is counted, logged and reported as dropped', async () => {
     const { host } = makeHost(false);
     await host.start();

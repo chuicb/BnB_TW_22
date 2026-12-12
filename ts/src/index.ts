@@ -141,13 +141,33 @@ export function parseCli(argv: readonly string[]): CliOptions {
     return n;
   };
 
+  /**
+   * A TCP/UDP port, validated where the operator can still read the flag name.
+   *
+   * argparse takes `type=int` and says nothing about range, so the reference dies in
+   * `asyncio.start_server` with a traceback naming neither the flag nor the value -- and the
+   * relay's own failure was worse still: `--game-port 0` derived port 1 and surfaced as a bare
+   * `bind EACCES ::`, which points at nothing an operator chose. Rejecting here is the only
+   * place the flag name and the number are both in hand.
+   *
+   * 0 is allowed everywhere it means "let the OS choose", which is a real operator convenience
+   * for running several instances without picking ports by hand.
+   */
+  const port = (raw: string | undefined, fallback: number, flag: string): number => {
+    const n = num(raw, fallback, flag);
+    if (!Number.isInteger(n) || n < 0 || n > 65535) {
+      throw new Error(`${flag} expects a port in 0..65535, got ${JSON.stringify(raw ?? n)}`);
+    }
+    return n;
+  };
+
   const d = CLI_DEFAULTS;
   const loginIp = values['login-ip'] ?? d.loginIp;
   return {
     host: values.host ?? d.host,
-    port: num(values.port, d.port, '--port'),
-    gamePort: num(values['game-port'], d.gamePort, '--game-port'),
-    udpPort: values['udp-port'] === undefined ? undefined : num(values['udp-port'], CLI_DEFAULTS.port, '--udp-port'),
+    port: port(values.port, d.port, '--port'),
+    gamePort: port(values['game-port'], d.gamePort, '--game-port'),
+    udpPort: values['udp-port'] === undefined ? undefined : port(values['udp-port'], CLI_DEFAULTS.port, '--udp-port'),
     noUdp: values['no-udp'] === true,
     loginIp,
     // `--redirect-ip` defaults to `--login-ip`, and the oracle resolves that at the call site
@@ -203,7 +223,12 @@ export function toServerConfig(o: CliOptions, extra: { assetRoot?: string; log?:
     // address no peer will ever send to, and match UDP silently degrades to TCP for everyone.
     // An explicit `--udp-port` still wins, since the reference exposes the flag and an operator
     // may front the relay with a proxy.
-    udpPort: o.noUdp ? undefined : (o.udpPort ?? o.gamePort + 1),
+    //
+    // `--game-port 0` is "let the OS pick" and is accepted by both this CLI and Bun, so the
+    // derivation cannot be `0 + 1 = 1`: that binds the relay to a privileged port nobody sends
+    // to (or gets EACCES for an unprivileged operator, which is how this was found). `null` is
+    // the sentinel for "derive it from the channel listener once it is bound".
+    udpPort: o.noUdp ? undefined : (o.udpPort ?? (o.gamePort === 0 ? null : o.gamePort + 1)),
     defaultMapId: o.mapId,
     // `--channel-name` names the *first* synthetic channel (the reference roster has one);
     // `--channel-capacity` reshapes the whole default roster. Both are handled by the server so
