@@ -22,7 +22,8 @@
  *   C->S 4  NewUser_RegisterSubmit 5 x str + u8             -> S->C 6 (0 ok, 2 fail)
  *   C->S 12 Login_RegisterAccount  u8 1 + 5 x str + 2 x u32 -> S->C 6
  *
- * Only the first string is stored; the rest are display fields. C->S 3 must **not** create the
+ * Only the first string is used as the account; later fields may contain private data. C->S 3
+ * must **not** create the
  * account (an abandoned "is this name free?" query would reserve it) -- see `ensureAccount`.
  */
 import { PacketWriter } from '../wire/packet.ts';
@@ -60,13 +61,14 @@ export function handleRegistration(ctx: RegistrationContext, r: PacketReader): v
       if (opcode === 12 && r.remaining > 0) r.u8(); // leading 1
       for (let i = 0; i < 5; i++) {
         if (r.remaining === 0) break;
-        const v = r.string().trim().slice(0, 32);
-        if (account === '') account = v;
+        const field = r.string();
+        // Only the first field is an account. Later fields can contain private information.
+        if (i === 0) account = field.trim().slice(0, 32);
       }
     }
   } catch {
-    // A truncated form is a failure the dialog understands (2), not a dropped packet: the
-    // client is blocked on the reply either way.
+    // An underflow inside a field is a failure the dialog understands (2), not a dropped packet.
+    // Ending exactly between fields is still accepted for legacy simulator compatibility.
     session.send(new PacketWriter(replyOp, S2C_MODE).u8(2));
     return;
   }

@@ -1587,6 +1587,10 @@ class BnBServer:
             sess.phase = "login"
             return
 
+        if op in (3, 4, 12):
+            self._handle_registration(sess, op, r)
+            return
+
         if op == 31:
             count = r.u8()
             sess.accounts = []
@@ -4968,9 +4972,9 @@ class BnBServer:
         return w
 
     def _handle_registration(self, sess: Session, op: int, r: bc.PacketReader) -> None:
-        """New-user registration (CLoginStage / CNewUserDlg), login-stage only.
+        """New-user registration (CLoginStage / CNewUserDlg), login and channel legs.
 
-        This emulator has no account store, so every requested id is free. The replies still
+        Availability always reports free; profiles are only an in-memory simulation. The replies
         matter: the registration dialog blocks until the matching result arrives.
 
         C->S 3  NewUser_CheckId        str accountId [, u8]        -> S->C 5 (u8: 0 free, 1 taken)
@@ -4981,18 +4985,16 @@ class BnBServer:
         try:
             if op == 3:
                 account = r.string().strip()[:32] if r.remaining else ""
-            elif op == 4:
-                for _ in range(5):
-                    if not r.remaining:
-                        break
-                    account = account or r.string().strip()[:32]
-            else:  # 12
-                if r.remaining:
+            else:
+                if op == 12 and r.remaining:
                     r.u8()  # leading 1
-                for _ in range(5):
+                for index in range(5):
                     if not r.remaining:
                         break
-                    account = account or r.string().strip()[:32]
+                    field = r.string()
+                    # Never treat a later, potentially private field as the account.
+                    if index == 0:
+                        account = field.strip()[:32]
         except bc.PacketCodecError:
             LOG.warning("[%s] op%d registration payload truncated", sess.peer, op)
             sess.send_packet(bc.PacketWriter(5 if op == 3 else 6, sess.s2c_mode).u8(2))
@@ -5002,8 +5004,9 @@ class BnBServer:
             LOG.info("[%s] op%d registration rejected: empty/invalid account", sess.peer, op)
             sess.send_packet(bc.PacketWriter(5 if op == 3 else 6, sess.s2c_mode).u8(2))
             return
-        # Reserve the profile row so the id keeps its uid across the later login.
-        self.profile_for(clean)
+        # Checking availability must not allocate a profile or UID. Submit reserves one.
+        if op != 3:
+            self.profile_for(clean)
         s2c = 5 if op == 3 else 6
         LOG.info("[%s] op%d registration acct=%r -> S->C %d code=0", sess.peer, op, clean, s2c)
         sess.send_packet(bc.PacketWriter(s2c, sess.s2c_mode).u8(0))

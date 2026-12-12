@@ -2359,7 +2359,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
         # And the produced line for a hostile nick is still neutralised.
         self.assertFalse(emu.sanitize_chat_text("//evil", 32).startswith("//"))
 
-    async def test_registration_ops_answer_login_stage(self):
+    async def test_registration_ops_answer_channel_stage(self):
         """C->S 3/4/12 are the new-user registration dialog; each blocks until S->C 5 or 6."""
         rs = RunningServer()
         async with rs as srv:
@@ -2372,7 +2372,7 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             c.send(bc.PacketWriter(3, 2).string("reg_check"))
             _, r = await c.expect(5)
             self.assertEqual((r.u8(), r.remaining), (0, 0))
-            self.assertIn("reg_check", srv.profiles)
+            self.assertNotIn("reg_check", srv.profiles)
 
             c = await fresh()
             c.send(bc.PacketWriter(4, 2).string("reg4").string("").string("").string("")
@@ -2393,6 +2393,63 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
             _, r = await c.expect(5)
             self.assertEqual(r.u8(), 2)
             await c.close()
+
+    async def test_registration_never_treats_later_fields_as_account(self):
+        rs = RunningServer()
+        async with rs as srv:
+            with self.assertLogs("bnb.emu", level="INFO") as logs:
+                for leg in ("login", "game"):
+                    port = getattr(rs, leg + "_srv").sockets[0].getsockname()[1]
+                    client = emu.ProtocolTestClient()
+                    await client.connect(HOST, port)
+                    try:
+                        next_uid = srv.next_uid
+                        client.send(bc.PacketWriter(3, 2).string("check_account"))
+                        _, reply = await asyncio.wait_for(client.expect(5), 1)
+                        self.assertEqual(reply.u8(), 0)
+                        self.assertNotIn("check_account", srv.profiles)
+                        self.assertEqual(srv.next_uid, next_uid)
+                        client.send(bc.PacketWriter(3, 2).string(""))
+                        _, reply = await asyncio.wait_for(client.expect(5), 1)
+                        self.assertEqual(reply.u8(), 2)
+                        for op in (4, 12):
+                            def form(fields):
+                                packet = bc.PacketWriter(op, 2)
+                                if op == 12:
+                                    packet.u8(1)
+                                for field in fields:
+                                    packet.string(field)
+                                return packet.u32(0).u32(0) if op == 12 else packet.u8(0)
+                            for first in ("", "   "):
+                                for index in range(1, 5):
+                                    values = [first, "", "", "", ""]
+                                    values[index] = f"PrivateField{index}"
+                                    client.send(form(values))
+                                    _, reply = await asyncio.wait_for(client.expect(6), 1)
+                                    self.assertEqual(reply.u8(), 2)
+                                    self.assertNotIn(values[index], srv.profiles)
+                            client.send(form(["normalaccount", "PrivateField1", "", "", ""]))
+                            _, reply = await asyncio.wait_for(client.expect(6), 1)
+                            self.assertEqual(reply.u8(), 0)
+                            self.assertIn("normalaccount", srv.profiles)
+                            prof = srv.profiles["normalaccount"]
+                            before = (prof.uid, prof.nick, prof.last_seen, srv.next_uid)
+                            client.send(bc.PacketWriter(3, 2).string("normalaccount"))
+                            _, reply = await asyncio.wait_for(client.expect(5), 1)
+                            self.assertEqual(reply.u8(), 0)  # simulation does not check uniqueness
+                            self.assertEqual((prof.uid, prof.nick, prof.last_seen, srv.next_uid), before)
+                            # A partial later string must be consumed and rejected, too.
+                            truncated = bc.PacketWriter(op, 2)
+                            if op == 12:
+                                truncated.u8(1)
+                            truncated.string("truncated").u16(5).raw(b"x")
+                            client.send(truncated)
+                            _, reply = await asyncio.wait_for(client.expect(6), 1)
+                            self.assertEqual(reply.u8(), 2)
+                            self.assertNotIn("truncated", srv.profiles)
+                    finally:
+                        await client.close()
+                self.assertNotIn("PrivateField", "\n".join(logs.output))
 
     async def test_user_info_70_has_exactly_the_client_field_sequence(self):
         """S->C 70 PUserInfoResult is a fixed 52-field template (0x4368BF); both optional
