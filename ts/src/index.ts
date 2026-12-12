@@ -23,7 +23,7 @@ import { DEFAULT_MAP_ID } from './server/bnb-server.ts';
 import { isIpv4 } from './protocol/ip.ts';
 
 /** The reference's `DEFAULT_CHANNEL_CAPACITY` (emu_server.py:352). */
-const DEFAULT_CHANNEL_CAPACITY = 300;
+const DEFAULT_CHANNEL_CAPACITY = 255;
 
 export interface CliOptions {
   host: string;
@@ -169,6 +169,10 @@ export function parseCli(argv: readonly string[]): CliOptions {
   const loginIp = values['login-ip'] ?? d.loginIp;
   const database = values.database ?? d.database;
   if (database.trim() === '') throw new Error('--database must be a non-empty path or :memory:');
+  const capacity = num(values['channel-capacity'], d.channelCapacity, '--channel-capacity');
+  if (!Number.isInteger(capacity) || capacity < 0 || capacity > 255) {
+    throw new Error('--channel-capacity expects an integer in 0..255');
+  }
   return {
     host: values.host ?? d.host,
     port: port(values.port, d.port, '--port'),
@@ -181,7 +185,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
     // "was it given?" distinction visible in `redirectIp === undefined`.
     redirectIp: values['redirect-ip'],
     channelName: values['channel-name'] ?? d.channelName,
-    channelCapacity: num(values['channel-capacity'], d.channelCapacity, '--channel-capacity'),
+    channelCapacity: capacity,
     mapId: num(values['map-id'], d.mapId, '--map-id'),
     allowSolo: values['allow-solo'] === true,
     autoStart: values['auto-start'] === true,
@@ -270,7 +274,7 @@ Options (includes emu_server.py options plus SQLite storage):
   --login-ip IP               IP written into the multisvr.ssd sync (default 127.0.0.1)
   --redirect-ip IP            IP written into S->C 7 and S->C 135 (default: --login-ip)
   --channel-name NAME         channel title sent in S->C 16 (default 新手頻道 1)
-  --channel-capacity N        capacity of the synthetic roster (default 300; not a
+  --channel-capacity N        capacity of the synthetic roster (default 255; not a
                               protocol constant -- the real value is in an absent
                               channel2_*.ssd)
   --map-id N                  default Fx.idx mapId (default 298 = Village00)

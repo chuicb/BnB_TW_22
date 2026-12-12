@@ -82,10 +82,24 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(used, len(inner))
 
 
+    def test_channel_client_read_width_fixture(self):
+        # sub_5D3D3F: u32 string length, u16, u8, u8, u16, u8, u8,
+        # u8, u8, u16, u16. Distinct markers, not an encoder-derived fixture.
+        blob = bytes.fromhex("0100020000004142341256789abcdef0112244336655")
+        record = {"name": "AB", "f37900": 0x1234, "f41996": 0x56,
+                  "capacity": 0x78, "world": 0xbc9a, "f46092": 0xde,
+                  "population": 0xf0, "f48144": 0x11, "f52240": 0x22,
+                  "f56336": 0x3344, "f60432": 0x5566}
+        self.assertEqual(br.decode_channel_list(blob), [record])
+        self.assertEqual(br.encode_channel_list([record]), blob)
+        for field in ("f41996", "capacity", "f46092", "population", "f48144", "f52240"):
+            with self.subTest(field=field), self.assertRaises(br.ResourceFormatError):
+                br.encode_channel_list([{**record, field: 256}])
+
     def test_channel_list_layout_and_client_quirk(self):
         channels = [
             {"name": "新手頻道 1", "world": 1, "capacity": 10, "population": 7, "f37900": 1},
-            {"name": "自由頻道 1", "world": 1, "capacity": 300, "population": 42, "f56336": 2},
+            {"name": "自由頻道 1", "world": 1, "capacity": 255, "population": 42, "f56336": 2},
         ]
         payload = br.encode_channel_list(channels)
         raw = br.decode_channel_list(payload)
@@ -96,7 +110,7 @@ class TestResourceContainers(unittest.TestCase):
         applied = br.decode_channel_list(payload, apply_client_quirk=True)
         self.assertEqual(applied[0]["population"], 2)
         self.assertEqual(applied[0]["capacity"], 18)
-        self.assertEqual(applied[1]["capacity"], 300)
+        self.assertEqual(applied[1]["capacity"], 255)
         self.assertEqual(br.resource_version(payload), bc.adler32_bnb(0, bc.smartstream_encode_inner(payload)[5:]))
         # Overlong channel names are clamped to the client's 32B _mbsncpy buffer on a CP950
         # character boundary (never split a double-byte char or crash with UnicodeEncodeError).
@@ -210,7 +224,7 @@ class TestResourceContainers(unittest.TestCase):
         import struct as _s
         name_bytes = "頻道A".encode("cp950")
         expected = (2 + 4 + len(name_bytes)   # count + u32 name length + name
-                    + 2 + 4 + 4 + 2 + 4 + 4 + 1 + 1 + 2 + 2)
+                    + 2 + 1 + 1 + 2 + 1 + 1 + 1 + 1 + 2 + 2)
         self.assertEqual(len(blob), expected)
 
     def test_channel_encoder_does_not_invent_business_defaults(self) -> None:
@@ -239,11 +253,11 @@ class TestResourceContainers(unittest.TestCase):
         payload = _s.pack("<H", 1)
         payload += _s.pack("<I", len(name)) + name   # raw_str: u32 length prefix
         payload += _s.pack("<H", 0x1111)          # f37900
-        payload += _s.pack("<I", 0x22223333)      # f41996
-        payload += _s.pack("<I", 7)               # capacity
+        payload += _s.pack("<B", 0x33)            # f41996
+        payload += _s.pack("<B", 7)               # capacity
         payload += _s.pack("<H", 3)               # world
-        payload += _s.pack("<I", 0x44445555)      # f46092
-        payload += _s.pack("<I", 42)              # population
+        payload += _s.pack("<B", 0x55)            # f46092
+        payload += _s.pack("<B", 42)              # population
         payload += _s.pack("<B", 9)               # f48144
         payload += _s.pack("<B", 8)               # f52240
         payload += _s.pack("<H", 0)               # f56336
@@ -253,10 +267,10 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(list(ch), list(br.CHANNEL_FIELDS), "dict built in declared order")
         self.assertEqual(ch["name"], "測試")
         self.assertEqual(ch["f37900"], 0x1111)
-        self.assertEqual(ch["f41996"], 0x22223333)
+        self.assertEqual(ch["f41996"], 0x33)
         self.assertEqual(ch["capacity"], 7)
         self.assertEqual(ch["world"], 3)
-        self.assertEqual(ch["f46092"], 0x44445555)
+        self.assertEqual(ch["f46092"], 0x55)
         self.assertEqual(ch["population"], 42)
         self.assertEqual(ch["f48144"], 9)
         self.assertEqual(ch["f52240"], 8)

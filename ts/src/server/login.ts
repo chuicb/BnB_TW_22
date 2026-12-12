@@ -234,12 +234,11 @@ export class LoginDispatcher implements Dispatcher {
         // Channel2 hash echo. S->C 76 must return the client's own hash verbatim; +48140 is
         // only recomputed by sub_5D3BFC, not by S->C 10.
         const clientHash = r.u32();
-        // Whether the client needs a reload is decided by comparing its hash against the Adl
-        // version of the payload the server would send -- not against zero. `clientHash !== 0`
+        // Compare with the encoded SmartStream body version of the roster, not zero. `clientHash !== 0`
         // says "any client that has a hash at all is stale", which forces a full smartstream
         // download on every login and, worse, never lets an up-to-date client skip it.
-        const payload = this.cfg.resources.payloads.get(1);
-        const channelVersion = payload === undefined ? 0 : resourceVersion(payload);
+        const payload = this.channelPayload();
+        const channelVersion = resourceVersion(payload);
         if (session.channelPushed) {
           // A second C->S 9 (the client re-requesting after S->C 10) must not resend the table:
           // S->C 10 already wrote channel2_*.ssd to disk, so hasUpdate=0 tells the client to
@@ -251,7 +250,7 @@ export class LoginDispatcher implements Dispatcher {
         }
         const need = clientHash !== channelVersion;
         const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(need ? 1 : 0);
-        if (need && payload !== undefined) w.smartstream(payload);
+        if (need) w.smartstream(payload);
         session.send(w);
         this.sendChannelStatuses(session);
         // Set AFTER the list push, which is where the reference sets it (`send_channel_list_push`
@@ -377,6 +376,18 @@ export class LoginDispatcher implements Dispatcher {
     session.send(w);
   }
 
+  /** Build the current channel2 image independently of the Stage B multisvr resource. */
+  channelPayload(): Uint8Array {
+    const seenInWorld = new Map<number, number>();
+    return encodeChannelList(
+      this.cfg.channels.map((ch) => {
+        const idx = seenInWorld.get(ch.world) ?? 0;
+        seenInWorld.set(ch.world, idx + 1);
+        return { ...ch, population: this.populationFor(ch.world, idx, ch.capacity, ch.population) };
+      }),
+    );
+  }
+
   private sendChannelStatuses(session: Session): void {
     // S->C 10 `Channel_ListPush` (sub_5D42CF -> sub_5D3E91): `u8 hasUpdate`, then, when it is 1,
     // a smartstream carrying the *channel2 payload* -- the client reads it as
@@ -391,14 +402,7 @@ export class LoginDispatcher implements Dispatcher {
     // `channel` is the index *within its world* -- the reference derives it with a per-world
     // counter (`world_seen`), not from the flat roster index, because a channel's identity in
     // the protocol is `(world, index-within-world)`.
-    const seenInWorld = new Map<number, number>();
-    const payload = encodeChannelList(
-      this.cfg.channels.map((ch) => {
-        const idx = seenInWorld.get(ch.world) ?? 0;
-        seenInWorld.set(ch.world, idx + 1);
-        return { ...ch, population: this.populationFor(ch.world, idx, ch.capacity, ch.population) };
-      }),
-    );
+    const payload = this.channelPayload();
     const w = new PacketWriter(10, S2C_MODE).u8(1);
     w.smartstream(payload);
     session.send(w);

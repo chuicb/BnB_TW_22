@@ -84,9 +84,9 @@ describe('channel capacity is enforced on C->S 5', () => {
   });
 
   test('positive control: with room to spare both are admitted', async () => {
-    // Same sequence, capacity 300. If this also refused, the gate would be "always refuse" and
+    // Same sequence, capacity 255. If this also refused, the gate would be "always refuse" and
     // the test above would be passing for the wrong reason.
-    const ports = await make(300);
+    const ports = await make(255);
     expect((await join(ports, 'roomA')).code).toBe(1);
     expect((await join(ports, 'roomB')).code).toBe(1);
   });

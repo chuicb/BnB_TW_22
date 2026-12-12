@@ -126,31 +126,30 @@ describe('S->C 10 Channel_ListPush', () => {
 
     const first = () => {
       const start = off;
-      const nameLen = dv.getUint16(off, true);
-      off += 2;
+      const nameLen = dv.getUint32(off, true);
+      off += 4;
       const name = new TextDecoder('big5').decode(blob.subarray(off, off + nameLen));
       off += nameLen;
       off += 2; // f37900
-      off += 4; // f41996
-      const capacity = dv.getUint32(off, true);
-      off += 4;
+      off += 1; // f41996
+      const capacity = dv.getUint8(off);
+      off += 1;
       const world = dv.getUint16(off, true);
       off += 2;
-      off += 4; // f46092
-      const population = dv.getUint32(off, true);
-      off += 4;
+      off += 1; // f46092
+      const population = dv.getUint8(off);
+      off += 1;
       off += 1 + 1 + 2 + 2; // f48144, f52240, f56336, f60432
       return { name, capacity, world, population, size: off - start };
     };
 
     const a = first();
     expect(a.name.length).toBeGreaterThan(0);
-    // §97's capacity default and the world the roster assigns -- both read little-endian here,
-    // which is the point: big-endian would give 0x2c010000 for 300.
-    expect(a.capacity).toBe(300);
+    // Capacity is a u8; world is u16 little-endian. 255 is a synthetic default.
+    expect(a.capacity).toBe(255);
     expect([1, 2]).toContain(a.world);
 
-    // Every record is the same stride; a variable one would make the rest unreadable.
+    // These particular first two names have the same encoded length.
     if (count > 1) {
       const b = first();
       expect(b.size).toBe(a.size);

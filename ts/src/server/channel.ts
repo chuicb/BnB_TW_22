@@ -55,7 +55,6 @@ import { S2C_MODE } from './session.ts';
 import { handleRegistration, isRegistrationOp } from './registration.ts';
 import type { Session } from './session.ts';
 import type { Dispatcher } from './tcp.ts';
-import type { StageBResources } from './handshake.ts';
 
 /** Login -> channel transfer ticket, consumed by C->S 6. */
 export interface Ticket {
@@ -131,14 +130,8 @@ export interface ChannelConfig {
   readonly mapCount?: number;
   readonly tickets: Map<string, Ticket>;
   readonly db: Database;
-  /**
-   * Channel resource blobs (the `channel2_%03d%s.ssd` family), keyed by index.
-   *
-   * Shared with the login server because C->S 9 can arrive on either listener: the spec puts
-   * the hash query in the channel stage, but a client that sends it during login must get the
-   * same answer or it will disagree with itself about whether its cache is current.
-   */
-  readonly resources: StageBResources;
+  /** Current channel2 image shared with the login dispatcher. */
+  readonly channelPayload: () => Uint8Array;
   readonly log?: (msg: string) => void;
   /**
    * Defer a callback, returning its cancel handle.
@@ -478,11 +471,11 @@ export class ChannelDispatcher implements Dispatcher {
         // harmless when the client meant a ping, and skipping it leaves a client that meant
         // a hash query with no prepare UI at all.
         const clientHash = r.remaining >= 4 ? r.u32() : 0;
-        const payload = this.cfg.resources.payloads.get(1);
-        // Compare against the Adler-32 of the payload the server would send, not against zero.
+        const payload = this.cfg.channelPayload();
+        // Compare against the hash of the encoded SmartStream body, not against zero.
         // `clientHash !== 0` said "stale" to every client that had any hash at all, so a client
         // whose cache was current still downloaded the whole table on every login.
-        const channelVersion = payload === undefined ? 0 : resourceVersion(payload);
+        const channelVersion = resourceVersion(payload);
         if (session.channelPushed) {
           // The table already went out (or S->C 10 wrote it to disk); answer "reuse your local
           // copy" rather than re-sending the smartstream on every re-request.
@@ -492,7 +485,7 @@ export class ChannelDispatcher implements Dispatcher {
         }
         const need = clientHash !== channelVersion;
         const w = new PacketWriter(76, S2C_MODE).u32(clientHash).u8(need ? 1 : 0);
-        if (need && payload !== undefined) w.smartstream(payload);
+        if (need) w.smartstream(payload);
         session.send(w);
         this.sendChannelStatuses(session);
         session.channelPushed = true;

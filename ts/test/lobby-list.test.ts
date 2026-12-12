@@ -134,10 +134,10 @@ describe('S->C 10 channel roster', () => {
     expect(lobby.populationOf(1, 0)).toBe(1);
   }, 20_000);
 
-  test('the roster advertises capacity 300, the reference default, not 12', async () => {
+  test('the synthetic roster advertises the representable default 255', async () => {
     // "12" in this area is the S->C 78 page size (12 rows x 28 bytes), an unrelated concept. The
     // channel capacity comes from `channel2_*.ssd`, absent here, so both implementations
-    // synthesise it; the reference's synthetic default is 300 (DEFAULT_CHANNEL_CAPACITY).
+    // synthesise it; the synthetic default is 255 (client capacity field is one byte).
     const { ports, server } = await start();
     const ch = await loginToChannel(ports, 'capProbe');
     clients.push(ch);
@@ -146,6 +146,6 @@ describe('S->C 10 channel roster', () => {
       cfg: { channels: readonly { capacity: number }[] };
     }).cfg.channels;
     expect(roster.length).toBeGreaterThan(0);
-    for (const c of roster) expect(c.capacity).toBe(300);
+    for (const c of roster) expect(c.capacity).toBe(255);
   }, 20_000);
 });

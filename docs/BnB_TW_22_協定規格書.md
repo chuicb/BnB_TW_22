@@ -627,7 +627,7 @@ u8  g668
 
 ### 7.3 登入後流程：頻道清單、導向重連與大廳初始化 [已驗證]
 
-本節所有版面均直接核對接收端反編譯碼，並在 `server/emu_server.py`（雙埠登入 + 頻道伺服器）與 `test_emu_server.py` 中以 byte-exact 消耗測試驗證。
+本節依接收端反編譯碼整理，並以合成 bytes 測試；尚未由實際客戶端端到端驗證。
 
 #### (1) 頻道清單同步：S→C 10 / 12 與 C→S 9 ↔ S→C 76
 
@@ -643,8 +643,8 @@ S→C 10 (CStage::sub_5D42CF → sub_5D3E91):          ; 任何 Stage 皆可由 
 channel2 LE 內層 (sub_5D3D3F):
   u16 count
   count * {
-    str name (<=32B), u16 f37900, u32 f41996, u32 capacity, u16 world,
-    u32 f46092, u32 populationRaw, u8 f48144, u8 f52240, u16 f56336, u16 f60432
+    str name (u32 LE length, <=32B), u16 f37900, u8 f41996, u8 capacity, u16 world,
+    u8 f46092, u8 populationRaw, u8 f48144, u8 f52240, u16 f56336, u16 f60432
   }
   ; 客戶端特例：若 (populationRaw & 0xFF)//5 == 1 且 capacity == 10：
   ;   populationRaw 低 8 位元改為 %5，capacity 改為 18
@@ -661,6 +661,12 @@ S→C 76 (CStage::sub_4B945F):
   if hashEcho == sub_5D3C81():                     ; 比對「收包當下」的 +48140！
       <同 S→C 10 的 u8 hasUpdate [+ smartstream]> + sub_5D82C4
 ```
+
+> **頻道表寬度**：`sub_5D3D3F` 依序呼叫 `sub_6997B0`、`sub_6995F0`、
+> 兩次 `sub_6995D0`、`sub_6995F0`、四次 `sub_6995D0`、兩次 `sub_6995F0`。
+> 後者分別讀 4-byte 字串長度、2 bytes 與 1 byte；舊版 Python 四欄誤用 u32，
+> TS 還誤用 2-byte 名稱長度。容量最大 255 是編碼上限而非原廠容量；本模擬器
+> 預設 255 是政策，非由缺失的 channel2 檔證明。欄位業務語義及實際互通仍待驗證。
 
 > **實作陷阱（`hashEcho`）**：`+48140` 只在 `sub_5D3BFC`（進入選頻道 Stage 時開檔）計算；S→C 10 寫入新檔**不會**更新 `+48140`。因此 S→C 76 必須**原樣 echo C→S 9 送來的 `u32`**，不能改成伺服器端的新 Adler32，否則客戶端會因 `v2 != result` 直接略過後面的 `hasUpdate + smartstream`，造成後續封包錯位！
 

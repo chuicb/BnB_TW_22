@@ -368,7 +368,7 @@ DEFAULT_MAP_ID = 298
 # Synthetic default for the channel roster's capacity field. Not a protocol constant: the
 # real value lives in an absent channel2_*.ssd. Exposed as --channel-capacity so an operator
 # can state the truth instead of inheriting a number this emulator made up.
-DEFAULT_CHANNEL_CAPACITY = 300
+DEFAULT_CHANNEL_CAPACITY = 255
 
 # Client CGameContext grid bounds (stride 15); map dimensions may vary separately.
 GRID_ROWS = 13  # 0..12

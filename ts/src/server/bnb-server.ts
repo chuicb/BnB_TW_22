@@ -16,6 +16,7 @@ import type { StageBResources } from './handshake.ts';
 import { DEFAULT_TCP_BIND_HOST, TcpServer } from './tcp.ts';
 import { sendStageA } from './handshake.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../protocol/ip.ts';
+import { MAX_CHANNELS } from '../wire/channel-list.ts';
 
 /**
  * Build the S->C 135 relay advertisement for one address.
@@ -164,21 +165,8 @@ export interface BnbServerConfig {
   readonly log?: (msg: string) => void;
 }
 
-/**
- * The channel roster's `capacity` is NOT a protocol constant.
- *
- * It comes from `channel2_*.ssd`, a file absent from this build, so both implementations
- * synthesise it. The reference exposes it as `--channel-capacity` with a default of 300
- * (emu_server.py:352 `DEFAULT_CHANNEL_CAPACITY = 300`), which is what this mirrors -- the value
- * only gates the admission check in `login.ts:221` (`population < capacity`) and the field in
- * S->C 4 (`login.ts:262`). S->C 12 carries status words, not capacities.
- *
- * An earlier version used 12 here, which silently capped each channel at a dozen concurrent
- * players: the sixth... twelfth player got in and the thirteenth was refused as "channel full"
- * with no way for an operator to know why. Nothing in the spec supports 12; the only "12" in
- * this area is the S->C 78 *page size* (12 rows of 28 bytes), an unrelated concept.
- */
-const DEFAULT_CHANNEL_CAPACITY = 300;
+/** Synthetic policy, not an original server value. Client stores capacity as u8. */
+const DEFAULT_CHANNEL_CAPACITY = 255;
 const DEFAULT_CHANNELS = [
   { name: '新手頻道 1', world: 1, capacity: DEFAULT_CHANNEL_CAPACITY },
   { name: '新手頻道 2', world: 1, capacity: DEFAULT_CHANNEL_CAPACITY },
@@ -248,8 +236,6 @@ export class BnbServer {
 
   constructor(cfg: BnbServerConfig) {
     this.log = cfg.log ?? (() => {});
-    this.db = openDatabase(cfg.databasePaths ?? ':memory:');
-    this.accounts = new AccountStore(this.db);
     // `--channel-capacity` only reshapes the *synthetic* roster. An explicit `channels` array
     // carries its own capacities and must not be silently overwritten, exactly as the reference
     // only uses the flag when its roster is synthetic (`channel_plan_is_synthetic`).
@@ -260,9 +246,19 @@ export class BnbServer {
     const base = named ?? DEFAULT_CHANNELS;
     const channels = cfg.channels
       ?? (cap === undefined ? base : base.map((c) => ({ ...c, capacity: cap })));
+    if (channels.length > MAX_CHANNELS) throw new RangeError(`at most ${MAX_CHANNELS} channels are supported`);
+    for (const ch of channels) {
+      if (!Number.isInteger(ch.world) || ch.world < 0 || ch.world > 0xffff) {
+        throw new RangeError(`channel world must be in 0..65535, got ${ch.world}`);
+      }
+      if (!Number.isInteger(ch.capacity) || ch.capacity < 0 || ch.capacity > 255) {
+        throw new RangeError(`channel capacity must be in 0..255, got ${ch.capacity}`);
+      }
+    }
+    this.db = openDatabase(cfg.databasePaths ?? ':memory:');
+    this.accounts = new AccountStore(this.db);
     const hostname = cfg.host ?? DEFAULT_TCP_BIND_HOST;
-    // One shared instance: both listeners answer C->S 9 from it, and two copies would let them
-    // disagree about whether the client's cached channel blob is current.
+    // Stage B resources are distinct from the dynamically generated channel2 roster.
     const resources = cfg.resources ?? { payloads: new Map(), versions: new Map() };
 
     this.loginDispatcher = new LoginDispatcher({
@@ -359,7 +355,7 @@ export class BnbServer {
       mapCount: this.assets?.mapCount ?? 1,
       tickets: this.tickets,
       db: this.db,
-      resources,
+      channelPayload: () => this.loginDispatcher.channelPayload(),
       log: this.log,
       schedule: (fn, delayMs) => {
         const t = setTimeout(fn, delayMs);

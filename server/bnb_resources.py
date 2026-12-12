@@ -227,8 +227,8 @@ def encode_multisvr(groups: List[Dict[str, object]], servers: List[Dict[str, obj
 # ---------------------------------------------------------------------------
 # channel2_%03d%s.ssd — sub_5D3BFC / sub_5D3D3F (S->C op 10 / 76 inner payload)
 # Layout: u16 count; count * {
-#   str name(<=32B), u16 f37900, u32 f41996, u32 capacity(43020), u16 world(44044),
-#   u32 f46092, u32 populationRaw(47116), u8 f48144, u8 f52240, u16 f56336, u16 f60432
+#   str name(<=32B), u16 f37900, u8 f41996, u8 capacity(43020), u16 world(44044),
+#   u8 f46092, u8 populationRaw(47116), u8 f48144, u8 f52240, u16 f56336, u16 f60432
 # }
 # Client quirk (sub_5D3D3F): if (populationRaw & 0xFF) // 5 == 1 and capacity == 10:
 #   populationRaw = (populationRaw & ~0xFF) | ((populationRaw & 0xFF) % 5); capacity = 18
@@ -246,11 +246,11 @@ CHANNEL_FIELDS = (
 _CHANNEL_READERS = {
     "name": lambda r: r.cp_str(),
     "f37900": lambda r: r.u16(),
-    "f41996": lambda r: r.u32(),
-    "capacity": lambda r: r.u32(),
+    "f41996": lambda r: r.u8(),
+    "capacity": lambda r: r.u8(),
     "world": lambda r: r.u16(),
-    "f46092": lambda r: r.u32(),
-    "population": lambda r: r.u32(),
+    "f46092": lambda r: r.u8(),
+    "population": lambda r: r.u8(),
     "f48144": lambda r: r.u8(),
     "f52240": lambda r: r.u8(),
     "f56336": lambda r: r.u16(),
@@ -265,11 +265,11 @@ _CHANNEL_READERS = {
 _CHANNEL_WRITERS = {
     "name": None,          # handled specially: CP950 clamp to 32 bytes (_mbsncpy buffer)
     "f37900": lambda w, v: w.u16(v),
-    "f41996": lambda w, v: w.u32(v),
-    "capacity": lambda w, v: w.u32(v),
+    "f41996": lambda w, v: w.u8(v),
+    "capacity": lambda w, v: w.u8(v),
     "world": lambda w, v: w.u16(v),
-    "f46092": lambda w, v: w.u32(v),
-    "population": lambda w, v: w.u32(v),
+    "f46092": lambda w, v: w.u8(v),
+    "population": lambda w, v: w.u8(v),
     "f48144": lambda w, v: w.u8(v),
     "f52240": lambda w, v: w.u8(v),
     "f56336": lambda w, v: w.u16(v),
@@ -317,7 +317,10 @@ def encode_channel_list(channels: List[Dict[str, object]]) -> bytes:
                     name_b = raw_name
                 w.raw_str(name_b)
                 continue
-            _CHANNEL_WRITERS[field](w, int(ch.get(field, _CHANNEL_ZERO)))
+            value = int(ch.get(field, _CHANNEL_ZERO))
+            if field in ("f41996", "capacity", "f46092", "population", "f48144", "f52240") and not 0 <= value <= 255:
+                raise ResourceFormatError(f"channel {field} must be in 0..255, got {value}")
+            _CHANNEL_WRITERS[field](w, value)
     return w.bytes()
 
 

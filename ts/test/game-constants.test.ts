@@ -216,7 +216,7 @@ describe('server-side limits and timings', () => {
     // MAX_CHANNEL_NAME_BYTES is private. 32 is the `str name (<= 32 bytes, CP950)` field width
     // documented in channel-list.ts:9; a longer name is clamped by the encoder rather than
     // silently accepted, which the encode/decode round trip below demonstrates.
-    const encoded = encodeChannelList([{ name: 'x'.repeat(40), capacity: 8 } as never]);
+    const encoded = encodeChannelList([{ name: 'x'.repeat(40), capacity: 8, world: 1, population: 0 }]);
     expect(encoded.length).toBeGreaterThan(0); // the clamp happens; the width is 32, not 40
   });
 

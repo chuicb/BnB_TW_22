@@ -8,11 +8,11 @@
  *   count * {
  *     str  name        (<= 32 bytes, CP950)
  *     u16  f37900
- *     u32  f41996
- *     u32  capacity
+ *     u8   f41996
+ *     u8   capacity
  *     u16  world
- *     u32  f46092
- *     u32  population
+ *     u8   f46092
+ *     u8   population
  *     u8   f48144
  *     u8   f52240
  *     u16  f56336
@@ -82,10 +82,10 @@ class LEWriter {
     return this;
   }
 
-  /** `str`: u16 length followed by the CP950 bytes, both little-endian. */
+  /** `str`: u32 length followed by the CP950 bytes, little-endian. */
   str(s: string): this {
     const b = toCp950Bytes(s, MAX_CHANNEL_NAME_BYTES);
-    this.u16(b.length);
+    this.u32(b.length);
     return this.raw(b);
   }
 
@@ -108,13 +108,21 @@ export function encodeChannelList(channels: readonly ChannelRecord[]): Uint8Arra
   }
   const w = new LEWriter().u16(channels.length);
   for (const ch of channels) {
+    for (const [name, value] of [['capacity', ch.capacity], ['population', ch.population]] as const) {
+      if (!Number.isInteger(value) || value < 0 || value > 255) {
+        throw new RangeError(`channel ${name} must be in 0..255, got ${value}`);
+      }
+    }
+    if (!Number.isInteger(ch.world) || ch.world < 0 || ch.world > 0xffff) {
+      throw new RangeError(`channel world must be in 0..65535, got ${ch.world}`);
+    }
     w.str(ch.name);
     w.u16(0); // f37900
-    w.u32(0); // f41996
-    w.u32(ch.capacity);
+    w.u8(0); // f41996
+    w.u8(ch.capacity);
     w.u16(ch.world);
-    w.u32(0); // f46092
-    w.u32(ch.population);
+    w.u8(0); // f46092
+    w.u8(ch.population);
     w.u8(0); // f48144
     w.u8(0); // f52240
     w.u16(0); // f56336
@@ -133,38 +141,35 @@ export function encodeChannelList(channels: readonly ChannelRecord[]): Uint8Arra
  */
 export function decodeChannelList(payload: Uint8Array): ChannelRecord[] {
   let o = 0;
-  const u8 = (): number => payload[o++]!;
-  const u16 = (): number => {
-    const v = payload[o]! | (payload[o + 1]! << 8);
-    o += 2;
-    return v;
-  };
-  const u32 = (): number => {
-    const v = (payload[o]! | (payload[o + 1]! << 8) | (payload[o + 2]! << 16)) + payload[o + 3]! * 2 ** 24;
-    o += 4;
-    return v >>> 0;
-  };
-  const str = (): string => {
-    const n = u16();
-    const b = payload.slice(o, o + n);
+  const take = (n: number): Uint8Array => {
+    if (n > payload.length - o) throw new RangeError(`truncated channel list at ${o}`);
+    const result = payload.subarray(o, o + n);
     o += n;
-    return decodeCp950(b);
+    return result;
+  };
+  const u8 = (): number => take(1)[0]!;
+  const u16 = (): number => { const b = take(2); return b[0]! | (b[1]! << 8); };
+  const u32 = (): number => {
+    const b = take(4);
+    return (b[0]! | (b[1]! << 8) | (b[2]! << 16) | (b[3]! << 24)) >>> 0;
   };
   const count = u16();
+  if (count > MAX_CHANNELS) throw new RangeError(`too many channels: ${count}`);
   const out: ChannelRecord[] = [];
   for (let i = 0; i < count; i++) {
-    const name = str();
+    const name = decodeCp950(take(u32()));
     u16(); // f37900
-    u32(); // f41996
-    const capacity = u32();
+    u8(); // f41996
+    const capacity = u8();
     const world = u16();
-    u32(); // f46092
-    const population = u32();
+    u8(); // f46092
+    const population = u8();
     u8(); // f48144
     u8(); // f52240
     u16(); // f56336
     u16(); // f60432
     out.push({ name, world, capacity, population });
   }
+  if (o !== payload.length) throw new RangeError(`trailing channel list bytes: ${payload.length - o}`);
   return out;
 }

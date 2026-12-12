@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { resourceVersion } from '../src/wire/smartstream.ts';
+import { encodeChannelList, decodeChannelList } from '../src/wire/channel-list.ts';
 import type { Round } from '../src/game/round.ts';
 import { TYPE_ID_DRILL, TYPE_ID_REMOTE_BOMB, USE_ACTION_DART } from '../src/game/loadout.ts';
 import { ROUND_END_DELAY_MS } from '../src/server/game-channel.ts';
@@ -2496,28 +2497,23 @@ describe('thrown bomb over the wire', () => {
 
 describe('the C->S 9 reply compares the client hash against the real version', () => {
   test('a client whose hash matches the served payload is told there is no update', async () => {
-    // The distinguishing case is a *matching* non-zero hash: `clientHash !== 0` says "stale",
-    // `clientHash !== channelVersion` says "current". With no payload configured the server's
-    // version is 0, so the two rules agree for every non-zero hash and a test built on the
-    // default server cannot tell them apart -- which is why this one configures a payload and
-    // sends back its real Adler-32.
-    const payload = new Uint8Array(512).fill(97); // compresses; encoded and decoded hashes differ
+    const channels = [{ name: 'a'.repeat(32), world: 1, capacity: 20 }];
+    const payload = encodeChannelList([{ ...channels[0]!, population: 0 }]);
     server = new BnbServer({
       host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
       defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,
-      log: () => {},
-      resources: { payloads: new Map([[1, payload]]), versions: new Map() },
+      channels, log: () => {},
+      resources: { payloads: new Map([[1, new Uint8Array([0xde, 0xad])]]), versions: new Map() },
     });
     const ports = await server.start();
     const ch = await loginToChannel(ports, `cs9m${Date.now() % 100000}`);
     const version = resourceVersion(payload);
-
     ch.send(new PacketWriter(9, 2).u32(version));
     const { pkt } = await ch.until(76);
     const r = new PacketReader(pkt.payload, 3);
     expect(r.u32()).toBe(version);
-    expect(r.u8()).toBe(0);        // current: nothing to download
-    expect(r.remaining).toBe(0);   // and no smartstream body follows
+    expect(r.u8()).toBe(0);
+    expect(r.remaining).toBe(0);
     ch.end();
   }, 20_000);
 
@@ -2536,7 +2532,8 @@ describe('the C->S 9 reply compares the client hash against the real version', (
     const r = new PacketReader(pkt.payload, 3);
     expect(r.u32()).toBe(0xdeadbeef);
     expect(r.u8()).toBe(1);
-    expect(r.remaining).toBeGreaterThan(0); // the table came with it
+    expect(decodeChannelList(r.smartstream()).length).toBeGreaterThan(0);
+    expect(r.remaining).toBe(0);
     ch.end();
   }, 20_000);
 

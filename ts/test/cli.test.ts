@@ -40,7 +40,7 @@ describe('the flag table matches the reference CLI', () => {
     expect(CLI_DEFAULTS.udpPort).toBeUndefined();
     expect(CLI_DEFAULTS.loginIp).toBe('127.0.0.1');
     expect(CLI_DEFAULTS.channelName).toBe('新手頻道 1');
-    expect(CLI_DEFAULTS.channelCapacity).toBe(300); // DEFAULT_CHANNEL_CAPACITY
+    expect(CLI_DEFAULTS.channelCapacity).toBe(255); // DEFAULT_CHANNEL_CAPACITY
     expect(CLI_DEFAULTS.mapId).toBe(298); // DEFAULT_MAP_ID = Village00
     expect(CLI_DEFAULTS.fuseFallback).toBe(3.5);
     expect(CLI_DEFAULTS.bubbleTimeout).toBe(7.5);
@@ -90,6 +90,11 @@ describe('the flag table matches the reference CLI', () => {
     expect(parseCli(['--bubble-timeout', '-1']).bubbleTimeout).toBe(-1);
     expect(parseCli(['--bubble-timeout=-1']).bubbleTimeout).toBe(-1);
     expect(parseCli(['--fuse-fallback', '-0.5']).fuseFallback).toBe(-0.5);
+  });
+
+  test('channel capacity rejects values the client u8 cannot represent', () => {
+    for (const n of ['-1', '256', '1.5']) expect(() => parseCli(['--channel-capacity', n])).toThrow(/channel-capacity/);
+    expect(parseCli(['--channel-capacity', '255']).channelCapacity).toBe(255);
   });
 
   test('a non-numeric value is rejected rather than coerced to 0', () => {
@@ -210,7 +215,7 @@ describe('the flags are observable on the wire', () => {
 
   /**
    * The roster with `capacity` and `name` is the S->C 10 `Channel_ListPush` smartstream -- the
-   * `channel2` payload whose records are `{str name, u16 f37900, u32 f41996, u32 capacity, ...}`
+   * `channel2` payload whose records are `{u32-length str name, u16 f37900, u8 f41996, u8 capacity, ...}`
    * (spec L644-646). S->C 4 is `Login_Result` and carries no channel data at all, which is what
    * the first draft of these two tests wrongly assumed.
    */
