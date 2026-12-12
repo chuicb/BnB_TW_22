@@ -216,7 +216,20 @@ def main() -> int:
         print("ts/src:      (a private constant exercised through a public method is covered")
         print("             without being named -- that list is a to-review set, not a gap list)")
 
-    if "--fail-on-gaps" in sys.argv and (gaps or ts_gaps):
+    # `--fail-on-gaps` used to consult only `gaps`/`ts_gaps` -- "a name no test mentions" --
+    # and ignore the two `unread` counters below it. So the detection this tool advertises
+    # ("defined but never read") could report a hit and still exit 0, and it did: a constant
+    # injected as dead was printed in the summary and the exit code stayed 0. Being named by a
+    # test is a weak signal (the docstring says so); *never being read* is the strong one, and
+    # it was the one that could not gate.
+    #
+    # Only the *unread* counters are fatal. `gaps` ("a name no test mentions") is the
+    # to-review set: 44 TS constants are in it on a clean tree and every one of them is read by
+    # production code, so making that fatal would mean the flag can never be green and would be
+    # skipped -- which is how a gate becomes decoration (§139.59).
+    #
+    # Unread is different in kind: a constant nothing reads carries no information at all.
+    if "--fail-on-gaps" in sys.argv and (unread_total or ts_unread):
         return 1
     return 0
 

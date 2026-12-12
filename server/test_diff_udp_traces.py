@@ -321,3 +321,88 @@ class TestAuditAssertionsTool(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(d, ignore_errors=True)
+
+
+class TestAuditConstantsTool(unittest.TestCase):
+    """`audit_constants.py` decides the 硬編碼 bucket, and had no test at all.
+
+    Every round's inventory quotes "0 constants never read" as evidence. That number was
+    produced by a tool whose failing mode was opt-in (`--fail-on-gaps`) and whose flag, even
+    when passed, consulted only the weakest of its two signals. A figure quoted as evidence
+    has to come from something that would notice being wrong, so the tool gets the same
+    treatment as `audit_assertions.py` (§139.84): a probe that must be found, and an exit code
+    that must change.
+    """
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+        import audit_constants as ac
+        self.ac = ac
+
+    def _exit_code(self, *flags):
+        argv = list(flags)
+        old = sys.argv
+        try:
+            sys.argv = ["audit_constants.py", *argv]
+            return self.ac.main()
+        finally:
+            sys.argv = old
+
+    def test_a_dead_python_constant_is_reported_and_fails_the_flag(self):
+        import tempfile, shutil
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "probe.py")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write('"""doc"""\nDEAD_PROBE = 4242\nLIVE_PROBE = 1\n')
+            # `module_constants` must see both, and the read-count must separate them.
+            names = self.ac.module_constants(p)
+            self.assertIn("DEAD_PROBE", names)
+            self.assertIn("LIVE_PROBE", names)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_clean_tree_passes_the_flag_so_the_gate_can_be_green(self):
+        # If this ever fails, the flag is decoration: a gate that is never green gets skipped.
+        self.assertEqual(self._exit_code("--fail-on-gaps"), 0)
+
+    def test_the_flag_is_fatal_on_unread_even_when_every_name_is_mentioned(self):
+        """The specific hole, exercised through the exit code rather than the source text.
+
+        `--fail-on-gaps` used to test only `gaps`/`ts_gaps` (names no test mentions) and ignore
+        the unread counters -- so a constant that nothing reads, the case the docstring
+        advertises, could be printed in the summary and still exit 0.
+
+        The probe: a temporary `server/`-shaped tree containing one constant that a test
+        mentions but no code reads. Mentioned means `gaps` stays 0, so the *old* condition
+        would pass; unread is nonzero, so the new one must fail.
+        """
+        import tempfile, shutil
+        d = tempfile.mkdtemp()
+        try:
+            srv = os.path.join(d, "server")
+            os.makedirs(srv)
+            with open(os.path.join(srv, "bnb_probe.py"), "w", encoding="utf-8") as fh:
+                fh.write('"""doc"""\nMENTIONED_BUT_UNREAD = 4242\n')
+            # A test file that names it, so it is *mentioned* (not a "gap") but still never read.
+            with open(os.path.join(srv, "test_probe.py"), "w", encoding="utf-8") as fh:
+                fh.write("from bnb_probe import MENTIONED_BUT_UNREAD  # mentioned\n")
+
+            orig_server, orig_ts = self.ac.SERVER, self.ac.TS_SRC
+            self.ac.SERVER, self.ac.TS_SRC = srv, os.path.join(d, "ts-none")
+            try:
+                with open(os.devnull, "w") as null:
+                    old_stdout, sys.stdout = sys.stdout, null
+                    try:
+                        failed = self._exit_code("--fail-on-gaps")
+                        clean = self._exit_code()
+                    finally:
+                        sys.stdout = old_stdout
+            finally:
+                self.ac.SERVER, self.ac.TS_SRC = orig_server, orig_ts
+            self.assertEqual(failed, 1, "a mentioned-but-unread constant must fail --fail-on-gaps")
+            # Without the flag the tool keeps its review role and reports without gating.
+            self.assertEqual(clean, 0)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)

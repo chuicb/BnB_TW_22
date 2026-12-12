@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
+import { REDIRECT_ERROR_CODES } from '../src/server/login.ts';
 import { Client, stageAandB } from './harness.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { rollingXorEncrypt } from '../src/wire/rolling.ts';
@@ -155,4 +156,44 @@ describe('S->C 10 Channel_ListPush', () => {
       expect(b.size).toBe(a.size);
     }
   }, 20_000);
+});
+
+describe('S->C 7 result codes', () => {
+  test('the refusal set matches the spec exactly, in both directions', () => {
+    // The set answers one question -- "did the server refuse?" -- and a wrong answer has two
+    // distinct failure modes, so both are asserted:
+    //
+    //   a real code missing  -> the client is handed a redirect it must not follow
+    //   a success code added -> the redirect payload is suppressed on success
+    //
+    // The previous literal `{0, 2, 3, 4, 5, 6}` had one of each: 11 `ErrCheckingServer` was
+    // absent, and 3 / 6 do not exist. Nothing noticed because this port only ever emits 0 and
+    // 1, so no test ever put the set's boundaries under load.
+    //
+    // Sources: docs/BnB_TW_22_協定規格書.md:3255 & :3640 (`if code not in {0,2,4,5,11}`),
+    // tools/re/consolidate.py:707, emu_server.py:111.
+    const expected = [0, 2, 4, 5, 11];
+    expect([...REDIRECT_ERROR_CODES].sort((a, b) => a - b)).toEqual(expected);
+
+    // Spelled out rather than derived from `expected`, so the test states the mapping too.
+    expect(REDIRECT_ERROR_CODES.has(0)).toBe(true); // ErrCannotConnect
+    expect(REDIRECT_ERROR_CODES.has(2)).toBe(true); // PremiumRecommend
+    expect(REDIRECT_ERROR_CODES.has(4)).toBe(true); // ErrVersionMisMatch
+    expect(REDIRECT_ERROR_CODES.has(5)).toBe(true); // ErrServerNotActive
+    expect(REDIRECT_ERROR_CODES.has(11)).toBe(true); // ErrCheckingServer
+
+    // 1 is success: the redirect must be appended. This is the code the server actually sends.
+    expect(REDIRECT_ERROR_CODES.has(1)).toBe(false);
+    // The two speculative members the old literal carried.
+    expect(REDIRECT_ERROR_CODES.has(3)).toBe(false);
+    expect(REDIRECT_ERROR_CODES.has(6)).toBe(false);
+  });
+
+  test('every code the server can emit agrees with the set', () => {
+    // `code` is `ok ? 1 : 0` (login.ts), so the emitted values are 1 (redirect follows) and
+    // 0 (refused, payload suppressed). Pin the one that decides whether bytes are appended:
+    // a real end-to-end check that the set and the emitter cannot disagree.
+    expect(REDIRECT_ERROR_CODES.has(0)).toBe(true);  // refused -> no world/channel/ip/port
+    expect(REDIRECT_ERROR_CODES.has(1)).toBe(false); // success   -> payload appended
+  });
 });

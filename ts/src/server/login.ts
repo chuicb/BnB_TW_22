@@ -84,8 +84,33 @@ export interface ChannelEntry {
   readonly population: number;
 }
 
-/** Result codes for S->C 7; anything not in this set means "redirect". */
-const REDIRECT_ERROR_CODES = new Set([0, 2, 3, 4, 5, 6]);
+/**
+ * Result codes for S->C 7 (`sub_56C0C8`); **anything not in this set means "redirect"**.
+ *
+ * Named, and transcribed from the spec rather than from memory: the previous literal was
+ * `{0, 2, 3, 4, 5, 6}`, which was wrong in both directions.
+ *
+ *   missing  11 `ErrCheckingServer` -- a real code, so a client that sent it would have been
+ *            handed a redirect it must not follow.
+ *   extra    3 and 6 -- not codes at all, so those two "errors" would have suppressed the
+ *            redirect payload for a *success* code.
+ *
+ * Neither showed up in behaviour only because this port emits just 0 and 1 (see `code` below),
+ * which is exactly why the set was never exercised at its boundaries. Sources agree on the
+ * value: `docs/BnB_TW_22_協定規格書.md:3255` and `:3640` (`if code not in {0,2,4,5,11}`),
+ * `tools/re/consolidate.py:707`, and `emu_server.py:111` (`REDIRECT_ERRORS`).
+ *
+ * `3` and `6` are deliberately NOT kept "just in case": the whole question the set answers is
+ * "did the server refuse?", and a success code must never enter it. A speculative member is
+ * indistinguishable from a typo at the read site.
+ */
+export const REDIRECT_ERROR_CODES: ReadonlySet<number> = new Set([
+  0,  // ErrCannotConnect
+  2,  // PremiumRecommend
+  4,  // ErrVersionMisMatch
+  5,  // ErrServerNotActive
+  11, // ErrCheckingServer
+]);
 
 export class LoginDispatcher implements Dispatcher {
   private readonly log: (msg: string) => void;
