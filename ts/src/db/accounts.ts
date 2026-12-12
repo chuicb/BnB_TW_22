@@ -137,14 +137,22 @@ export class AccountStore {
     return this.get(account);
   }
 
+  /** Atomically reserve a non-reusable u32 room ID across database-backed restarts. */
+  allocateRoomId(): number | null {
+    const row = this.db.query<{ value: number }, []>(
+      `UPDATE server_sequences SET value = value + 1
+       WHERE name = 'room_id' AND value < 4294967295 RETURNING value`,
+    ).get();
+    return row?.value ?? null; // exhausted (or missing sequence); never wrap to a duplicate
+  }
+
   /**
    * Record that a room opened.
    *
-   * Evidence, not state: nothing reads `rooms` back. The lobby directory is rebuilt in memory at
-   * startup (`room.ts:322` sorts its own map by `roomNo`), so this row exists to answer "what was
-   * open when it crashed" and for nothing else. §134 found the table created and never touched,
-   * behind a comment claiming it made lobby paging deterministic -- which was false, because
-   * the paging sort never consults SQLite.
+   * Evidence, not live room state: the lobby directory is rebuilt in memory at startup and
+   * never reads these rows for paging. Startup does inspect max(room_id) for allocator migration.
+   * This is an opening snapshot: later changes to title, chief or map are not recorded here.
+   * Audit writes can fail without preventing the room from opening.
    */
   logRoomOpened(entry: {
     roomId: number;
@@ -154,11 +162,16 @@ export class AccountStore {
     channel: number;
     mapId: number;
     mode: number;
+    chiefUid: number;
+    f2002: number;
+    mapGroup: number;
+    maxSlots: number;
   }): void {
     this.db.run(
-      `INSERT INTO rooms (room_id, room_no, title, chief_uid, world, channel, map_id, mode)
-       VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
-      [entry.roomId, entry.roomNo, entry.title, entry.world, entry.channel, entry.mapId, entry.mode],
+      `INSERT INTO rooms (room_id, room_no, title, chief_uid, world, channel, map_id, mode, f2002, map_group, max_slots)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [entry.roomId, entry.roomNo, entry.title, entry.chiefUid, entry.world, entry.channel, entry.mapId,
+       entry.mode, entry.f2002, entry.mapGroup, entry.maxSlots],
     );
   }
 

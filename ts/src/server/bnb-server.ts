@@ -370,21 +370,30 @@ export class BnbServer {
       ...(assetBombers === undefined ? {} : { bombers: assetBombers }),
       ...(mapMeta === undefined ? {} : { mapByName: mapMeta }),
       // Audit rows for the `rooms` table. The table's own comment used to claim two purposes and
-      // only one was ever true; §134 wired both halves up. Nothing reads these back -- the
-      // lobby directory sorts in memory -- so they are evidence for an operator after a crash
-      // and are deliberately fire-and-forget on the gameplay path.
+      // only one was ever true; §134 wired both halves up. The lobby directory sorts in memory;
+      // the stored opening snapshots are audit evidence, not live room state. The ID maximum is
+      // read during migration. Audit writes are best effort on the gameplay path.
+      allocateRoomId: () => {
+        try {
+          return this.accounts.allocateRoomId();
+        } catch (error) {
+          this.log(`[room] could not reserve durable ID: ${String(error)}`);
+          return null;
+        }
+      },
       onRoomOpened: (room) => {
         this.accounts.logRoomOpened({
           roomId: room.roomId,
           roomNo: room.roomNo,
           title: room.title,
-          // The audit row records the map, not the world/channel: those are per-session and the
-          // room can be listed before a channel is chosen. 0 means "not yet known" rather than
-          // a real world -- a distinction the operator reading this table needs.
-          world: 0,
-          channel: 0,
-          mapId: defaultMap.id,
-          mode: 0,
+          world: room.world,
+          channel: room.channel,
+          mapId: room.mapId,
+          mode: room.mode,
+          chiefUid: room.chiefUid,
+          f2002: room.f2002,
+          mapGroup: room.group,
+          maxSlots: room.maxSlots,
         });
       },
       onRoomClosed: (roomId) => this.accounts.logRoomClosed(roomId),

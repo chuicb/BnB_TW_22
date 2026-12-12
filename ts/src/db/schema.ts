@@ -57,10 +57,13 @@ CREATE TABLE IF NOT EXISTS cash_items (
  *
  * Kept, with the false claim removed, because the first half is a real property and it is the
  * one an operator would want after a crash: the room directory is rebuilt from scratch on
- * startup anyway (`rooms` is not consulted), so this table is evidence, not state. A row is
- * written when a room is created and marked closed when it is destroyed; nothing reads it back.
+ * startup anyway: room rows do not restore live rooms. A row is written when a room is created
+ * and marked closed when it is destroyed. On startup the maximum ID is also read to seed the
+ * persistent allocator when upgrading an older database.
  *
- * Only what survives a restart is here -- bombs, timers and sessions are process state.
+ * Each row is an opening snapshot, not a current-state mirror: edits, map changes and chief
+ * transfers are not reflected. Passwords are deliberately not copied into the audit row.
+ * Bombs, timers and sessions are process state.
  */
 const ROOMS = `
 CREATE TABLE IF NOT EXISTS rooms (
@@ -92,6 +95,13 @@ CREATE TABLE IF NOT EXISTS round_log (
   finished_at INTEGER NOT NULL DEFAULT (unixepoch())
 );`;
 
+/** Persistent high-water marks; room IDs appear on the wire and in audit rows. */
+const SEQUENCES = `
+CREATE TABLE IF NOT EXISTS server_sequences (
+  name TEXT PRIMARY KEY,
+  value INTEGER NOT NULL CHECK (value >= 0)
+);`;
+
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_accounts_uid ON accounts(uid);
 CREATE INDEX IF NOT EXISTS idx_accounts_last_seen ON accounts(last_seen);
@@ -104,15 +114,16 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   CASH_ITEMS,
   ROOMS,
   ROUND_LOG,
+  SEQUENCES,
   INDEXES,
 ];
 
 /**
  * Open a database and apply the schema.
  *
- * `path` is ':memory:' for tests. WAL is enabled for file databases so a crash cannot
- * leave a half-written profile behind; the profile write path is a single statement so
- * it is already atomic, but WAL also lets the lobby directory read while a round writes.
+ * `path` is ':memory:' for tests. File databases use WAL. Individual SQLite statements are
+ * atomic; separate per-player updates are not yet one transaction. With synchronous=NORMAL,
+ * recent committed transactions may be lost after an OS crash or power failure.
  */
 export function openDatabase(path = ':memory:'): Database {
   const db = new Database(path, { create: true });
@@ -120,8 +131,14 @@ export function openDatabase(path = ':memory:'): Database {
   if (path !== ':memory:') {
     db.run('PRAGMA journal_mode = WAL');
   }
-  // synchronous=NORMAL is safe under WAL and avoids an fsync per round summary.
+  // NORMAL trades power-loss durability of recent commits for fewer fsyncs; not a backup.
   db.run('PRAGMA synchronous = NORMAL');
   for (const stmt of SCHEMA_STATEMENTS) db.run(stmt);
+  // Upgrade existing databases without reusing IDs from either historical table. The maximum
+  // with the existing sequence is essential when a reservation had no successful audit write.
+  db.run(`INSERT INTO server_sequences (name, value)
+    VALUES ('room_id', max(coalesce((SELECT max(room_id) FROM rooms), 0),
+                           coalesce((SELECT max(room_id) FROM round_log), 0), 0))
+    ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
   return db;
 }

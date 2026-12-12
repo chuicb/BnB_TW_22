@@ -277,8 +277,8 @@ class TestResourceContainers(unittest.TestCase):
     def test_esfn_name_is_eight_bytes_not_nine(self):
         """The name field is `u32 len = 8` + b"Basket00" -- the trailing 0x20 belongs next door.
 
-        `docs/BnB_TW_22_協定規格書.md:337` records the name as `"Basket00 "` (9 chars). That
-        extra space is the low byte of the following `0x2003FFFF` dword, so the claim is an
+        An older spec recorded the name as `"Basket00 "` (9 chars). That
+        extra space is the first byte of the following data, so the claim is an
         off-by-one rather than a formatting slip. `assertIn` cannot tell the two apart: the
         stray 0x20 *is* present in the payload, so both spellings match a substring search.
         Asserting the length field is what actually distinguishes them.

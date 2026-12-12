@@ -32,7 +32,7 @@ function freeTcpPort(): number {
 describe('the relay sits at the redirect port + 1', () => {
   test('an OS-assigned channel port puts the relay one above it, not one above 0', async () => {
     // Through the real CLI translation, so the `--game-port 0` path is what is under test.
-    const cfg = toServerConfig(parseCli(['--host', '127.0.0.1', '--game-port', '0', '--port', '0']));
+    const cfg = toServerConfig(parseCli(['--database', ':memory:', '--host', '127.0.0.1', '--game-port', '0', '--port', '0']));
     expect(cfg.udpPort).toBeNull();
     const server = new BnbServer({ ...cfg, assetRoot: ROOT, log: () => {} });
     servers.push(server);
@@ -63,7 +63,7 @@ describe('the relay sits at the redirect port + 1', () => {
   }, 20_000);
 
   test('--no-udp leaves no relay, so nothing advertises one', async () => {
-    const cfg = toServerConfig(parseCli(['--host', '127.0.0.1', '--no-udp', '--game-port', '0']));
+    const cfg = toServerConfig(parseCli(['--database', ':memory:', '--host', '127.0.0.1', '--no-udp', '--game-port', '0']));
     const server = new BnbServer({ ...cfg, assetRoot: ROOT, log: () => {} });
     servers.push(server);
     const ports = await server.start();

@@ -317,7 +317,7 @@ s = (seed ^ 0x53351D9C) & 0xFFFFFFFF
 | `filterstr` | `filterstr.ssd`（173 B） | `u16 n` × `{ u8 flag, str word, str replacement }` | **30** 筆；410 B | `0xBDB356FC` |
 | `multisvr` | 由 S→C op 1 下發（無本地 `.ssd`） | `u8 nGrp` × `{ str grpName, str desc, u32 val }; u16 nSvr` × `{ u32 ipLE, u16 port, u8 flag }; u8 defaultGrp` | 依伺服器組態（`emu_server.py` 預設 1 群組 / 1 伺服器） | 對序列化後 LE payload 計算 Adler-32 |
 | `fxdynimginfo` | `fxdynimginfo.ssd`（**本 build 不存在**） | 動態圖片資源表 | 無 → S→C 189 送 `hasUpdate=0` | `0`（本地版本 `[dword_92AAF8+8] = 0`） |
-| `esfn`（彩蛋籃名稱） | `esfn.ssd`（39 B） | `u8 count` + `str name`（如 `"Basket00 "`）等 | 25 B | `0x491E0722` |
+| `esfn`（彩蛋籃相關資源） | `esfn.ssd`（39 B） | 開頭 `u8 1` + `u32 len=8` + `"Basket00"`；後續 12 B 的結構未確認（見資產層記錄 §8.1） | 25 B | `0x491E0722` |
 
 - **`csysstr`**：`CStringMan::sub_5CFE6C` 讀入後經 `sub_6682F0` 正規化鍵名（原始鍵首字元常帶分類前綴如 `?`、`2`、`!`）。已完整匯出至 `protocol/csysstr.json`。
 - **`stringtable`**：在 S→C 16 比對版本不符時，客戶端發送 **C→S 278** 空封包向伺服器索取新版（**S→C 200**，直接為 `smartstream`，無 `hasUpdate`；詳見 §7.3）。

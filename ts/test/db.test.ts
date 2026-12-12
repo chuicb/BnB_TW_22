@@ -221,7 +221,8 @@ describe('the audit tables are written, not just declared', () => {
    * works — its correctness is unknown, not verified. These assert the two writers.
    */
   test('a room can be logged open and then closed', () => {
-    store.logRoomOpened({ roomId: 7, roomNo: 3, title: 'T', world: 1, channel: 0, mapId: 298, mode: 0 });
+    store.logRoomOpened({ roomId: 7, roomNo: 3, title: 'T', world: 1, channel: 0, mapId: 298, mode: 0,
+      chiefUid: 1001, f2002: 0, mapGroup: 0, maxSlots: 8 });
     const row = db.query<{ room_no: number; title: string; closed: number }, [number]>(
       'SELECT room_no, title, closed FROM rooms WHERE room_id = ?',
     ).get(7)!;

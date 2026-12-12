@@ -229,6 +229,10 @@ export class Room {
 export class Lobby {
   private readonly rooms = new Map<number, Room>();
   private nextRoomId = 1;
+
+  /** Production can reserve durable wire IDs; isolated lobbies keep an in-memory sequence. */
+  constructor(private readonly allocateRoomId?: () => number | null) {}
+
   /** (world<<8|channel) -> set of roomNos in use. */
   private readonly usedNos = new Map<number, Set<number>>();
 
@@ -288,7 +292,11 @@ export class Lobby {
     mapSpawns?: number;
   }): Room | null {
     if (this.rooms.size >= MAX_ROOMS) return null;
-    const roomId = this.nextRoomId++;
+    const roomId = this.allocateRoomId === undefined ? this.nextRoomId++ : this.allocateRoomId();
+    // IDs are emitted as u32. Fail closed on exhaustion or a broken allocator, never wrap/reuse.
+    if (roomId === null || !Number.isInteger(roomId) || roomId < 1 || roomId > 0xffffffff || this.rooms.has(roomId)) {
+      return null;
+    }
     const roomNo = this.allocRoomNo(init.world, init.channel);
     const room = new Room({
       roomId,

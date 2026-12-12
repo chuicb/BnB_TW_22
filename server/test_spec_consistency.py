@@ -149,6 +149,17 @@ class TestSpecDataClaims(unittest.TestCase):
             self.assertEqual(got, want, f"{arc}.idx entry count")
             self.assertIn(f"{want:,}", self.spec, f"spec no longer states {arc} count")
 
+    def test_esfn_spec_name_uses_length_not_a_substring(self):
+        payload = br.load_local_payload("esfn.ssd")
+        self.assertIsNotNone(payload)
+        n = int.from_bytes(payload[1:5], "little")
+        name = payload[5:5 + n].decode("ascii")
+        row = next(line for line in self.spec.splitlines() if line.startswith("| `esfn`"))
+        self.assertEqual((n, name, len(payload) - 5 - n), (8, "Basket00", 12))
+        self.assertIn(f'`"{name}"`', row)
+        self.assertNotIn('`"Basket00 "`', row)
+        self.assertIn("後續 12 B 的結構未確認", row)
+
     def test_map_table_size_and_spot_entries(self):
         mt = br.load_map_table()
         self.assertEqual(len(mt), 319)

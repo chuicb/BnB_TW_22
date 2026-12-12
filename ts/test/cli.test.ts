@@ -30,6 +30,7 @@ describe('the flag table matches the reference CLI', () => {
   test('defaults are the oracle argparse defaults', () => {
     // emu_server.py:6042-6072, one line per flag.
     expect(CLI_DEFAULTS.host).toBe('0.0.0.0');
+    expect(CLI_DEFAULTS.database).toBe('bnb.sqlite3');
     expect(CLI_DEFAULTS.port).toBe(8510);
     expect(CLI_DEFAULTS.gamePort).toBe(8520);
     // `--udp-port` is the one flag whose default is *not* a number here, and deliberately so:
@@ -99,6 +100,13 @@ describe('the flag table matches the reference CLI', () => {
 });
 
 describe('toServerConfig translates without dropping or inverting', () => {
+  test('SQLite is persistent by default and :memory: is an explicit opt-in', () => {
+    expect(toServerConfig(parseCli([])).databasePaths).toBe('bnb.sqlite3');
+    expect(toServerConfig(parseCli(['--database', '/tmp/bnb-test.sqlite'])).databasePaths).toBe('/tmp/bnb-test.sqlite');
+    expect(toServerConfig(parseCli(['--database', ':memory:'])).databasePaths).toBe(':memory:');
+    expect(() => parseCli(['--database', ''])).toThrow(/--database/);
+  });
+
   test('the negative flags invert; the positive ones pass through', () => {
     const on = toServerConfig(parseCli(['--allow-solo', '--auto-start']));
     expect(on.allowSolo).toBe(true);
@@ -191,7 +199,7 @@ describe('toServerConfig translates without dropping or inverting', () => {
 describe('the flags are observable on the wire', () => {
   async function run(extra: string[]): Promise<{ server: BnbServer; ports: { loginPort: number; channelPort: number } }> {
     const config = toServerConfig(
-      parseCli(['--port', '0', '--game-port', '0', '--udp-port', '0', ...extra]),
+      parseCli(['--database', ':memory:', '--port', '0', '--game-port', '0', '--udp-port', '0', ...extra]),
       { assetRoot: ROOT, log: () => {} },
     );
     const server = new BnbServer(config);

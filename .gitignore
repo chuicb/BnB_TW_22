@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .re_cache/
 node_modules/
+bnb.sqlite3
+bnb.sqlite3-wal
+bnb.sqlite3-shm
+bnb.sqlite3-journal

@@ -177,7 +177,9 @@ export interface ChannelConfig {
    * the reference has no persistence at all, and a test that does not care about the audit
    * table should not have to provide one.
    */
-  readonly onRoomOpened?: (room: { roomId: number; roomNo: number; title: string }) => void;
+  readonly onRoomOpened?: (room: Room) => void;
+  /** Reserve a durable u32 ID; null rejects creation without consuming a room slot. */
+  readonly allocateRoomId?: () => number | null;
   /** The close half. Both destroy paths call `broadcastRoomRemove`, so this fires exactly once. */
   readonly onRoomClosed?: (roomId: number) => void;
   /**
@@ -236,7 +238,7 @@ export interface ChannelConfig {
 export const PREPARE_SYNC_DELAY_MS = 250;
 
 export class ChannelDispatcher implements Dispatcher {
-  readonly lobby = new Lobby();
+  readonly lobby: Lobby;
   private readonly store: AccountStore;
   private readonly sessions = new Set<Session>();
   private readonly log: (msg: string) => void;
@@ -251,6 +253,7 @@ export class ChannelDispatcher implements Dispatcher {
   >();
 
   constructor(private readonly cfg: ChannelConfig) {
+    this.lobby = new Lobby(cfg.allocateRoomId);
     this.store = new AccountStore(cfg.db);
     this.log = cfg.log ?? (() => {});
   }
@@ -1507,7 +1510,11 @@ export class ChannelDispatcher implements Dispatcher {
     session.phase = 'prepare';
     // Audit trail only: the lobby directory is rebuilt in memory at startup and never reads this
     // back, so a failure here must not stop the room from opening.
-    this.cfg.onRoomOpened?.({ roomId: room.roomId, roomNo: room.roomNo, title: room.title });
+    try {
+      this.cfg.onRoomOpened?.(room);
+    } catch (error) {
+      this.log(`[room] audit open failed for ${room.roomId}: ${String(error)}`);
+    }
     this.log(`[${session.peer}] created room id=${room.roomId} roomNo=${room.roomNo}`);
     roomCreateResult(session, room);
     // S->C 82 (the upsert) is what *adds* the row to every other lobby user's directory. The
@@ -2114,7 +2121,11 @@ export class ChannelDispatcher implements Dispatcher {
     // Both destroy paths funnel through here, so this is the one place that has to mark the
     // audit row closed. It runs before the viewer loop so a throw in the loop cannot leave the
     // row saying the room is still open.
-    this.cfg.onRoomClosed?.(roomId);
+    try {
+      this.cfg.onRoomClosed?.(roomId);
+    } catch (error) {
+      this.log(`[room] audit close failed for ${roomId}: ${String(error)}`);
+    }
     for (const s of this.sessions) {
       if (s.closed || !s.lobbyReady) continue;
       // Lobby viewers only, exactly like `broadcastRoomUpdate`: a player already seated in a room

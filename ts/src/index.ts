@@ -48,6 +48,8 @@ export interface CliOptions {
   fuseFallback: number;
   bubbleTimeout: number;
   selfTest: boolean;
+  /** SQLite path; ':memory:' explicitly disables persistence. */
+  database: string;
 }
 
 /**
@@ -76,6 +78,7 @@ export const CLI_DEFAULTS: Readonly<CliOptions> = {
   fuseFallback: 3.5,
   bubbleTimeout: 7.5,
   selfTest: false,
+  database: 'bnb.sqlite3',
 };
 
 /**
@@ -130,6 +133,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
       'fuse-fallback': { type: 'string' },
       'bubble-timeout': { type: 'string' },
       'self-test': { type: 'boolean' },
+      database: { type: 'string' },
     },
   });
 
@@ -163,6 +167,8 @@ export function parseCli(argv: readonly string[]): CliOptions {
 
   const d = CLI_DEFAULTS;
   const loginIp = values['login-ip'] ?? d.loginIp;
+  const database = values.database ?? d.database;
+  if (database.trim() === '') throw new Error('--database must be a non-empty path or :memory:');
   return {
     host: values.host ?? d.host,
     port: port(values.port, d.port, '--port'),
@@ -183,6 +189,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
     fuseFallback: num(values['fuse-fallback'], d.fuseFallback, '--fuse-fallback'),
     bubbleTimeout: num(values['bubble-timeout'], d.bubbleTimeout, '--bubble-timeout'),
     selfTest: values['self-test'] === true,
+    database,
   };
 }
 
@@ -215,6 +222,7 @@ export function toServerConfig(o: CliOptions, extra: { assetRoot?: string; log?:
     loginPort: o.port,
     channelPort: o.gamePort,
     redirectIp,
+    databasePaths: o.database,
     // `--no-udp` disables the relay entirely (the oracle passes `udp_port=None`, and S->C 135
     // advertises relayIp=0). Omitting the field is what does that here.
     //
@@ -252,7 +260,8 @@ const HELP = `Usage: bun run src/index.ts [options]
 
 BnB TW login + channel/lobby/room/game + MTUDP relay server (TypeScript port).
 
-Options (mirrors emu_server.py:6041-6073):
+Options (includes emu_server.py options plus SQLite storage):
+  --database PATH             SQLite file (default ./bnb.sqlite3; :memory: is temporary)
   --host HOST                 bind address (default 0.0.0.0)
   --port N                    login TCP port (default 8510)
   --game-port N               redirected channel/lobby TCP port (default 8520)
@@ -309,6 +318,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 
   const server = new BnbServer(config);
   const ports = await server.start();
+  process.stdout.write(`SQLite database: ${opts.database}\n`);
   process.stdout.write(`BnB TW login server listening on ${opts.host}:${ports.loginPort}\n`);
   process.stdout.write(
     `BnB TW channel/lobby server listening on ${opts.host}:${ports.channelPort} (advertised ${config.redirectIp}:${ports.channelPort})\n`,
