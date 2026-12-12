@@ -97,8 +97,8 @@ export const CHAT_REFILL_SEC = 0.4;
 /**
  * Chat body limit, in characters.
  *
- * Spec L997/L6334 (`sanitize_chat_text` ≤160) and the reference's own `MAX_CHAT_CHARS`
- * (emu_server.py:156). The limiting path is subtle and lives in `sanitizeChatText`: a leading
+ * 160 is an emulator policy matching Python's `MAX_CHAT_CHARS`, not a proven client limit.
+ * The limiting path is subtle and lives in `sanitizeText`: a leading
  * `/` is padded with one space *before* truncation, so a 160-character command does not become
  * 161 after the pad is added.
  */

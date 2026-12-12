@@ -29,7 +29,13 @@ export function sanitizeText(text: string, maxChars: number): string {
   let out = '';
   for (const ch of text) {
     const cp = ch.codePointAt(0)!;
-    if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) continue;
+    // Exactly the reference's rule: `ch >= " " and ch != "\x7f"` (emu_server.py:196). That is
+    // `< 0x20 || == 0x7f` and nothing more. The C1 block (0x80..0x9F) is NOT excluded here
+    // because CP950 cannot produce it -- verified by sweeping the whole 94^2 pair space, where
+    // zero decoded code points land in 0x7F..0x9F. Filtering all C1 would therefore look
+    // equivalent on that input path but would change the helper's behavior for other callers;
+    // the direct sanitizer test covers that distinction.
+    if (cp < 0x20 || cp === 0x7f) continue;
     out += ch;
   }
   out = out.trim();

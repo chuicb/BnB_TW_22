@@ -280,7 +280,7 @@ export const OPCODES: readonly OpcodeInfo[] = [
   { op: 294, name: 'TCP_C2S_294', protos: 'TCP', c2s: true, s2c: false },
   { op: 295, name: 'TCP_C2S_295', protos: 'TCP', c2s: true, s2c: false },
   { op: 296, name: 'Lobby_InitPull296', protos: 'TCP', c2s: true, s2c: false },
-  { op: 297, name: 'Chat_WhisperFail', protos: 'TCP', c2s: true, s2c: false },
+  { op: 297, name: 'Sms_SendRequest', protos: 'TCP', c2s: true, s2c: false },
   { op: 298, name: 'TCP_C2S_298', protos: 'TCP', c2s: true, s2c: false },
   { op: 299, name: 'TCP_C2S_299', protos: 'TCP', c2s: true, s2c: false },
   { op: 300, name: 'TCP_C2S_300', protos: 'TCP', c2s: true, s2c: false },

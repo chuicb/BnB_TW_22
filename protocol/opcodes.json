@@ -1965,7 +1965,8 @@
       "func": "0x4B8D42",
       "fields": [
        "u32 challenge"
-      ]
+      ],
+      "note": "u32 read by sub_697580 inside sub_4B8D42, which calls sub_5D06FA to send the C->S 8 response (u8 hasBlob, u32 len, raw[len]); see §139.123."
      }
     }
    ],
@@ -6393,7 +6394,7 @@
     {
      "proto": "TCP",
      "name": "Chat_MacroSlotSave",
-     "desc": "巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293）",
+     "desc": "巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 先送 C→S 290，再送 68，條件成立時另送 C→S 293）",
      "default_mode": 2,
      "site_count": 4,
      "variants": [
@@ -15260,7 +15261,7 @@
     {
      "proto": "TCP",
      "name": "Room_KickNoChief",
-     "desc": "無房主導致離開房間（無負載；BanCauseNoChief）",
+     "desc": "無房主導致離開房間（無負載；兩個 stage 各有自己的 handler，兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief）：CChattingStage 的 n117==117 → sub_4B3B1F，CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。",
      "stages": [
       "CChattingStage",
       "CPrepareStage"
@@ -15273,7 +15274,12 @@
         "CPrepareStage"
        ]
       }
-     ]
+     ],
+     "verified_layout": {
+      "func": "0x4B3B1F/0x4D620D",
+      "fields": [],
+      "note": "兩個 stage 各有自己的 handler：CChattingStage 的 n117==117 → sub_4B3B1F；CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief。"
+     }
     }
    ],
    "s2c_handler_classes": [
@@ -27427,8 +27433,8 @@
    "c2s": [
     {
      "proto": "TCP",
-     "name": "Chat_WhisperFail",
-     "desc": "密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg）",
+     "name": "Sms_SendRequest",
+     "desc": "CSmsDlg 訊息送出請求（sub_4810F3：通過對象、空訊息、長度與禁詞檢查後，CSendPacket 建立 opcode 297，三次 sub_6956C0 寫入 str，再由 sub_57B757 送出；失敗分支顯示 DonotHaveMsg、MsgLengthTooLong、CannotSendMsgMySelf 或 CurseWarnMsg，不送該封包；訊息長度比較為 0xC8 bytes）。【已修正】舊稱「密語失敗提示」並掛在 S→C，無法由此發送路徑支持；實際為 C→S 請求。",
      "default_mode": 2,
      "site_count": 1,
      "variants": [

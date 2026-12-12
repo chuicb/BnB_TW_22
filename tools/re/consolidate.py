@@ -15,7 +15,7 @@ OUT_DIR = os.path.join(REPO_ROOT, 'protocol')
 # Hand-verified semantic names for handshake / login / session / core packets.
 NAMES = {
     'C2S': {
-        68: ('Chat_MacroSlotSave', '巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293）'),
+        68: ('Chat_MacroSlotSave', '巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 先送 C→S 290，再送 68，條件成立時另送 C→S 293）'),
         98: ('Room_DetailInfoRequest', '房間詳細資訊請求（sub_4B8E1D：u8，對應 S→C 83 Room_DetailInfoResult）'),
         100: ('Room_SlotInfoRequest', '準備室槽位資訊請求（sub_558142：u8 n3 + u32(this+4120) + u8 sub_55CDA8()）'),
         101: ('Room_MemberNameRequest', '準備室成員名稱請求（sub_55B5B0：單一 str）'),
@@ -32,7 +32,11 @@ NAMES = {
         153: ('Game_RoundSettleReport', '回合結算回報（sub_50E705：取地圖 owner → sub_4E1292 找第一個 uid!=0 的玩家 → u8(this+45900) + u8 + u8 sub_44525F(+20)）'),
         277: ('Shop_LeaveRequest', '離開商店（sub_589D78，空負載直接送出；呼叫端 sub_52B00A：sub_5CDBD9(65) 為假即送，否則僅在 sub_5D9366 取得空字串時送）'),
         283: ('Shop_SellItem', '商店賣出道具（sub_58BFE0：SureToSellThis 確認框 → u32 charId(char+8) + u32 itemIdx；先驗 sellPrice/2 + fee <= 上限，超過則 CantSellOverLucci 而不送包）'),
-        297: ('Chat_WhisperFail', '密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg）'),
+        297: ('Sms_SendRequest', 'CSmsDlg 訊息送出請求（sub_4810F3：通過對象、空訊息、長度與禁詞檢查後，'
+                                 'CSendPacket 建立 opcode 297，三次 sub_6956C0 寫入 str，再由 sub_57B757 送出；'
+                                 '失敗分支顯示 DonotHaveMsg、MsgLengthTooLong、CannotSendMsgMySelf 或 CurseWarnMsg，'
+                                 '不送該封包；訊息長度比較為 0xC8 bytes）。【已修正】舊稱「密語失敗提示」並掛在 '
+                                 'S→C，無法由此發送路徑支持；實際為 C→S 請求。'),
         303: ('Room_EventTooltipAction', '活動提示框動作（CStage::sub_4BB107：u8 n + n×u8；字串 GlobalUI/Glob_EventToolTip / BuyItem / BuyItemPeriodChanger）'),
         307: ('Gachapon_DrawRequest', '轉蛋機抽獎請求（CGachaponDlg::sub_5C3330：u32；字串 GachaponCouponNotFound / ItemBagLimitOver）'),
         312: ('Basket_OpenLottery', '抽獎籃開獎（sub_5C1CBD：u8 + u32×4；字串 BasketDlgBreakingEgg / BasketDlgBagIsFull / BasketDlgNoHaveHammer / BasketDlgNoHaveBasket）'),
@@ -197,7 +201,10 @@ NAMES = {
         157: ('Game_GhostSlotEnd', '對局幽靈槽消散/玩家離局（舊誤名 Game_PlayerDisconnect；sub_4ECEF0：u8 ghostSlot → 取 this_6[16095]+8+2500*ghostSlot，若 active(+8)!=0：vtbl+88(ghost, 17) 設消散動畫、播音效事件 35；若 !sub_4567CE(ghost)（非無主本地幽靈）則依 ghost+104(ownerSlot) 清 UDP peer 映射 this+3*ownerSlot+16058=-1；伺服器於對局中玩家離房/斷線時對其 slot 下發）'),
         158: ('Game_PlayerDeath', '角色真正死亡/變幽靈（CGameStage::sub_4F13F5 → sub_4E0C44 → CGOBomber::sub_44A253：u8 slot；全程式唯一將 player+50416 設為 1 死亡旗標之路徑！設 anim 43、計算幽靈復活需求 sub_5857C6/(rand()%2+2)、sub_444A39(p,1) 停用碰撞，並在生存模式 dword_929D68!=0 時觸發 RebirthToGhost UI 事件；一般戳破水球流程為先收 S→C 144 act=4 噴裝/記擊殺，再收 158 真正死亡）'),
         116: ('Room_ChiefAbuseWarning', '濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay）'),
-        117: ('Room_KickNoChief', '無房主導致離開房間（無負載；BanCauseNoChief）'),
+        117: ('Room_KickNoChief', '無房主導致離開房間（無負載；兩個 stage 各有自己的 handler，'
+                               '兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief）：'
+                               'CChattingStage 的 n117==117 → sub_4B3B1F，'
+                               'CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。'),
         118: ('Ladder_MatchWait', '天梯配對等待（無負載）。【已修正】原以 sub_4D62E7 作為 handler 不正確：'
                                 '該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的'
                                 '本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderWait"。'
@@ -937,7 +944,10 @@ def main():
                        'note': 'HIWORD==0 (punch state 2 timeout >6s): client ALREADY ran sub_5ECBF0(peerSlot) locally (sender->peer active); server only sends S2C 125(senderSlot) to peerSlot to complete peer->sender.'},
         ('S2C', 7): {'func': '0x56C0C8', 'fields': [
             'u8 code', 'if code not in {0,2,4,5,11}: u8 world, u32 channel, u32 ipLE(inet_aton), u16 port']},
-        ('S2C', 9): {'func': '0x4B8D42', 'fields': ['u32 challenge']},
+        ('S2C', 9): {'func': '0x4B8D42', 'fields': ['u32 challenge'],
+                     'note': 'u32 read by sub_697580 inside sub_4B8D42, which calls '
+                             'sub_5D06FA to send the C->S 8 response '
+                             '(u8 hasBlob, u32 len, raw[len]); see §139.123.'},
         ('S2C', 10): {'func': '0x5D42CF/0x5D3E91', 'fields': ['u8 hasUpdate', 'if hasUpdate==1: smartstream(channel2 LE payload)']},
         ('C2S', 86): {'func': '0x4D5B2F', 'fields': ['u8 flag', 'u32 mapGroupCookie ([*dword_96EB20 + 136])']},
         ('C2S', 87): {'func': '0x4D1E59', 'fields': ['u16 mapId', 'u32 mapGroup'],
@@ -1038,6 +1048,10 @@ def main():
             'note': 'Prepare(stage 12) -> Game(stage 13) map load. Empty all-accessory CSlotAccessoryPacket = 7 zero bytes. Send spawnCount=8: occupied -> (slot, slot % nspawn, member.char_id, member.team, 0, 0); empty -> (slot, 0xFF, 0xFF, 0xFF, 0, 0xFFFFFFFF). Maps like Village00 have nspawn=4 for 8 slots: spawnIdx MUST be slot % nspawn (<4) or sub_4F5263 reads map+128+8*idx OOB; charId indexes dword_929A78+408*charId; team sets CGOBomber+92 used by sub_4F3D22 teammate-rescue vs enemy-pop. f2002 -> ::j[2002] (==14 enables C2S 113 act=15 RescueCoin). itemSeed seeds MSVC LCG ((214013*s+2531011)>>16)&0x7FFF: server builds 32,768-entry 0xFF type table from Attr/ItemAttr weights + .i16 overrides (poolCount<125) and row-major pre-assigns (instId,typeId) to boxes/spots (server/bnb_sim.py).'},
         ('S2C', 114): {'func': '0x4D56AA', 'fields': ['str notice (truncated to 21 bytes if >22)']},
         ('S2C', 115): {'func': '0x4D2190', 'fields': ['u8 slot', 'u8 f1', 'u8 f2', 'u8 f3', 'u16 f4', 'u8 f5']},
+        ('S2C', 117): {'func': '0x4B3B1F/0x4D620D', 'fields': [],
+                      'note': '兩個 stage 各有自己的 handler：CChattingStage 的 n117==117 → sub_4B3B1F；'
+                              'CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。'
+                              '兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief。'},
         ('S2C', 135): {'func': '0x4F2065', 'fields': [
             'u32 clockSeed (CGameClock+20 @ map+209188; NOT the drop seed)', 'u32 localSlot', 'u32 timer1Sec (*1000)', 'u32 timer2Sec (*1000)', 'u32 f16188', 'u8 flag (!=0 -> 30 ticks)',
             'u32 relayIpLE (htonl before sub_693B50, same byte order as S2C 7)', 'u16 relayPort', 'u8 udpMode',

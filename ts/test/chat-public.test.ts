@@ -243,6 +243,12 @@ describe('S->C 21 prefix injection', () => {
     expect(sanitizeText('/x', 160)).toBe(' /x');
     // Control characters are dropped, not replaced (a replacement char would still be printable).
     expect(sanitizeText('a\x01b', 160)).toBe('ab');
+    // Python drops DEL but keeps C1. Exercise the helper directly so the test detects an
+    // accidental C1 exclusion even if the CP950 decoder cannot produce that character.
+    expect(sanitizeText('a\x7fb', 160)).toBe('ab');
+    expect(sanitizeText('\x7f', 160)).toBe('');
+    expect(sanitizeText('a\u0085b', 160)).toBe('a\u0085b');
+
     // The prefix cannot push a max-length line over its limit: truncation is last.
     expect([...sanitizeText(`/${'x'.repeat(200)}`, 10)].length).toBe(10);
   });

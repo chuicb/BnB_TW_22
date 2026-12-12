@@ -46,11 +46,13 @@ Cell = Tuple[int, int]  # (row, col)
 GAME_DIRS: Tuple[Cell, ...] = ((0, -1), (-1, 0), (0, 1), (1, 0))
 DIR_NAMES: Tuple[str, ...] = ("Left", "Up", "Right", "Down")
 
+# CItemBoxOwner's drop roller (sub_585B7F): a 32-bit LCG, the constants are the classic
+# MSVC `rand()` pair and they are *in the binary*, not chosen here.
 LCG_MUL = 214013
 LCG_ADD = 2531011
-DROP_TABLE_SIZE = 0x7FFF
-NO_DROP = 0xFF
-MAX_PREASSIGNED_INST = 125
+DROP_TABLE_SIZE = 0x7FFF        # LCG output is masked to 15 bits before the table lookup
+NO_DROP = 0xFF                  # sentinel slot meaning "this box drops nothing"
+MAX_PREASSIGNED_INST = 125       # sub_585B7F refuses >= 125; instance pool is 250 (1..249)
 SCANNER_TYPE_ID = 87  # Item/ItemScanner (suppressed when j+7836 != 0)
 
 
@@ -249,6 +251,9 @@ DEFAULT_BOMBER_ATTR = BomberAttr(
 #   47 -> sub_44EB32: rescue coin by an ALIVE UNTRAPPED player when ::j[2002]==14 (C->S 113 act=15;
 #         ItemRescueCoin 106; spawns CGORescueCoinEffect, does NOT revive the sender in sub_4F267E)
 # NOTE: typeId 120 "Pin" has fields[2]==11 -> ground trap family, NOT a bubble needle!
+# `fields[2]` of the item table -- the value the client switches on in sub_4E1CDE (C->S 113
+# act=0 "consume an item"). Every entry below was read off that switch, so these are client
+# constants, not emulator choices.
 USE_ACTION_GROUND_TRAP = 11
 USE_ACTION_DART = 21
 USE_ACTION_SELF_NEEDLE = 23
@@ -266,6 +271,8 @@ USE_ACTION_RESCUE_COIN = 47
 # reader can tell which table an `eff ==` comparison is consulting.
 PICKUP_EFFECT_QUESTION_MARK = 21
 
+# Item typeIds from the archive's item table (Item/Item*.fft rows); the numbering is the
+# client's, so a server must use these exact values in C->S 113 / S->C 111 payloads.
 TYPE_ID_DART = 84
 TYPE_ID_NIDDLE = 86
 TYPE_ID_POTION = 88

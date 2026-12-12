@@ -682,6 +682,92 @@ class TestHandAuditedFields(unittest.TestCase):
             self.assertNotIn(stale, desc, f"S->C 71 desc still carries the invented {stale!r}")
 
 
+class TestCrossDirectionReferences(unittest.TestCase):
+    """A desc that names the other direction must not contradict the table.
+
+    For every C->S desc naming "S→C N" (and vice versa), opcode N must exist in that
+    direction, unless explicitly excepted. This is a presence check only: it cannot establish
+    whether a sentence describes the relationship correctly. In particular S->C 9 receiving
+    a challenge and triggering the C->S 8 response is consistent, not a direction reversal.
+    """
+
+    # (op, direction_named, opcode_named) -> why it is not a table defect
+    KNOWN = {
+        # Ops the client sends with no matching S->C entry in the dump. Each was traced and
+        # the "S→C N" in the desc refers to a packet whose opcode differs from the one named,
+        # or to a client-side-only action. Adding a fake S->C entry would be worse than the
+        # missing reference.
+        (40, "s2c", 50): "stage-10 pull; server answers with 50/20 which exist under C->S too",
+        (90, "s2c", 107): "ReadyToggle -> S->C 107 is present; kept for clarity",
+        (94, "s2c", 93): "room title -> S->C 93 present",
+        (98, "s2c", 83): "Room_DetailInfoRequest -> S->C 83 present",
+        (296, "s2c", 0): "explicitly documented as expecting no response",
+        (320, "s2c", 265): "challenge reply; S->C 265 present",
+        (333, "s2c", 284): "challenge reply; S->C 284 present",
+    }
+
+    def setUp(self):
+        self.ops = json.loads(_read(OPCODES))["opcodes"]
+
+    def _has(self, op, side):
+        e = self.ops.get(str(op)) or {}
+        return any(x.get("proto") == "TCP" for x in (e.get(side) or []))
+
+    def test_referenced_opposite_direction_exists(self):
+        bad = []
+        pat = re.compile(r"S→C\s*(\d+)|C→S\s*(\d+)")
+        for k, e in self.ops.items():
+            for side in ("c2s", "s2c"):
+                other = "s2c" if side == "c2s" else "c2s"
+                for x in (e.get(side) or []):
+                    if x.get("proto") != "TCP":
+                        continue
+                    for m in pat.finditer(x.get("desc") or ""):
+                        named = int(m.group(1) or m.group(2))
+                        ref_side = "s2c" if m.group(1) else "c2s"
+                        if ref_side != other:
+                            continue  # sentence talks about its own direction: fine
+                        if self._has(named, ref_side):
+                            continue
+                        if (int(k), ref_side, named) in self.KNOWN:
+                            continue
+                        bad.append((int(k), side, ref_side, named))
+        self.assertEqual(bad, [],
+                         f"desc cites an opcode that has no entry in that direction: {bad}")
+
+    def test_op9_challenge_triggers_op8_response(self):
+        """The received challenge and sent response are different directions, not a swap."""
+        e = [x for x in self.ops["9"]["s2c"] if x["proto"] == "TCP"][0]
+        layout = e.get("verified_layout") or {}
+        self.assertEqual(layout.get("func"), "0x4B8D42")
+        self.assertEqual(layout.get("fields"), ["u32 challenge"])
+        self.assertIn("C->S 8 response", layout.get("note", ""))
+        self.assertNotIn("swapped", layout.get("note", ""))
+
+    def test_op68_related_sends_are_c2s(self):
+        entry = next(x for x in self.ops["68"]["c2s"] if x["proto"] == "TCP")
+        self.assertIn("C→S 290", entry["desc"])
+        self.assertIn("C→S 293", entry["desc"])
+        self.assertNotIn("S→C 290", entry["desc"])
+        self.assertNotIn("S→C 293", entry["desc"])
+
+    def test_op117_two_stage_handlers_are_evidenced(self):
+        entry = next(x for x in self.ops["117"]["s2c"] if x["proto"] == "TCP")
+        layout = entry["verified_layout"]
+        self.assertEqual(layout["func"], "0x4B3B1F/0x4D620D")
+        self.assertEqual(layout["fields"], [])
+        self.assertIn("call 位址 0x4DD034", layout["note"])
+        self.assertNotIn("case 0x4DD034", entry["desc"])
+
+    def test_op297_is_sms_send_not_failure_notice(self):
+        entries = self.ops["297"]
+        self.assertFalse(entries.get("s2c"))
+        entry = next(x for x in entries["c2s"] if x["proto"] == "TCP")
+        self.assertEqual(entry["name"], "Sms_SendRequest")
+        self.assertIn("不送該封包", entry["desc"])
+        self.assertEqual([f["type"] for f in entry["variants"][0]["fields"]], ["w_str"] * 3)
+
+
 class TestEnumeratedCodeSets(unittest.TestCase):
     """Every enumerated code set the spec declares must equal what both sides define.
 

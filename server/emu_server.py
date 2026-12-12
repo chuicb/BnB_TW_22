@@ -137,6 +137,8 @@ GAME_START_ERRORS = {
 MAX_RX_BUFFER = 2 * bc.MAX_FRAME_BYTES  # tolerate at most two max-size frames in flight
 # Bound the MTUDP hole-punch cache: an unbound endpoint is keyed by (ip, port), and a peer that
 # never binds can emit punches from arbitrary source ports, so this must not grow without limit.
+# 256 is chosen, not derived -- the client has no notion of this cache. It only has to exceed
+# the number of peers one channel room can hold (8 slots) by a wide margin.
 MAX_PENDING_PUNCH = 256
 WRITE_HIGH_WATER_BYTES = 1 << 20        # pause socket reads when outbound queue exceeds 1 MiB
 WRITE_LOW_WATER_BYTES = 256 << 10       # resume reads once outbound queue drains below 256 KiB
@@ -149,18 +151,32 @@ LOAD_TIMEOUT_SEC = 20.0                 # max wait for C->S 145 after S->C 182 b
 # the main-loop timer AFTER nextStage has been applied. This timer is only the fallback for a
 # client that sends no heartbeat at all; it is deliberately NOT load_request_delay (that one is
 # a load-stage fallback and tests shorten it to 0.04s, which would collide with the 153).
+# Chosen, not derived: the comment above explains WHY a fallback exists, but 0.25 s has no
+# upstream value. It balances time for a heartbeat round trip against delay before a silent
+# client re-syncs; it is not a guarantee about either timing. (§139.124)
 PREPARE_SYNC_DELAY_SEC = 0.25
 STATUS_TICK_SEC = 0.25                  # authoritative status-timer tick (sub_4503B5 mirror)
 ACTIVE_CREDIT_TTL = 2.0                 # 113 act=0 -> 200ms-flushed op120 / op107|0x40 grace window
 MIN_PUSH_INTERVAL_SEC = 0.15            # sub_4EE0B1 requires >5 frames (~0.17s) walking into a box
+# Chat line limit. 160 is this emulator's choice, NOT a client constant: the client's only
+# inspected chat paths (S->C 21 via sub_4B070C, C->S 16/20/97) carry a cp950 `str`
+# with a u16 byte length, subject to packet framing; no client-side 160-char limit was found.
+# Stated here so nobody later cites "the client's 160" -- see §139.124.
 MAX_CHAT_CHARS = 160
 # Chat flood guard. One C->S 16 is fanned out to N receivers (one S->C 21 per audience member),
 # so an unthrottled sender multiplies egress by the channel/room population. Token bucket:
 # allow CHAT_BURST messages back-to-back, then CHAT_REFILL_SEC per message.
-CHAT_BURST = 5
-CHAT_REFILL_SEC = 0.4
+CHAT_BURST = 5                # self-chosen flood guard; no client counterpart (§139.124)
+CHAT_REFILL_SEC = 0.4         # self-chosen flood guard; no client counterpart (§139.124)
+# Capacity limit, not a protocol fact: the client never learns this number, and the retail
+# server's own limit is not observable from the dump. Chosen so an unbounded-accept bug
+# fails loudly instead of exhausting the process. (§139.124)
 MAX_SESSIONS = 512          # concurrent TCP sessions across login+channel listeners
+# Soft capacity, not a protocol fact (no wire field carries it). See the eviction note below;
+# exceeding it is allowed when every candidate is online. (§139.124)
 MAX_PROFILES = 10000        # cached UserProfile rows (offline ones are evicted first)
+# Capacity limit, not a protocol fact: S->C 79's failure codes carry no 'server full' value, so
+# a full server must borrow code 3. Chosen, not derived. (§139.124)
 MAX_ROOMS = 500             # server-wide live rooms; create_room() is the single gate
 LOBBY_USER_PAGE_SIZE = 12   # sub_5935DC / sub_4B990D fixed 12 x 28B client entry vector
 LOBBY_ROOM_PAGE_SIZE = 50   # sub_4A48F2 lobby room directory page size
@@ -344,6 +360,9 @@ class Session:
 # cell (row, col) -> pixel (x = 40*col, y = 40*row + 39); player (row = (py-15)//40, col = (px+20)//40).
 # Village00 in Fx.idx: the FFA default map (18=Camp01 is the 4-team fixture). Named so the
 # fallback below and the --map-id help text cannot disagree about what "the default" means.
+# The id comes from the archive's own table (Fx.idx name@298 = "Map/Village00"); the *choice*
+# of Village00 as the default is this emulator's, because the retail default is server-side
+# state that no packet carries.
 DEFAULT_MAP_ID = 298
 
 # Synthetic default for the channel roster's capacity field. Not a protocol constant: the
@@ -351,6 +370,7 @@ DEFAULT_MAP_ID = 298
 # can state the truth instead of inheriting a number this emulator made up.
 DEFAULT_CHANNEL_CAPACITY = 300
 
+# Client CGameContext grid bounds (stride 15); map dimensions may vary separately.
 GRID_ROWS = 13  # 0..12
 GRID_COLS = 15  # 0..14
 MAX_INST_ID = 250  # CObjectInstanceMan holds 250 instances (sub_585715 / sub_585780)

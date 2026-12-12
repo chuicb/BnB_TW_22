@@ -23,6 +23,8 @@ import zlib
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+# sub_669010..sub_6694A0 primitive client codec and sub_695B00 rolling cipher;
+# MASK32 implements unsigned 32-bit wraparound.
 MASK32 = 0xFFFFFFFF
 XOR_U8 = 0x5A
 XOR_U16 = 0xA569
@@ -242,6 +244,7 @@ def decode_raw_block(data: bytes, mode: int) -> bytes:
     return bytes(out)
 
 
+# Chosen emulator safety limits, not client wire-format maxima.
 MAX_FRAME_BYTES = 1 << 20            # 1 MiB wire cap (largest TW resource csysstr.ssd is ~83 KiB)
 MAX_SMARTSTREAM_RAW_BYTES = 16 << 20  # 16 MiB decompressed SmartStream cap (zip-bomb guard)
 

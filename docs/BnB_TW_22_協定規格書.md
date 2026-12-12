@@ -4,7 +4,7 @@
 > **版本地區**：台灣（`extracted/Fx/XML/init.txt`：`<nation name="taiwan"/>`，`couple=1`，`quest=1`；Region ID = **8**，字碼頁 **CP950 / Big5**）
 > **涵蓋範圍**：TCP 四種封包模式（Mode 0/1/2/3）、Connect/Normal 雙標頭、Check-Byte 與 `keyA` 同步狀態機、滾動 XOR 加密、CRC-32 / CRC-8 / Adler-32、`COSmartStream`（zlib）、`ssi1` 資源容器、Nexon `Fx.idx` 歸檔索引（319 張地圖對照表）、MTUDP 封框與打洞／補集消除中繼、Stage 批次邊界（切 Stage 封包與新 Stage 封包不可同 TCP 批次）、兩階段握手、登入／頻道清單／導向重連（stage 10 `16+13` → stage 11）／大廳資源同步與房間目錄（82/85/86）／準備室槽位／開局載圖與回合開始、頻道隔離（`(world, channel)` 獨立房號／目錄 50 房分頁／在線名單固定 12×28B 分頁／同頻道聊天與密語）／準備室槽位／開局檢查錯誤碼（112 code 1..7）與 FFA／隊制 `effective_team`／載圖與回合開始、對局權威水球／推物件／踢球／飛鏢／鑽地機破箱／道具拾取與能力值／噴裝／兩段式護盾與水球救援死亡仲裁（107→138、109→137、110→140、111→141〔Lucci 尾 2B `(mult,pcroom)=(1,0)`〕、112→139、113→144/158〔act=0/2/3/4/8/9/10/11/12/13/14/15〕、120→145、**123→154 Drill（非 123！）**、125 箱子診斷去重、126 單向幽靈接觸通知（無對局 S→C）、142→181）、多耐久箱逐波扣血與結算回房完整 8 槽重建（153 → 93/102/104/103/104/109）、逐局重抽 `itemSeed` 與玩家檔案勝敗獎勵、Session RX／TX 背壓與聊天消毒，以及 **299 個有效 opcode**（C→S 181 個、S→C 233 個、雙向共用 115 個）的逐欄位追蹤結果。
 > **配套交付物**：
-> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 82 / S→C 122** 個條目、人工審計線路版面 **TCP C→S 44 / TCP S→C 73 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
+> - `protocol/opcodes.json`：機器可讀的完整雙向 opcode 定義（含發送點、呼叫者簽名、RTTI 類別歸屬 `owner_classes`、Stage 覆蓋範圍、欄位型別與條件，以及虛擬函式／模板封包的 `verified_layout` 人工審計版面；已人工考證命名 **C→S 82 / S→C 122** 個條目、人工審計線路版面 **TCP C→S 44 / TCP S→C 74 / UDP 10** 項；TCP C→S 具 RTTI `owner_classes` **132 / 180**，`dynamic_c2s` **0**）
 > - `protocol/csysstr.json`：由 `csysstr.ssd` 解出的 **5,335 條**繁中系統字串對照表
 > - `protocol/stringtable.json` / `protocol/filterstr.json`：由 `stringtable.ini`（**114** 筆）與 `filterstr.ssd`（**30** 筆禁語）解出的資源表
 > - `server/bnb_codec.py`：零第三方依賴的完整 Python 線路／密碼學／SmartStream 編解碼器
@@ -1185,7 +1185,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 65 | `0x41` | TCP | [TCP] TCP_C2S_65 | 1 | `u8`(?) → `str` → `str` → `u8`(?) → `str` → `u8`(?) → `str` → `u16`(**0**) → `str` → `u8`(ret(sub_543D38)) |
 | 66 | `0x42` | TCP | [TCP] TCP_C2S_66 | 7 | `str` → `u8`(**0**) |
 | 67 | `0x43` | TCP | [TCP] Lobby_QuickJoin：大廳斜線指令快速進房（u16 roomNo, u32 roomId，CLobbyStage::sub_4C50C4） | 2 | `u16`(ret(sub_4B1695)) → `u32`(?) |
-| 68 | `0x44` | TCP | [TCP] Chat_MacroSlotSave：巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293） | 4 | `str` |
+| 68 | `0x44` | TCP | [TCP] Chat_MacroSlotSave：巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 先送 C→S 290，再送 68，條件成立時另送 C→S 293） | 4 | `str` |
 | 69 | `0x45` | TCP | [TCP] TCP_C2S_69 | 1 | `u32`(arg1) |
 | 70 | `0x46` | TCP | [TCP] UserInfo_Request：查詢玩家個人資訊（u8 type=2, str 暱稱/帳號 → S→C 70 PUserInfoResult） | 4 | `u8`(**0**) → `str` |
 | 71 | `0x47` | TCP | [TCP] User_WhereIs：查詢玩家所在位置（sub_4A63C9 → S→C 71）。【已修正】sub_4A63C9 簽名為 void __stdcall sub_4A63C9(int a1)，直接以 CSendPacketBase::sub_695630 寫入 a1，並非「localAccountIdx」。三個呼叫端：CSelectUserDlg（選角對話框，索引經 sub_5D949D 驗證範圍）、以及兩處僅在 sub_59DBD9()==128（頻道模式）時才發送的分支。因此此 u8 欄位只在頻道模式 128 存在，語意為「選取的目標索引」，確切對應關係尚未確立。 | 1 | `u8 a1  (僅頻道模式 128；sub_695630 直接寫入)` |
@@ -1292,7 +1292,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 294 | `0x126` | TCP | [TCP] TCP_C2S_294 | 1 | （空負載，僅 opcode） |
 | 295 | `0x127` | TCP | [TCP] TCP_C2S_295 | 1 | `u8`([this_arg+112664]) |
 | 296 | `0x128` | TCP | [TCP] Lobby_InitPull296：大廳進入時的無負載初始化拉取（CLobbyStage::sub_4A49D8）。CSendPacket(296) 後直接 sub_57B757，中間無任何 writer，故負載為空；不期待 S→C 回應，伺服器僅記錄。 | 1 | （空負載，僅 opcode） |
-| 297 | `0x129` | TCP | [TCP] Chat_WhisperFail：密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg） | 1 | `str` → `str` → `str` |
+| 297 | `0x129` | TCP | [TCP] Sms_SendRequest：CSmsDlg 訊息送出請求（sub_4810F3：通過對象、空訊息、長度與禁詞檢查後，CSendPacket 建立 opcode 297，三次 sub_6956C0 寫入 str，再由 sub_57B757 送出；失敗分支顯示 DonotHaveMsg、MsgLengthTooLong、CannotSendMsgMySelf 或 CurseWarnMsg，不送該封包；訊息長度比較為 0xC8 bytes）。【已修正】舊稱「密語失敗提示」並掛在 S→C，無法由此發送路徑支持；實際為 C→S 請求。 | 1 | `str` → `str` → `str` |
 | 298 | `0x12A` | TCP | [TCP] TCP_C2S_298 | 5 | **⟳ 迴圈開始** → ↳ `str` → ↳ `u8`(**1**) → **⟲ 迴圈結束** |
 | 299 | `0x12B` | TCP | [TCP] TCP_C2S_299 | 1 | `str` → `u32`(?) |
 | 300 | `0x12C` | TCP | [TCP] TCP_C2S_300 | 1 | `str` |
@@ -1749,7 +1749,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### C→S 68 (`0x44`)
 
 - **協定／名稱**：`TCP` · **Chat_MacroSlotSave**（Mode 2，共 4 個發送點）
-- **說明**：巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 那份同時送出 S→C 290 與 293）
+- **說明**：巨集／自動回覆槽位儲存（多為 str + u8；sub_53DEEA 先送 C→S 290，再送 68，條件成立時另送 C→S 293）
 - **RTTI 類別歸屬**：`CChatStage`
 - **變體 1** ：`str`
   - 呼叫者：`void __thiscall sub_53DEEA@0x53DEEA`, `void __thiscall sub_53DF86@0x53DF86`, `void __thiscall sub_54ABB7@0x54ABB7`, `void __thiscall CChatStage::sub_4AEB10@0x4AEB10`
@@ -2997,8 +2997,8 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 
 #### C→S 297 (`0x129`)
 
-- **協定／名稱**：`TCP` · **Chat_WhisperFail**（Mode 2，共 1 個發送點）
-- **說明**：密語失敗提示（sub_4810F3：三個 str；字串 DonotHaveMsg / MsgLengthTooLong / CannotSendMsgMySelf / CurseWarnMsg）
+- **協定／名稱**：`TCP` · **Sms_SendRequest**（Mode 2，共 1 個發送點）
+- **說明**：CSmsDlg 訊息送出請求（sub_4810F3：通過對象、空訊息、長度與禁詞檢查後，CSendPacket 建立 opcode 297，三次 sub_6956C0 寫入 str，再由 sub_57B757 送出；失敗分支顯示 DonotHaveMsg、MsgLengthTooLong、CannotSendMsgMySelf 或 CurseWarnMsg，不送該封包；訊息長度比較為 0xC8 bytes）。【已修正】舊稱「密語失敗提示」並掛在 S→C，無法由此發送路徑支持；實際為 C→S 請求。
 - **RTTI 類別歸屬**：`CSmsDlg`
 - **變體 1** ：`str` → `str` → `str`
   - 呼叫者：`CSmsDlg::void __thiscall sub_4810F3@0x4810F3`
@@ -3372,7 +3372,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 | 114 | `0x72` | [TCP] Room_NoticeString：準備室提示字串（sub_4D56AA：str，超過 22 bytes 截斷至 21，寫入 j+99） | CChatting, CExchange, CPrepare | `str notice (truncated to 21 bytes if >22)` |
 | 115 | `0x73` | [TCP] Room_SlotExtraState：準備室槽位額外狀態（sub_4D2190：u8 slot, u8, u8, u8, u16, u8） | CChatting, CExchange, CGame, CPrepare | `u8 slot`, `u8 f1`, `u8 f2` |
 | 116 | `0x74` | [TCP] Room_ChiefAbuseWarning：濫用房主權限警告（u8, u16；BanChiefWarning / BanChiefOddSlotWarning / BanChiefNoPlay） | CChatting, CExchange, CPrepare, CShopNew | `u8` |
-| 117 | `0x75` | [TCP] Room_KickNoChief：無房主導致離開房間（無負載；BanCauseNoChief） | CChatting, CPrepare | （空負載，僅 u16 opcode） |
+| 117 | `0x75` | [TCP] Room_KickNoChief：無房主導致離開房間（無負載；兩個 stage 各有自己的 handler，兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief）：CChattingStage 的 n117==117 → sub_4B3B1F，CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。 | CChatting, CPrepare | （空負載，僅 u16 opcode） |
 | 118 | `0x76` | [TCP] Ladder_MatchWait：天梯配對等待（無負載）。【已修正】原以 sub_4D62E7 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderWait"。字串本身佐證了語意，但真正的 S→C 118 接收點尚未定位。 | CPrepare | （空負載，僅 u16 opcode） |
 | 119 | `0x77` | [TCP] Ladder_MatchCancel：天梯配對取消（無負載）。【已修正】原以 sub_4D639F 作為 handler 不正確：該函式不讀取任何封包欄位（無 sub_6974B0/697510/697580/698270），而是收到後執行的本地 UI 反應——設定狀態 *(this+1988)=7 並顯示畫面字串 "LadderCancel"。字串本身佐證了語意，但真正的 S→C 119 接收點尚未定位。 | CPrepare | （空負載，僅 u16 opcode） |
 | 120 | `0x78` | [TCP] Event_BonusRates：活動倍率通知（u8，sub_4AA868；eventExpUp / eventNiceLucciUp / ImperialLoseBonus / ImperialUpgradeRoom） | CChat | `u8` |
@@ -3702,6 +3702,7 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
   ```text
   u32 challenge
   ```
+  - 備註：u32 read by sub_697580 inside sub_4B8D42, which calls sub_5D06FA to send the C->S 8 response (u8 hasBlob, u32 len, raw[len]); see §139.123.
 - **變體 1**（1 個讀取點；來源：C）：
   `u32`
 
@@ -4747,9 +4748,14 @@ str mapScript                       ; u32 len + bytes（可 >256B；如 Hidden02
 #### S→C 117 (`0x75`)
 
 - **協定／名稱**：`TCP` · **Room_KickNoChief**
-- **說明**：無房主導致離開房間（無負載；BanCauseNoChief）
+- **說明**：無房主導致離開房間（無負載；兩個 stage 各有自己的 handler，兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief）：CChattingStage 的 n117==117 → sub_4B3B1F，CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。
 - **直接處理 Stage**：`CChattingStage`, `CPrepareStage`
 - **處理函式所屬類別**：`CChatStage`, `CChattingStage`, `CPrepareStage`, `CSessionStage`
+- **人工審計線路版面（TW，`0x4B3B1F/0x4D620D`）**：
+  ```text
+  (empty payload)
+  ```
+  - 備註：兩個 stage 各有自己的 handler：CChattingStage 的 n117==117 → sub_4B3B1F；CPrepareStage 的 sub_4DCF07 在 n124==117 時呼叫 sub_4D620D（call 位址 0x4DD034）。兩者都不讀任何封包欄位，都只用 sub_5CFDA3 彈出字串 BanCauseNoChief。
 - **變體 1**（0 個讀取點；來源：CChatting, CPrepare）：
   （空負載，僅 u16 opcode）
 - **系統字串線索**：`BanCauseNoChief`（擁有房間卡的房主退出了）；`NoSearchResult`（查詢結果不存在）；`DbErrOrNotExistId`（%s是不存在的玩家或者db發生錯誤.）；`BannedByHack2`（[%s] 玩家無法再繼續進行遊戲）；`BannedByHack`（與其他應用程式發生衝突，無法繼續進行遊戲）
@@ -6598,7 +6604,7 @@ python3 server/bnb_inspect.py capture.pcap --json > decoded.json
 | 直接呼叫反查圖（`callers_map.json`） | **15,498** callees / **70,810** edges | 對全 `.text` 掃描 `call rel32` 建立 |
 | C→S 具明確 RTTI 類別歸屬之 TCP opcode | **132**（共 180 個 TCP C→S 變體） | vftable 直接歸屬 + 2 層無歧義反向 BFS 傳播，多類別衝突者不傳播（**須有 `callers_map.json`**；缺失時 `consolidate.py` 會容錯降級為僅直接歸屬，重建管線請依序執行勿平行 OOM） |
 | 人工考證語意命名 | **C→S 80 項 / S→C 119 項** | 涵蓋握手、登入、頻道清單、導向重連（16+13）、資源同步、聊天、喇叭、大廳房間目錄（64/80→82/78、85、86）、CCreateDlg 建房（75）與密碼進房（76）／快速進房（67）、準備室、投票踢人、開局載圖與 112 錯誤碼、回合開始、中繼協商（149/147→125）、對局權威鏡像與物件事件（C→S 107–113/120/**123→S→C 154 Drill**/134/138 ↔ S→C 137–142/144/145/151/**154 `Game_DrillBoxAck`**/156/165/167/170/173/174/180/181）、對局控制/不同步回報（**125** 箱子診斷／126/129–131/136–143/148）、回合結算（153）與 8 槽重建、離房（78/103/157） |
-| 人工審計線路版面（`verified_layout`） | **TCP C→S 44 個 / TCP S→C 73 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
+| 人工審計線路版面（`verified_layout`） | **TCP C→S 44 個 / TCP S→C 74 個 / UDP 雙向 10 項** | 補齊 `vtbl+NNN` 虛擬分派（如 S→C 13 `vtbl+192`、82 `vtbl+340`、85 `vtbl+348`）、間接 writer（如 C→S 93 `sub_4DF2EC`）、`sub_57B69C` 對局事件佇列、C→S 123／S→C 154 Drill、S→C 16/78 固定 12×28B 分頁、S→C 141 Lucci `(mult,pcroom)`，以及以 capstone 還原 Hex-Rays 省略之 struct 陣列寫入（S→C 138 `v13[0..13]`）與 `CPacket` 模板讀取器使 CFG 追蹤不可見的台版精確欄位 |
 
 ### 12.2 需要注意的語意陷阱
 

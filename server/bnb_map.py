@@ -63,6 +63,7 @@ import bnb_resources as br
 
 REPO_ROOT = br.REPO_ROOT
 
+# Client sub_6731A0 CData cipher and sub_668E80 CRC; MASK32 enforces u32 wraparound.
 MASK32 = 0xFFFFFFFF
 CDAT_XOR_CONST = 0x9C6C95CE
 CRC32_POLY = 0x04C11DB7
