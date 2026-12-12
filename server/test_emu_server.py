@@ -9,6 +9,7 @@ import struct
 import sys
 import time
 from typing import List, Optional, Sequence, Tuple
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -61,6 +62,20 @@ class RunningServer:
         self.game_srv.close()
         await self.login_srv.wait_closed()
         await self.game_srv.wait_closed()
+
+
+class TestRelayMultiRoom(unittest.TestCase):
+    def test_prefixed_uid_wins_over_earlier_same_ip_slot(self):
+        ip = "10.0.0.1"
+        first = SimpleNamespace(uid=1001, slot=0, peer_ip=ip, udp_addr=None)
+        second = SimpleNamespace(uid=1002, slot=0, peer_ip=ip, udp_addr=None)
+        room_a = SimpleNamespace(started=True, members={0: first})
+        room_b = SimpleNamespace(started=True, members={0: second})
+        relay = emu.MtudpRelayProtocol(SimpleNamespace(rooms={1: room_a, 2: room_b}))
+        self.assertEqual(relay._find_sender((ip, 9000), 0, 1002), (room_b, second))
+        # A recognized UID with a conflicting slot must not fall back to another room.
+        self.assertEqual(relay._find_sender((ip, 9000), 1, 1002), (None, None))
+        self.assertEqual(relay._find_sender((ip, 9000), 0, 9999), (None, None))
 
 
 class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):

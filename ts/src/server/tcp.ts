@@ -199,8 +199,9 @@ export class TcpServer {
         if (session.closed) return;
         try {
           const result = this.opts.dispatcher.dispatch(session, pkt.opcode, pkt.payload);
-          // A handler may be async; the cipher counters already advanced during parsing, so
-          // ordering is preserved regardless of when the promise settles.
+          // Parsing advances cipher counters in wire order, but a Promise handler is NOT
+          // awaited: its side effects may race later packets. Production dispatchers are
+          // synchronous today; serialize per session before introducing async handlers.
           if (result instanceof Promise) {
             result.catch((err) => this.packetFailed(session, pkt.opcode, err));
           }

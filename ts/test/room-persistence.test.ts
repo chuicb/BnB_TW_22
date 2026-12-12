@@ -77,6 +77,22 @@ describe('room IDs survive a SQLite-backed restart', () => {
     expect(record.chief_uid).toBeGreaterThan(0);
   });
 
+  test('stopping with an active room finalizes its audit before closing SQLite', async () => {
+    const path = join(dir, 'stop-active.sqlite');
+    const logs: string[] = [];
+    const first = await start(path, (msg) => logs.push(msg));
+    const id = await create(first.ports, 'stop-active');
+    expect(first.server.database.query<{closed: number}, [number]>('SELECT closed FROM rooms WHERE room_id = ?').get(id)?.closed).toBe(0);
+    first.server.stop();
+    servers.pop();
+    await Bun.sleep(50); // flush late socket close callbacks if any
+    const db = openDatabase(path);
+    try {
+      expect(db.query<{closed: number}, [number]>('SELECT closed FROM rooms WHERE room_id = ?').get(id)?.closed).toBe(1);
+      expect(logs.filter(msg => msg.includes('audit close failed'))).toEqual([]);
+    } finally { db.close(); }
+  });
+
   test('legacy history seeds the sequence and an unused reservation is not reused', () => {
     const path = join(dir, 'legacy.sqlite');
     const original = openDatabase(path);

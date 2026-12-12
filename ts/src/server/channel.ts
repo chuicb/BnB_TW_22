@@ -1989,9 +1989,10 @@ export class ChannelDispatcher implements Dispatcher {
    * on the far corner" and "nobody is", which is a gameplay decision this layer has no business
    * making. The clamp in `cellOfPx` is what keeps the grid index in range.
    */
-  applyRelayPosition(roomNo: number, slot: number, px: number, py: number): void {
-    const room = this.lobby.get(roomNo);
-    if (room === undefined) return;
+  applyRelayPosition(room: Room, slot: number, px: number, py: number): void {
+    // roomNo is only a channel-local directory index, never the global lobby key.
+    // Check object identity too, so a delayed callback cannot update a replacement room.
+    if (this.lobby.get(room.roomId) !== room) return;
     const round = this.games?.roundOf(room) ?? null;
     if (round === null) return;
     const cell = round.cellOfPx(px, py);

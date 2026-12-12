@@ -66,6 +66,7 @@ export function advertiseRelay(
   return relayEndpoint(redirectIp, port);
 }
 import { UdpRelayHost } from './udp-host.ts';
+import { Room } from './room.ts';
 import { GameChannels } from './game-channel.ts';
 import { GameAssets, loadSsiPayload } from './assets.ts';
 import type { Session } from './session.ts';
@@ -468,8 +469,10 @@ export class BnbServer {
             // explicit `cfg.udpHost` wins; otherwise the relay's own default applies.
             ...(cfg.udpHost !== undefined ? { host: cfg.udpHost } : {}),
             relayRooms: () => this.channelDispatcher.relayRooms(),
-            onPosition: (room, slot, px, py) =>
-              this.channelDispatcher.applyRelayPosition(room.roomNo, slot, px, py),
+            onPosition: (room, slot, px, py) => {
+              // Production relayRooms() returns the actual lobby objects, not room numbers.
+              if (room instanceof Room) this.channelDispatcher.applyRelayPosition(room, slot, px, py);
+            },
             log: this.log,
           });
     // A departing player's endpoint must not stay bound: the port may be reused by whoever

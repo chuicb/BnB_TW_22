@@ -253,16 +253,22 @@ export class MtudpRelay {
     }
     if (bound.member !== null) return bound.member;
 
-    // 2) explicit uid from the 8-byte relay prefix, or 3) a type-1 slot claim.
-    for (const room of this.startedRooms()) {
-      if (senderUid !== null) {
+    // A recognized UID must be searched across *all* started rooms before considering a
+    // slot. Slots repeat in every room: interleaving UID and slot lookups room-by-room
+    // attributes a later room's prefixed frame to the first same-IP room's occupant.
+    const rooms = this.startedRooms();
+    if (senderUid !== null) {
+      for (const room of rooms) {
         const byUid = this.memberByUid(room, senderUid, addr.ip);
         if (byUid !== null) {
           if (senderSlot !== null && byUid.slot !== senderSlot) return null;
           return byUid;
         }
       }
-      if (senderSlot !== null) {
+      return null;
+    }
+    if (senderSlot !== null) {
+      for (const room of rooms) {
         const bySlot = this.memberBySlot(room, senderSlot, addr.ip);
         if (bySlot !== null) return bySlot;
       }

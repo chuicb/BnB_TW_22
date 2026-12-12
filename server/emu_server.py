@@ -827,17 +827,22 @@ class MtudpRelayProtocol(asyncio.DatagramProtocol):
                     if sender_slot is not None and member.slot != sender_slot:
                         return None, None  # already logged by _find_bound when applicable
                     return room, member
-        # 2) Initial bind: explicit uid (8B prefix) or authoritative type-1 senderSlot.
-        for room in self.server.rooms.values():
-            if not room.started:
-                continue
-            if sender_uid is not None:
+        # Search all rooms for a recognized UID before trying a prefix-less slot.
+        # A room-local slot is not a global identity, especially behind the same NAT.
+        if sender_uid is not None:
+            for room in self.server.rooms.values():
+                if not room.started:
+                    continue
                 for member in room.members.values():
                     if member.uid == sender_uid and member.peer_ip == addr[0]:
                         if sender_slot is not None and member.slot != sender_slot:
                             return None, None
                         return room, member
-            if sender_slot is not None:
+            return None, None
+        if sender_slot is not None:
+            for room in self.server.rooms.values():
+                if not room.started:
+                    continue
                 for member in room.members.values():
                     if (member.slot == sender_slot and member.udp_addr is None
                             and member.peer_ip == addr[0]):

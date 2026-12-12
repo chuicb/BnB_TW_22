@@ -98,9 +98,9 @@ function ackLoad(cli: Client): void {
 }
 
 /** Drive both players into a live round and return their slots. */
-async function startRound(ports: { loginPort: number; channelPort: number }) {
-  const { cli: chief, roomNo } = await openRoom(ports, 'e2e0');
-  const guest = await joinRoom(ports, 'e2e1', roomNo);
+async function startRound(ports: { loginPort: number; channelPort: number }, suffix = '') {
+  const { cli: chief, roomNo } = await openRoom(ports, `e2e0${suffix}`);
+  const guest = await joinRoom(ports, `e2e1${suffix}`, roomNo);
 
   // The chief sits in slot 0, the guest takes the first free slot. `allReady()` excludes the
   // chief only for the *start permission*; the start itself fires when the last member readies,
@@ -180,6 +180,46 @@ describe('the UDP relay and the authoritative state agree', () => {
     expect(guestMember.udpAddr).toBeNull();
     void chief;
   }, 20_000);
+
+  test('UDP movement updates its own live room, not a different room whose ID equals its room number', async () => {
+    const ports = await start();
+    await startRound(ports, '-one');
+    await startRound(ports, '-two');
+    const dispatcher = server!.channelDispatcher;
+    const rooms = dispatcher.lobby.all().sort((a, b) => a.roomId - b.roomId);
+    expect(rooms).toHaveLength(2);
+    const [first, second] = rooms;
+    expect(first!.roomNo).toBe(0);
+    expect(second!.roomNo).toBe(first!.roomId); // 1: reproduces the wrong-room lookup
+    const game = dispatcher.games!;
+    const roundA = game.roundOf(first!)!;
+    const roundB = game.roundOf(second!)!;
+    const playerA = roundA.players.get(0)!;
+    const playerB = roundB.players.get(0)!;
+    const oldA = [playerA.row, playerA.col];
+    const oldB = [playerB.row, playerB.col];
+    const dest = roundB.cellOfPx(300, 300);
+    expect([dest.row, dest.col]).not.toEqual(oldB);
+
+    const sender = second!.members.get(0)!;
+    const raw = new Uint8Array(19); // 8-byte prefix + 11-byte action op 2
+    const dv = new DataView(raw.buffer);
+    dv.setUint32(0, sender.uid);
+    dv.setUint32(4, 0); // broadcast
+    raw[8] = 1; raw[9] = 0; raw[10] = 0; raw[11] = 2;
+    dv.setUint16(15, 300); dv.setUint16(17, 300);
+    const relay = server!.udp!.mtudp;
+    relay.receive(udpEncodeFrame(raw), { ip: '127.0.0.1', port: 40501 });
+    expect([playerA.row, playerA.col]).toEqual(oldA);
+    expect([playerB.row, playerB.col]).toEqual([dest.row, dest.col]);
+    // roomNo 0 is also not roomId 0: a first-room update used to be discarded.
+    dv.setUint32(0, first!.members.get(0)!.uid);
+    dv.setUint16(15, 220); dv.setUint16(17, 220);
+    const destA = roundA.cellOfPx(220, 220);
+    relay.receive(udpEncodeFrame(raw), { ip: '127.0.0.1', port: 40502 });
+    expect([playerA.row, playerA.col]).toEqual([destA.row, destA.col]);
+    expect([playerB.row, playerB.col]).toEqual([dest.row, dest.col]);
+  }, 20000);
 
   test('leaving a room for another clears the old room endpoint', () => {
     // Round 33 covered disconnect. Room *change* is a separate path -- the player stays connected

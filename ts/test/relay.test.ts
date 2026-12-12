@@ -133,6 +133,22 @@ describe('relay attribution', () => {
     expect(h.sent[0]!.to).toEqual(ep(5002, '10.0.0.2'));
   });
 
+  test('recognized UID selects a later room before an earlier same-IP slot', () => {
+    const first: RelayMember = { uid: 1001, slot: 0, peerIp: '10.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
+    const second: RelayMember = { uid: 1002, slot: 0, peerIp: '10.0.0.1', udpAddr: null, udpTimeouts: 0, udpFallback: false };
+    const rooms: RelayRoom[] = [first, second].map(member => ({
+      roomNo: 0, started: true, members: new Map([[0, member]]),
+    }));
+    const relay = new MtudpRelay({ relayRooms: () => rooms, sendUdp: () => {} });
+    const address = ep(9000);
+    relay.receive(relayDatagram(1002, 0, new Uint8Array([1, 1, 0, 16])), address);
+    expect(first.udpAddr).toBeNull();
+    expect(second.udpAddr).toBeNull(); // conflicting claimed slot rejected
+    relay.receive(relayDatagram(1002, 0, new Uint8Array([1, 0, 0, 16])), address);
+    expect(first.udpAddr).toBeNull();
+    expect(second.udpAddr).toEqual(address);
+  });
+
   test('path 2 is refused when the claimed uid is not a member on that IP', () => {
     const h = harness();
     // Two unbound members on the same IP so complement elimination cannot identify the
