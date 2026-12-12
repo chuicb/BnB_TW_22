@@ -1110,6 +1110,7 @@ export class Round {
     slot: number,
     req: { activeUsed: number; typeId: number; cashUsed: number },
     now: number,
+    persistCash?: (remaining: number) => void,
   ): { ok: boolean; reason?: string; useAction: number; shieldMs: number } {
     const player = this.players.get(slot);
     if (player === undefined || !player.alive) {
@@ -1130,9 +1131,19 @@ export class Round {
         return { ok: false, reason: `cash ${have} < ${req.cashUsed}`, useAction, shieldMs };
       }
     }
+    if (req.activeUsed > 0 && !alreadyPre &&
+        (player.loadout.activeType < 0 || player.loadout.activeType !== req.typeId || player.loadout.activeCount < req.activeUsed)) {
+      return { ok: false, reason: 'active charges insufficient', useAction, shieldMs };
+    }
+    // Persist only after all affordability checks, but before changing the loadout or the
+    // pre-deduction marker. A failed SQLite write must not consume an item in memory while
+    // granting no action and leaving the durable inventory untouched.
+    if (req.cashUsed > 0) {
+      const current = player.loadout.cashItems.get(req.typeId) ?? 0;
+      persistCash?.(alreadyPre ? current : current - req.cashUsed);
+    }
     if (req.activeUsed > 0 && !alreadyPre) {
-      const ok = consumeActive(player.loadout, new Set([req.typeId]), req.activeUsed);
-      if (!ok) return { ok: false, reason: 'active charges insufficient', useAction, shieldMs };
+      consumeActive(player.loadout, new Set([req.typeId]), req.activeUsed);
     }
     if (alreadyPre) this.preDeducted.delete(preKey);
     if (req.cashUsed > 0 && !alreadyPre) {

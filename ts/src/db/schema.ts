@@ -121,9 +121,10 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
 /**
  * Open a database and apply the schema.
  *
- * `path` is ':memory:' for tests. File databases use WAL. Individual SQLite statements are
- * atomic; decided-round audit and reward updates share a transaction. With synchronous=NORMAL,
- * recent committed transactions may be lost after an OS crash or power failure.
+ * `path` is ':memory:' for tests. File databases use WAL. Schema DDL and sequence seeding
+ * share one IMMEDIATE transaction; PRAGMAs are applied separately before it. Decided-round
+ * audit and rewards share a transaction. With synchronous=NORMAL, recent committed
+ * transactions may be lost after an OS crash or power failure.
  */
 export function openDatabase(path = ':memory:'): Database {
   const db = new Database(path, { create: true });
@@ -136,17 +137,22 @@ export function openDatabase(path = ':memory:'): Database {
     }
     // NORMAL trades power-loss durability of recent commits for fewer fsyncs; not a backup.
     db.run('PRAGMA synchronous = NORMAL');
-    for (const stmt of SCHEMA_STATEMENTS) db.run(stmt);
-    // Upgrade existing databases without reusing IDs from either historical table. The maximum
-    // with the existing sequence is essential when a reservation had no successful audit write.
-    db.run(`INSERT INTO server_sequences (name, value)
-      VALUES ('room_id', max(coalesce((SELECT max(room_id) FROM rooms), 0),
-                             coalesce((SELECT max(room_id) FROM round_log), 0), 0))
-      ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
-    // Existing rows seed the sequence; IDs deleted before migration cannot be reconstructed.
-    db.run(`INSERT INTO server_sequences (name, value)
-      VALUES ('account_uid', max(coalesce((SELECT max(uid) FROM accounts), 0), 1000))
-      ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
+    // DDL and both high-water mark seeds are one unit. A legacy/incompatible schema or a
+    // failed second seed must not leave the earlier changes committed. IMMEDIATE acquires the
+    // write reservation before inspecting historical maxima, including under concurrent opens.
+    db.transaction(() => {
+      for (const stmt of SCHEMA_STATEMENTS) db.run(stmt);
+      // Upgrade existing databases without reusing IDs from either historical table. The maximum
+      // with the existing sequence is essential when a reservation had no successful audit write.
+      db.run(`INSERT INTO server_sequences (name, value)
+        VALUES ('room_id', max(coalesce((SELECT max(room_id) FROM rooms), 0),
+                               coalesce((SELECT max(room_id) FROM round_log), 0), 0))
+        ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
+      // Existing rows seed the sequence; IDs deleted before migration cannot be reconstructed.
+      db.run(`INSERT INTO server_sequences (name, value)
+        VALUES ('account_uid', max(coalesce((SELECT max(uid) FROM accounts), 0), 1000))
+        ON CONFLICT(name) DO UPDATE SET value = max(value, excluded.value)`);
+    }).immediate();
     return db;
   } catch (error) {
     try { db.close(); } catch { /* preserve the initialization error */ }

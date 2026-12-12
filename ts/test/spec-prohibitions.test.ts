@@ -308,8 +308,11 @@ describe('C->S 142 carried-item scatter ownership', () => {
     p.loadout.activeCount = 3;
     p.loadout.cashItems.set(it.typeId, 10);
 
-    // Active short: refused, and neither resource moves.
-    expect(r.spendActive(0, { activeUsed: 5, typeId: it.typeId, cashUsed: 4 }, 0).ok).toBe(false);
+    // Active short: refused, no persistence attempted, and neither resource moves.
+    let persistCalls = 0;
+    expect(r.spendActive(0, { activeUsed: 5, typeId: it.typeId, cashUsed: 4 }, 0,
+      () => { persistCalls++; }).ok).toBe(false);
+    expect(persistCalls).toBe(0);
     expect(p.loadout.activeCount).toBe(3);
     expect(p.loadout.cashItems.get(it.typeId)).toBe(10);
 
@@ -1113,6 +1116,35 @@ describe('the cap follows the map chosen on the start button', () => {
  * stock, and the ride autofill lookup that also reads this map never triggers.
  */
 describe('cash items reach the round and survive a spend', () => {
+  test('failed cash persistence does not consume the in-memory active or cash charges', async () => {
+    let failed!: () => void;
+    const failure = new Promise<void>(r => { failed = r; });
+    const ports = await start(msg => { if (msg.includes('injected cash failure')) failed(); });
+    const { chief } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const session = room.members.get(0)!.session;
+    const round = server!.games!.roundOf(room)!;
+    const loadout = round.players.get(0)!.loadout;
+    server!.database.run('INSERT INTO cash_items (account, type_id, count) VALUES (?, ?, ?)', [session.account, 91, 3]);
+    session.profile.cashItems.set(91, 3);
+    loadout.cashItems.set(91, 3);
+    loadout.activeType = 91;
+    loadout.activeCount = 2;
+    server!.database.run(`CREATE TRIGGER fail_cash BEFORE UPDATE ON cash_items
+      BEGIN SELECT RAISE(ABORT, 'injected cash failure'); END`);
+    chief.send(new PacketWriter(113, 2).u8(0).u16(80).u16(80).u8(1).u8(91).u8(1));
+    await Promise.race([failure, Bun.sleep(3000).then(() => { throw new Error('cash failure not observed'); })]);
+    expect([loadout.activeType, loadout.activeCount, loadout.cashItems.get(91)]).toEqual([91, 2, 3]);
+    expect(session.profile.cashItems.get(91)).toBe(3);
+    expect(server!.accountStore.cashItems(session.account).get(91)).toBe(3);
+    server!.database.run('DROP TRIGGER fail_cash');
+    chief.send(new PacketWriter(113, 2).u8(0).u16(80).u16(80).u8(1).u8(91).u8(1));
+    await Bun.sleep(100);
+    expect([loadout.activeType, loadout.activeCount, loadout.cashItems.get(91)]).toEqual([91, 1, 2]);
+    expect(session.profile.cashItems.get(91)).toBe(2);
+    expect(server!.accountStore.cashItems(session.account).get(91)).toBe(2);
+  }, 20000);
+
   test('an inventory row becomes loadout stock at round start', async () => {
     const ports = await start();
     const { cli: chief, roomNo } = await openRoom(ports, 'cash0');

@@ -2169,6 +2169,25 @@ describe('C->S 123 charges the drill and pre-deducts it', () => {
     expect(() => r.drillBox(0, { row: 5, col: 2, direction: 0 }, 0)).toThrow(/no Drill/);
   });
 
+  test('failed cash persistence preserves the pre-deducted drill marker', () => {
+    const r = round([0, 1], 1, camp);
+    const p = r.players.get(0)!;
+    p.row = 5; p.col = 1;
+    p.loadout.activeType = TYPE_ID_DRILL;
+    p.loadout.activeCount = 3;
+    p.loadout.cashItems.set(TYPE_ID_DRILL, 2);
+    r.drillBox(0, { row: 5, col: 2, direction: 0 }, 0);
+    const req = { activeUsed: 1, typeId: TYPE_ID_DRILL, cashUsed: 1 };
+    expect(() => r.spendActive(0, req, 1, () => { throw new Error('persist failed'); })).toThrow('persist failed');
+    expect(p.loadout.activeCount).toBe(2);
+    expect(p.loadout.cashItems.get(TYPE_ID_DRILL)).toBe(2);
+    let saved = -1;
+    expect(r.spendActive(0, req, 2, remaining => { saved = remaining; }).ok).toBe(true);
+    expect(saved).toBe(2); // pre-deduction means the second report charges nothing again
+    expect(p.loadout.activeCount).toBe(2);
+    expect(p.loadout.cashItems.get(TYPE_ID_DRILL)).toBe(2);
+  });
+
   test('one drill consumes one charge and makes the trailing act=0 free', () => {
     const r = round([0, 1], 1, camp);
     const p = r.players.get(0)!;

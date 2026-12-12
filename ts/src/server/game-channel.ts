@@ -1372,19 +1372,18 @@ export class GameChannels {
         const typeId = msg.reader.u8();
         const cashUsed = msg.reader.u8();
         if (cashUsed > 0 && msg.reader.remaining >= 4) msg.reader.u32();
-        const spent = round.spendActive(slot, { activeUsed, typeId, cashUsed }, now);
+        const spent = round.spendActive(slot, { activeUsed, typeId, cashUsed }, now,
+          (left) => this.deps.saveCashItem?.(session, typeId, left));
         if (!spent.ok) {
           this.deps.log(`[${session.peer}] op113 act=0 rejected: ${spent.reason}`);
           return;
         }
         if (activeUsed === 0 && cashUsed === 0) return; // pure echo, nothing consumed
         const player = round.players.get(slot);
-        // The count that changed has to reach the account, or the spend is undone at the next
-        // login: the loadout is rebuilt from the profile every round, and the profile is rebuilt
-        // from the database every session. `spendActive` has already decremented the loadout.
+        // When storage is configured, the durable write happens before spendActive changes
+        // the loadout. Publish the profile count only after both steps succeed.
         if (cashUsed > 0 && player !== undefined) {
           const left = player.loadout.cashItems.get(typeId) ?? 0;
-          this.deps.saveCashItem?.(session, typeId, left);
           session.profile.cashItems.set(typeId, left);
         }
         if (player !== undefined) {
