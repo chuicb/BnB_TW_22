@@ -351,6 +351,46 @@ class TestRenderedSpecIsCurrent(unittest.TestCase):
         self.assertGreater(checked, 50, f"too few resolvable hints: {checked}")
         self.assertEqual(bad, [], f"csys hint text disagrees with csysstr: {bad[:5]}")
 
+    def test_enumerated_code_sets_match_the_implementations(self):
+        """Sets the spec spells out (`{0,2,4,5,11}`) must equal what the code refuses on.
+
+        This is a *different kind* of claim from every other check in this file. Those compare
+        counts and prose totals; this one compares an **enumerated value set**, and that is the
+        shape that slipped through: `login.ts` carried `{0, 2, 3, 4, 5, 6}` against the spec's
+        `{0, 2, 4, 5, 11}` -- missing a real code (11, ErrCheckingServer) and inventing two that
+        do not exist (3, 6) -- through four rounds of this audit and the whole oracle suite.
+
+        Nothing caught it because both sides tested the wrong thing:
+          * the oracle test asserts `code not in REDIRECT_ERRORS`, a *membership* check, which
+            stays true for a wrong set;
+          * the port only ever emits 0 and 1, so no end-to-end capture could reach a boundary.
+
+        So the check has to be set *equality* against the spec text, on both implementations.
+        """
+        spec = _read(SPEC_FULL)
+        # The spec writes the guard as `if code not in {0,2,4,5,11}:` (twice: the opcode table
+        # and the variant listing). Require both occurrences to agree, so editing one cannot
+        # silently pass.
+        found = re.findall(r"if code not in \{([0-9,\s]+)\}", spec)
+        self.assertGreaterEqual(len(found), 2, "the S->C 7 code set must appear in the spec")
+        parsed = {tuple(int(x) for x in re.findall(r"\d+", f)) for f in found}
+        self.assertEqual(len(parsed), 1, f"spec disagrees with itself: {parsed}")
+        spec_set = set(next(iter(parsed)))
+
+        # The reference implementation.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import emu_server as emu
+        self.assertEqual(set(emu.REDIRECT_ERRORS), spec_set,
+                         "emu_server.REDIRECT_ERRORS disagrees with the spec")
+
+        # And the port, read straight out of its source -- importing TS from Python is not
+        # worth the machinery, and the literal is what has to match.
+        login_ts = _read(os.path.join(ROOT, "ts", "src", "server", "login.ts"))
+        m = re.search(r"REDIRECT_ERROR_CODES[^=]*=\s*new Set\(\[(.*?)\]\)", login_ts, re.S)
+        self.assertIsNotNone(m, "REDIRECT_ERROR_CODES literal not found in login.ts")
+        ts_set = {int(x) for x in re.findall(r"\b(\d+)\b", m.group(1))}
+        self.assertEqual(ts_set, spec_set, "login.ts REDIRECT_ERROR_CODES disagrees with the spec")
+
     def test_rendered_spec_matches_sources(self):
         """docs/...md must be the render of the current intro+outro, not a stale copy."""
         sys.path.insert(0, os.path.join(ROOT, "tools"))
