@@ -9,7 +9,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { REDIRECT_ERROR_CODES } from '../src/server/login.ts';
-import { Client, stageAandB } from './harness.ts';
+import { Client, sendAccountName, stageAandB } from './harness.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
 import { rollingXorEncrypt } from '../src/wire/rolling.ts';
 
@@ -53,6 +53,7 @@ describe('S->C 4 Login_Result', () => {
     const { loginPort, channelPort } = await start();
     const cli = await stageAandB(loginPort);
     clients.push(cli);
+    sendAccountName(cli, 'layout-user');
 
     const w = new PacketWriter(11, 2);
     encstring(w, 'webgi', 0x11223344);
@@ -78,7 +79,7 @@ describe('S->C 4 Login_Result', () => {
     expect(r.u32()).toBe(channelPort);
     const uid = r.u32(); // v18
     expect(uid).toBeGreaterThan(0);
-    expect(r.string().length).toBeGreaterThan(0); // v19 account
+    expect(r.string()).toBe('layout-user'); // v19 account
     expect(r.u8()).toBe(0); // v21
     // v23 must be non-zero: the client clears its login state if any account has 0 here.
     expect(r.u32()).toBe(1);

@@ -18,7 +18,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { BnbServer } from '../src/server/bnb-server.ts';
 import { PacketReader, PacketWriter } from '../src/wire/packet.ts';
-import { Client, loginToChannel, stageAandB } from './harness.ts';
+import { Client, loginToChannel, sendAccountName, stageAandB } from './harness.ts';
 import type { Session } from '../src/server/session.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -61,6 +61,7 @@ describe('C->S 5 and C->S 9 are gated on the select_channel phase', () => {
     const ports = await make();
     const c = await stageAandB(ports.loginPort);
     clients.push(c);
+    sendAccountName(c, 'phase-positive');
     c.send(new PacketWriter(5, 2).u8(1).u32(0));
     const code = await c.until(7).then((x) => new PacketReader(x.pkt.payload, 3).u8());
     expect(code).toBe(1);
@@ -70,6 +71,7 @@ describe('C->S 5 and C->S 9 are gated on the select_channel phase', () => {
     const ports = await make();
     const c = await stageAandB(ports.loginPort);
     clients.push(c);
+    sendAccountName(c, 'phase-second');
     c.send(new PacketWriter(5, 2).u8(1).u32(0));
     expect(await c.until(7).then((x) => new PacketReader(x.pkt.payload, 3).u8())).toBe(1);
     // The first choice consumed the phase (`:1779` moves on here). A second one must produce

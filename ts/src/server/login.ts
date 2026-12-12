@@ -186,9 +186,12 @@ export class LoginDispatcher implements Dispatcher {
         const flag = r.u32();
         // Never log raw tokens or MACs -- credential hygiene.
         this.log(`[${session.peer}] C->S 11 web-auth gi=${gi.length} token=${token.length} mac=${mac.length} flag=${flag}`);
+        // We have no trusted token-to-account resolver. Never turn a bearer token into an
+        // account name, which would persist and echo credential material as identity data.
         if (session.account === '') {
-          const fallback = token.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
-          session.account = fallback || `webuser_${session.uid || 'anon'}`;
+          this.log(`[${session.peer}] web login refused: explicit account missing`);
+          session.send(new PacketWriter(4, S2C_MODE).u8(1));
+          return;
         }
         this.sendLoginSuccess(session);
         return;
@@ -315,7 +318,9 @@ export class LoginDispatcher implements Dispatcher {
         // Reservations prevent two simultaneous redirects both consuming the last slot.
         // This is a simulator admission policy, not a recovered retail-server rule.
         const reserved = this.cfg.reservationsOf?.(world, channel, session.account, session.uid) ?? 0;
-        const ok = entry !== undefined && live + reserved < entry.capacity;
+        // An empty name cannot be redeemed as a meaningful identity; in particular do not
+        // issue an empty-account ticket after rejecting a token-only login. This is not auth.
+        const ok = session.account !== '' && entry !== undefined && live + reserved < entry.capacity;
         // code 1 = success; anything outside REDIRECT_ERROR_CODES is treated as a success
         // code by the client, so the redirect fields must be appended only when it is one.
         const code = ok ? 1 : 0;

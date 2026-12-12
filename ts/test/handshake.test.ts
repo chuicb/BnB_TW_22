@@ -263,6 +263,7 @@ describe('channel selection', () => {
     await client.next(0, true);
     client.send(new PacketWriter(0, 2).u32(0).u32(0).u32(0).u32(0));
     for (let i = 0; i < 4; i++) await client.next(3, false);
+    client.send(new PacketWriter(31, 2).u8(1).encstring('handshake', 0x11223344).encstring('pw', 0x44332211));
 
     client.send(new PacketWriter(5, 2).u8(1).u32(0));
     const pkt = await client.next(3, false);
@@ -283,6 +284,7 @@ describe('channel selection', () => {
     client.send(new PacketWriter(0, 2).u32(0).u32(0).u32(0).u32(0));
     for (let i = 0; i < 4; i++) await client.next(3, false);
 
+    client.send(new PacketWriter(31, 2).u8(1).encstring('handshake', 0x11223344).encstring('pw', 0x44332211));
     client.send(new PacketWriter(5, 2).u8(1).u32(99));
     const pkt = await client.next(3, false);
     expect(pkt.opcode).toBe(7);
@@ -302,6 +304,7 @@ describe('channel selection', () => {
     // used to assert it was refused, which was true only because the handler indexed the flat
     // roster; that made every world-2 channel unjoinable. A genuine mismatch is an index past
     // the end of *that* world's list.
+    client.send(new PacketWriter(31, 2).u8(1).encstring('handshake', 0x11223344).encstring('pw', 0x44332211));
     client.send(new PacketWriter(5, 2).u8(2).u32(9));
     const pkt = await client.next(3, false);
     expect(new PacketReader(pkt.payload, 3).u8()).toBe(0);

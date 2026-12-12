@@ -1609,9 +1609,8 @@ class BnBServer:
             # Never log raw web tokens or MACs at INFO level (credential hygiene).
             LOG.info("[%s] op11 web-auth gi_len=%d token_len=%d mac_len=%d flag=%d",
                      sess.peer, len(gi_blob), len(token), len(mac16), login_flag)
-            if not sess.accounts:
-                fallback = "".join(ch for ch in token if ch.isalnum() or ch in "_-")[:32]
-                sess.accounts = [fallback or f"webuser_{self.next_uid}"]
+            # Without a trusted token resolver, never persist token bytes as the account name.
+            # send_login_success rejects a missing or empty explicit account.
             await self.send_login_success(sess)
             return
 

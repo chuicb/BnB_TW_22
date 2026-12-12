@@ -427,6 +427,45 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 await g_z.read_s()
             await g_z.close()
 
+    async def test_web_token_without_explicit_account_is_rejected(self):
+        async with RunningServer(force_resource_sync=False) as srv:
+            c = emu.ProtocolTestClient()
+            await c.connect(HOST, srv.login_port)
+            try:
+                c.send(bc.PacketWriter(0, 2).u32(0).u32(0).u32(0).u32(0))
+                for op in (189, 2, 1, 53):
+                    await c.expect(op)
+                def web(token):
+                    c.send(bc.PacketWriter(11, 2).encstring("privateGI", 0x11223344)
+                           .encstring(token, 0xAABBCCDD).raw(b"\x00" * 16).u32(0))
+                with self.assertLogs("bnb.emu", level="INFO") as logs:
+                    for token in ("PrivateToken_123", "", "!!!"):
+                        web(token)
+                        _, r = await c.expect(4)
+                        self.assertEqual((r.u8(), r.remaining), (1, 0))
+                    c.send(bc.PacketWriter(31, 2).u8(1)
+                           .encstring("   ", 0x11223344).encstring("pw", 0x44332211))
+                    web("PrivateToken_123")
+                    _, r = await c.expect(4)
+                    self.assertEqual((r.u8(), r.remaining), (1, 0))
+                    self.assertEqual(srv.profiles, {})
+                    self.assertEqual(srv.tickets, {})
+                    c.send(bc.PacketWriter(31, 2).u8(1)
+                           .encstring("explicit-user", 0x11223344).encstring("pw", 0x44332211))
+                    web("PrivateToken_123")
+                    _, r = await c.expect(4)
+                    self.assertEqual(r.u8(), 0)
+                    r.u16(); self.assertEqual(r.u8(), 1)
+                    r.u32(); r.u32(); r.u32()
+                    uid = r.u32()
+                    self.assertEqual(r.string(), "explicit-user")
+                    self.assertEqual(srv.profiles["explicit-user"].uid, uid)
+                    self.assertEqual(set(srv.profiles), {"explicit-user"})
+                    self.assertNotIn("PrivateToken_123", "\n".join(logs.output))
+                    self.assertNotIn("privateGI", "\n".join(logs.output))
+            finally:
+                await c.close()
+
     async def test_channel9_unpushed_sends_smartstream_and_echo(self):
         async with RunningServer(force_resource_sync=False) as srv:
             c = emu.ProtocolTestClient()
@@ -441,6 +480,8 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 if op == 53:
                     self.assertEqual(len(br.decode_filterstr(rb.smartstream())), 30)
                 self.assertEqual(rb.remaining, 0)
+            c.send(bc.PacketWriter(31, 2).u8(1)
+                   .encstring("late9", 0x11223344).encstring("pw", 0x44332211))
             c.send(bc.PacketWriter(11, 2).encstring("GI=1;x", 0x11223344)
                    .encstring("late9", 0xAABBCCDD).raw(b"\x00" * 16).u32(0))
             await c.expect(4)  # no unsolicited op 10 under --no-force-sync
