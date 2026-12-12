@@ -582,6 +582,14 @@ export class BnbServer {
     // half-started object, and its listeners would answer forever with no `stop()` in sight.
     // That is exactly what happened with `channelPort` taken or a UDP port already in use --
     // both TCP listeners stayed bound and accepting after `start()` rejected.
+    // A second `start()` on a live server is a caller error, not a half-started server: the
+    // `try` below exists to undo binds that *this* call made, and a repeat call made none. It
+    // used to fall straight into the catch, whose `this.stop()` then tore down listeners that
+    // had been serving since the first call -- one misplaced call killed a running server.
+    // Refusing up front keeps the teardown honest: everything the catch may undo is ours.
+    if (this.login.port !== -1 || this.channel.port !== -1) {
+      throw new Error('BnbServer.start(): already started; call stop() first');
+    }
     let udpPort = 0;
     try {
       this.channel.start();

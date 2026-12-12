@@ -63,6 +63,57 @@ describe('start() bind order', () => {
   }, 20_000);
 });
 
+describe('start() on a live server', () => {
+  test('a second start() refuses instead of tearing the running server down', async () => {
+    // Regression guard for a defect introduced by the teardown above (§139.80). The `try`
+    // exists to undo binds that *this* call made; a repeat call makes none, so it used to fall
+    // straight into `catch { this.stop() }` and kill listeners that had been serving since the
+    // first call. The observable damage: a running server silently stops accepting.
+    const server = make({ log: () => {} });
+    servers.push(server);
+    const ports = await server.start();
+    expect(ports.loginPort).toBeGreaterThan(0);
+
+    let message = '';
+    try {
+      await server.start();
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain('already started');
+    // The running server must be untouched: same ports, still accepting.
+    expect(server.login.port).toBe(ports.loginPort);
+    expect(server.channel.port).toBe(ports.channelPort);
+    const sock = await Bun.connect({
+      hostname: '127.0.0.1',
+      port: ports.loginPort,
+      socket: { data() {} },
+    });
+    sock.end();
+  }, 20_000);
+
+  test('stop() then start() is still legal', async () => {
+    // The guard must distinguish "live" from "was live once". A stopped server has port -1 on
+    // both listeners, which is exactly the not-started state, so the same check allows a
+    // restart -- otherwise a legitimate stop/start cycle would be refused.
+    const server = make({ log: () => {} });
+    servers.push(server);
+    const first = await server.start();
+    await server.stop();
+    expect(server.login.port).toBe(-1);
+    const second = await server.start();
+    expect(second.loginPort).toBeGreaterThan(0);
+    // Ports are OS-assigned, so they need not match; the point is that it listens again.
+    const sock = await Bun.connect({
+      hostname: '127.0.0.1',
+      port: second.loginPort,
+      socket: { data() {} },
+    });
+    sock.end();
+    expect(first.loginPort).toBeGreaterThan(0);
+  }, 20_000);
+});
+
 describe('start() failure teardown', () => {
   /** Ports the server announced as bound, parsed from its own log lines. */
   function boundPorts(logs: string[]): { channel: number | null; login: number | null; udp: number | null } {

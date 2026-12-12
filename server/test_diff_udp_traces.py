@@ -245,6 +245,62 @@ class TestAuditAssertionsTool(unittest.TestCase):
         # The docstring claims it can gate CI. A tool that exits 1 forever cannot.
         self.assertEqual(self.aa.main([]), 0)
 
+    def test_always_defined_is_detected_and_its_false_positive_is_not(self):
+        """`expect(<boolean>).toBeDefined()` is true by construction and reads as a real check.
+
+        Added after writing one by hand *while fixing the previous one* (§139.70), which is
+        exactly the evidence that finding these by eye does not scale. The probe also pins the
+        false positive the first version had: `arr.find(p)` matches `=>` and returns
+        `T | undefined`, so `.toBeDefined()` on it is correct and must NOT be reported --
+        a tool that cries wolf gets ignored.
+        """
+        import tempfile
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "probe.test.ts")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "test('a', () => { const ok = 1 > 0; expect(ok).toBeDefined(); });\n"
+                    "test('b', () => { expect(true).toBeDefined(); });\n"
+                    "test('c', () => { let threw: boolean = false; expect(threw).toBeDefined(); });\n"
+                    "test('d', () => { const f = [1].find((x) => x === 2); expect(f).toBeDefined(); });\n"
+                )
+            orig = self.aa.TS_TESTS
+            self.aa.TS_TESTS = d
+            try:
+                hits = [h for h in self.aa.scan_ts() if h[1] == "always-defined"]
+            finally:
+                self.aa.TS_TESTS = orig
+            lines = sorted(h[2] for h in hits)
+            # Lines 1, 2 and 3 are booleans; line 4 is a genuinely optional value.
+            self.assertEqual(lines, [1, 2, 3])
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_tautology_check_uses_the_tool_not_a_local_copy(self):
+        """The original tautology test re-implemented the regex beside the tool.
+
+        That asserted the *pattern* was right, never that `scan_ts` used it: deleting the
+        tautology branch from the tool left it green. Ask the tool instead.
+        """
+        import tempfile
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "probe.test.ts")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("test('t', () => { const x = 1; expect(x).toBe(x); });\n")
+            orig = self.aa.TS_TESTS
+            self.aa.TS_TESTS = d
+            try:
+                kinds = [h[1] for h in self.aa.scan_ts()]
+            finally:
+                self.aa.TS_TESTS = orig
+            self.assertIn("tautology", kinds)
+        finally:
+            import shutil
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_skips_and_focus_markers_are_detected(self):
         # `.only` is the dangerous one: it silently disables every sibling test.
         import tempfile

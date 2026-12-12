@@ -16,6 +16,13 @@ categories below are exactly the ones with no legitimate use.
   self-compare        expect(a).toBeGreaterThanOrEqual(a) -- true for any value
   constant-condition  expect(true).toBe(true), expect(1).toBeTruthy()
   skipped             test.skip / test.todo / .only (a .only silently disables every sibling)
+  always-defined      expect(<boolean-ish>).toBeDefined() / .not.toBeUndefined()
+
+`always-defined` is here because it kept being found by hand (§139.70 in a test written *while
+fixing* the previous one). `toBeDefined()` exists for `undefined`-able values; on a `boolean`
+it is true by construction, and the call reads as a real assertion. The check fires only when
+the receiver is *literally* a literal (true/false/comparison/call) or a `boolean`-annotated
+local -- a bare identifier may legitimately be optional, so those stay for review.
 
 What it can NOT find, and therefore does not excuse (recorded so the limit is explicit):
   * an assertion on a value that was already guaranteed by the line above
@@ -103,6 +110,44 @@ def scan_ts() -> list[tuple[str, str, int, str]]:
             if ta and tb and ta[-1] == tb[-1]:
                 hits.append((fname, "self-compare", src[: m.start()].count("\n") + 1,
                              f"{a[:40]} {m.group(2)} {b[:40]}"))
+
+        # always-defined: a definedness assertion on something that cannot be undefined
+        # `[^()]*(?:\([^()]*\)[^()]*)*` -- a receiver with balanced parens only. A lazy
+        # `.+?` ran across `)` boundaries and swallowed a whole arrow function, reporting
+        # `expect(() => g.placeBomb({...}).toBeDefined()` on `expect(blocked).toBeDefined()`.
+        for m in re.finditer(
+            r"expect\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*\.(?:not\.)?toBeDefined\(\)", src
+        ):
+            expr = m.group(1).strip()
+            literal = re.match(r"^(true|false|!|.+(?:===|!==|==|!=|>=|<=|>|<))", expr) is not None
+            if literal:
+                hits.append((fname, "always-defined", src[: m.start()].count("\n") + 1,
+                             f"expect({expr[:50]}).toBeDefined()"))
+                continue
+            ident = re.match(r"^([A-Za-z_$][\w$]*)$", expr)
+            if ident is not None:
+                name = re.escape(ident.group(1))
+                # `let x: boolean = ...` -- a boolean is never `undefined`.
+                if re.search(rf"\b{name}\s*:\s*boolean\b", src) is not None:
+                    hits.append((fname, "always-defined",
+                                 src[: m.start()].count("\n") + 1,
+                                 f"expect({expr}).toBeDefined() (declared boolean)"))
+                    continue
+                # `const x = <comparison>` -- inferred boolean, equally never `undefined`.
+                # Missed by the first version, which only looked at annotations.
+                #
+                # Guarded against the false positive the probe found: `const f = arr.find(p)`
+                # matches `=>` or `<=` inside the callback and *is* genuinely optional, so a
+                # receiver with `?.` or a `.find(`/`.at(` call is excluded. A hit stays a
+                # hypothesis; a false positive that trains the reader to ignore the tool is
+                # worse than a miss.
+                init = re.search(rf"\b(?:const|let|var)\s+{name}\s*=\s*([^;\n]*)", src)
+                if (init is not None
+                        and re.search(r"(===|!==|==|!=|>=|<=|>|<)", init.group(1)) is not None
+                        and not re.search(r"\?\.|\.find\(|\.at\(|\.get\(|\bas\s", init.group(1))):
+                    hits.append((fname, "always-defined",
+                                 src[: m.start()].count("\n") + 1,
+                                 f"expect({expr}).toBeDefined() (initialised from a comparison)"))
 
         # constant conditions
         for m in re.finditer(r"expect\((true|false|\d+)\)\s*\.(toBe|toEqual|toBeTruthy|"
