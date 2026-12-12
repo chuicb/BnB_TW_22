@@ -22,6 +22,7 @@ import { cellKey } from '../src/game/map.ts';
 import type { ItemCatalog } from '../src/game/items.ts';
 import { udpEncodeFrame } from '../src/wire/udp.ts';
 import { Client, loginToChannel } from './harness.ts';
+import { loadSsiPayload } from '../src/server/assets.ts';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -281,9 +282,15 @@ describe('match start', () => {
     // `expect(r.u8()).toBe(0); // no esfn script` -- the missing feature had grown a test that
     // asserted its absence, so adding the script turned the suite red for the right reason.
     expect(r.u8()).toBe(1);
-    // The smartstream follows; its decoded payload is the script and nothing else remains.
+    // The smartstream follows, and its decoded payload must be *the file on disk*, not merely
+    // something non-empty. `length > 0` could not tell a forwarded `esfn.ssd` from a fixture
+    // or from a stale copy; comparing against the file is what actually pins it. (S->C 113
+    // part 4 forwards the 25 decoded bytes verbatim -- the server never interprets them, which
+    // is why the record layout of that file is still an open question; see docs/資產層_逆向工程記錄.md §8.1.)
     const script = r.smartstream();
-    expect(script.length).toBeGreaterThan(0);
+    const onDisk = loadSsiPayload(ROOT, 'esfn.ssd');
+    expect(onDisk).not.toBeNull();
+    expect([...script]).toEqual([...onDisk!]);
     expect(r.remaining).toBe(0);
     chief.end();
     guest.end();

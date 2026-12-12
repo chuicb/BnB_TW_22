@@ -274,6 +274,41 @@ class TestResourceContainers(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertTrue(os.path.exists(os.path.join(br.REPO_ROOT, "extracted", "Fx", "Map", "Village00.i16")))
 
+    def test_esfn_name_is_eight_bytes_not_nine(self):
+        """The name field is `u32 len = 8` + b"Basket00" -- the trailing 0x20 belongs next door.
+
+        `docs/BnB_TW_22_協定規格書.md:337` records the name as `"Basket00 "` (9 chars). That
+        extra space is the low byte of the following `0x2003FFFF` dword, so the claim is an
+        off-by-one rather than a formatting slip. `assertIn` cannot tell the two apart: the
+        stray 0x20 *is* present in the payload, so both spellings match a substring search.
+        Asserting the length field is what actually distinguishes them.
+        """
+        esfn = br.load_local_payload("esfn.ssd")
+        self.assertEqual(len(esfn), 25)
+        self.assertEqual(esfn[0], 1)                                   # u8 nName
+        self.assertEqual(int.from_bytes(esfn[1:5], "little"), 8)       # u32 len -- NOT 9
+        self.assertEqual(esfn[5:13], b"Basket00")
+        self.assertEqual(esfn[13], 0x20)                               # the byte that fooled it
+
+        # Both spellings match a substring search, which is why the old test stayed green.
+        self.assertIn(b"Basket00", esfn)
+        self.assertIn(b"Basket00 ", esfn)
+
+    def test_esfn_record_loop_shape_does_not_fit_the_data(self):
+        """Pin the contradiction so the "unknown" bucket cannot quietly become "solved".
+
+        `sub_5CA523`'s record loop reads `str, u16, str` per record. Applied to the shipped
+        bytes that asks for a 131,071-byte string with 6 bytes left. Until a second sample
+        exists, any parser for this file is guesswork, and this test says so out loud.
+        """
+        esfn = br.load_local_payload("esfn.ssd")
+        off = 1 + 4 + int.from_bytes(esfn[1:5], "little")   # after u8 nName + first str
+        self.assertEqual(off, 13)
+        self.assertEqual(int.from_bytes(esfn[off:off + 2], "little"), 800)   # the u16 step
+        third_len = int.from_bytes(esfn[off + 2:off + 6], "little")
+        self.assertEqual(third_len, 0x0001FFFF)
+        self.assertGreater(third_len, len(esfn) - (off + 6))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

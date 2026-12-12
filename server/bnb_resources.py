@@ -428,8 +428,21 @@ def load_map_table(root: str = REPO_ROOT, archives: Tuple[str, ...] = ("Fx", "Ch
 
     The client iterates mounted .idd archives in order and appends every entry whose
     path starts with "Map/" (case-insensitive) that can be opened via CData, stripping
-    the 4-byte "Map/" prefix (sub_4411A7). sub_4E7DCE(mapId) returns that stripped name,
+    the 4-byte "Map/" prefix. sub_4E7DCE(mapId) returns that stripped name,
     and S->C 113 checks strncmp(localName, rxMapName, strlen(rxMapName)) == 0.
+
+    The builder is `sub_4E8597` (`//----- (004E8597)`, body from `CA.exe.c:225076`):
+    `_mbsnbicmp` does the case-insensitive prefix test at `CA.exe.c:225092`, and the strip is
+    `sub_4411A7(v40, &v1[v49 - (_DWORD)v5])` at `CA.exe.c:225106`, i.e. skip the 4 bytes of
+    "Map/". An earlier version of this docstring credited `sub_4411A7` with the whole thing --
+    it is only a `std::string` ctor (`strlen` + `sub_43712C`), so the attribution was wrong in
+    a way that sounded authoritative.
+
+    `CData::sub_674590 == 0` at `CA.exe.c:225096` does `break` out of the entry loop, which
+    would truncate the list and shift every later mapId. That path is latent, not live: all 319
+    entries open and pass their CData CRC. This function does *not* reproduce the break -- it
+    filters and continues -- so a single corrupt entry would desynchronise its mapIds from the
+    client's. See docs/資產層_逆向工程記錄.md §2.5b / §3.3.
     """
     maps: List[Dict[str, object]] = []
     for arc in archives:
