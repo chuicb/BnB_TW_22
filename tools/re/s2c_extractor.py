@@ -53,6 +53,23 @@ BROADCAST_TAIL = {
     0x5C279C: 'Broadcast_UserMarket',
 }
 
+_THUNK_CACHE = {}
+
+
+def _is_pure_thunk(fa):
+    """True when `fa`'s whole body is a prologue plus `jmp <imm>` (no calls, no returns)."""
+    if fa in _THUNK_CACHE:
+        return _THUNK_CACHE[fa]
+    ok = False
+    if fa in funcs:
+        insns, end = disasm_func(fa)
+        body = [i for i in insns if i.address < min(end, fa + 24)]
+        if body and body[-1].mnemonic == 'jmp' and body[-1].operands[0].type == X86_OP_IMM:
+            ok = not any(i.mnemonic in ('call', 'ret') for i in body)
+    _THUNK_CACHE[fa] = ok
+    return ok
+
+
 class RCtx:
     def __init__(self, cls, proto, op):
         self.cls = cls
@@ -337,8 +354,18 @@ def trace_recv(cls, proto, op, fa, entry_pc):
                             break
                         if t in STAGE_ONPACKET and t != fa:
                             pass
-                        elif depth < 6 and t in funcs and (not (fa <= t < fend)):
-                            # tail-call into another function (thunk)
+                        elif depth < 6 and (t in funcs or _is_pure_thunk(fa)) and (not (fa <= t < fend)):
+                            # Tail-call into another function.
+                            #
+                            # The `_is_pure_thunk(fa)` escape hatch exists for one shape: a
+                            # handler whose entire body is `mov/jmp <target>` (sub_4B9E20 is
+                            # `mov ecx,[dword_929D78]; jmp 0x5947D6`). Hex-Rays gave that
+                            # target no marker of its own, so it is in no function table, and
+                            # requiring `t in funcs` made the trace `break` exactly one hop
+                            # before every reader call. S->C 268 is the proof: it recorded 0
+                            # fields while 0x5947D6 reads `u8 count` and then count x u32x3.
+                            # The hatch is deliberately narrower than "follow any unknown
+                            # target" -- that wider form silently re-routed 204/93/188.
                             nst, npc = setup_recv_state(t)
                             nst.regs['ecx'] = st.regs.get('ecx')
                             ab = 8

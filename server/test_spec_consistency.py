@@ -632,6 +632,27 @@ class TestHandAuditedFields(unittest.TestCase):
         self.assertEqual(conds, ["f#1(u8)!=0"],
                          f"S->C 213 str guard should be f#1(u8)!=0, got {conds}")
 
+    def test_jmp_thunks_do_not_hide_a_s2c_reader(self):
+        """S->C 268's reader is a jmp thunk; the extractor used to stop one hop short.
+
+        `sub_4B9E20` is `mov ecx,[dword_929D78]; jmp 0x5947D6`, and 0x5947D6 has no Hex-Rays
+        function marker, so a trace that refused to follow targets outside the function table
+        ended before the reads and reported "0 fields". The source of truth here is the
+        decompiled body: it reads `u8 count` then loops `count` times over `sub_5832DB`, which
+        reads u32 x3 per item. The JSON's hand-audited layout says exactly that -- this test
+        pins the two together so a future extractor change that silently loses the reads shows
+        up as a disagreement instead of a quietly emptier spec.
+        """
+        e = [x for x in self.ops["268"]["s2c"] if x["proto"] == "TCP"][0]
+        fields = [f for v in e["variants"] for f in (v.get("fields") or [])]
+        self.assertTrue(any(f.get("type") == "u8" for f in fields),
+                        f"S->C 268 lost its u8 count: {fields}")
+        self.assertTrue(any("u32*3" in str(f.get("type")) or "x {u32" in str(f.get("detail", ""))
+                            for f in fields),
+                        f"S->C 268 lost its counted u32 triples: {fields}")
+        self.assertIn("sub_5832DB", e.get("desc", "") + json.dumps(e.get("verified_layout") or {}),
+                      "S->C 268 must name the helper that reads the triples")
+
     def test_multivariant_s2c_103_names_the_reader_of_each_variant(self):
         """Op 103 has three distinct readers in three stages; two of them were never traced.
 
