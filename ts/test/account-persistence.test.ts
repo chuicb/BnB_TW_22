@@ -209,6 +209,7 @@ describe('persistent account identity and round rewards', () => {
       expect(store.get('missing')).toBeNull();
       const legacy = store.channelSnapshot('legacy', 0, 'Legacy', 5)!;
       expect(legacy.row.account).toBe('legacy');
+      expect(legacy.row.nick).toBe('Legacy');
       expect(legacy.cash.revision).toBe(0);
       expect(legacy.cash.items.size).toBe(0);
     } finally { other.close(); db.close(); }
@@ -242,8 +243,8 @@ describe('persistent account identity and round rewards', () => {
       const result = store.channelSnapshot('locked', first.uid, 'Session', 2)!;
       expect(tried).toBe(true);
       expect(result.row.uid).toBe(first.uid);
-      expect(result.row.nick).toBe('Session');
-      expect(store.get('locked')?.nick).toBe('Session');
+      expect(result.row.nick).toBe('OtherWriter');
+      expect(store.get('locked')?.nick).toBe('OtherWriter');
     } finally { db.close(); }
   }, 20000);
 
@@ -254,8 +255,10 @@ describe('persistent account identity and round rewards', () => {
       const before = store.ensure('account', 'Original', 1);
       db.run(`CREATE TRIGGER change_identity AFTER UPDATE OF nick ON accounts
         BEGIN UPDATE accounts SET uid = uid + 10 WHERE account = NEW.account; END`);
-      expect(() => store.channelSnapshot('account', before.uid, 'NewNick', 2)).toThrow(/identity changed/);
-      expect(store.get('account')).toEqual(before);
+      for (const ticketUid of [before.uid, 0]) {
+        expect(() => store.channelSnapshot('account', ticketUid, 'NewNick', 2)).toThrow(/identity changed/);
+        expect(store.get('account')).toEqual(before);
+      }
     } finally { db.close(); }
   });
 

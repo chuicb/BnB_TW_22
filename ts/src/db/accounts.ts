@@ -112,8 +112,9 @@ export class AccountStore {
   }
 
   /**
-   * Atomically verify the ticket identity, refresh the profile, and read inventory. A UID of
-   * zero is the legacy simulator path with no login-stage identity; it may create the account.
+   * Atomically verify the ticket identity, preserve the current stored nickname, refresh last
+   * seen and read inventory. UID zero is a legacy simulator path and may create an account using
+   * the ticket nickname; it is not identity verification.
    */
   channelSnapshot(account: string, expectedUid: number, nick: string, now: number): {
     row: AccountRow; cash: { items: Map<number, number>; revision: number };
@@ -122,11 +123,13 @@ export class AccountStore {
       throw new RangeError('invalid channel ticket UID');
     }
     return this.db.transaction(() => {
-      if (expectedUid !== 0 && this.get(account)?.uid !== expectedUid) return null;
-      const row = this.ensureInTransaction(account, nick, now);
+      const existing = this.get(account);
+      if (expectedUid !== 0 && existing?.uid !== expectedUid) return null;
+      // The ticket is only a past snapshot; it is not a request to rename an existing account.
+      const row = this.ensureInTransaction(account, existing?.nick ?? nick, now);
       // An account trigger must not silently change the identity while refreshing it.
       // Throw, rather than return null, so even that trigger's writes are rolled back.
-      if (expectedUid !== 0 && row.uid !== expectedUid) {
+      if (existing !== null && row.uid !== existing.uid) {
         throw new Error('persistent identity changed during channel snapshot');
       }
       return { row, cash: this.cashSnapshot(account) };

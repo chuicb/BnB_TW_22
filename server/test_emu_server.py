@@ -427,6 +427,48 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 await g_z.read_s()
             await g_z.close()
 
+    async def test_transfer_preserves_newer_profile_nickname(self):
+        async with RunningServer() as srv:
+            _, auth = await emu.client_login_and_redirect(HOST, srv.login_port, "nick-transfer", expect_ip=HOST)
+            before_uid = auth["uid"]
+            srv.profile_for("nick-transfer", "NewNickname")
+            g = emu.ProtocolTestClient()
+            await g.connect(HOST, srv.redirect_port)
+            try:
+                g.send(bc.PacketWriter(6, 2).u8(1).string(auth["account"])
+                       .u32(auth["uid"]).u32(auth["v23"]).u8(0).u32(0).u32(0))
+                _, r = await g.expect(16)
+                r.u8(); r.u8(); r.u32(); r.u32(); r.u32(); r.u32(); r.u32(); r.string()
+                roster = [(r.u8(), r.u32(), r.string()) for _ in range(r.u32())]
+                self.assertIn((0, before_uid, "NewNickname"), roster)
+                self.assertEqual(srv.profiles["nick-transfer"].nick, "NewNickname")
+                self.assertEqual(srv.profiles["nick-transfer"].uid, before_uid)
+            finally:
+                await g.close()
+
+    async def test_transfer_rejects_missing_or_replaced_profile_identity(self):
+        async with RunningServer() as srv:
+            for kind in ("replaced", "missing"):
+                account = f"profile-{kind}"
+                _, auth = await emu.client_login_and_redirect(HOST, srv.login_port, account, expect_ip=HOST)
+                old = srv.profiles.pop(account)
+                replacement = srv.profile_for(account, "Replacement") if kind == "replaced" else None
+                if replacement:
+                    self.assertNotEqual(old.uid, replacement.uid)
+                g = emu.ProtocolTestClient()
+                await g.connect(HOST, srv.redirect_port)
+                try:
+                    g.send(bc.PacketWriter(6, 2).u8(1).string(account).u32(auth["uid"])
+                           .u32(auth["v23"]).u8(0).u32(0).u32(0))
+                    with self.assertRaises(RuntimeError):
+                        await g.read_s()
+                    self.assertNotIn((account, auth["uid"]), srv.tickets)
+                    self.assertIs(srv.profiles.get(account), replacement)
+                    if replacement:
+                        self.assertEqual(replacement.nick, "Replacement")
+                finally:
+                    await g.close()
+
     async def test_web_token_without_explicit_account_is_rejected(self):
         async with RunningServer(force_resource_sync=False) as srv:
             c = emu.ProtocolTestClient()
@@ -1787,6 +1829,57 @@ class TestEmuServerWire(unittest.IsolatedAsyncioTestCase):
                 emu.MAX_PROFILES = saved
             for g in clients:
                 await g.close()
+
+    async def test_profile_eviction_preserves_unexpired_transfer_tickets(self):
+        async with RunningServer() as srv:
+            saved = emu.MAX_PROFILES
+            emu.MAX_PROFILES = 1
+            try:
+                _, first = await emu.client_login_and_redirect(HOST, srv.login_port, "pending-a", expect_ip=HOST)
+                # Make the pending profile unambiguously the oldest eviction candidate.
+                srv.profiles["pending-a"].last_seen = -1
+                _, second = await emu.client_login_and_redirect(HOST, srv.login_port, "pending-b", expect_ip=HOST)
+                self.assertEqual(srv.profiles["pending-a"].uid, first["uid"])
+                self.assertEqual(srv.profiles["pending-b"].uid, second["uid"])
+                self.assertGreater(len(srv.profiles), emu.MAX_PROFILES)  # protected identities make a soft cap
+                # Both tickets remain redeemable even while the cap is saturated.
+                g1 = await emu.client_enter_lobby(HOST, srv.redirect_port, first)
+                g2 = await emu.client_enter_lobby(HOST, srv.redirect_port, second)
+                await g1.close(); await g2.close()
+            finally:
+                emu.MAX_PROFILES = saved
+
+    def test_stale_uid_ticket_does_not_pin_replacement_profile(self):
+        srv = emu.BnBServer(udp_port=None)
+        saved = emu.MAX_PROFILES
+        emu.MAX_PROFILES = 1
+        try:
+            old = srv.profile_for("a-replaced")
+            srv.profiles.pop(old.account)
+            replacement = srv.profile_for(old.account)
+            self.assertNotEqual(replacement.uid, old.uid)
+            replacement.last_seen = -1
+            srv.tickets[(old.account, old.uid)] = {"ts": time.monotonic()}
+            srv.profile_for("z-recent")
+            self.assertNotIn("a-replaced", srv.profiles)
+            self.assertIn("z-recent", srv.profiles)
+        finally:
+            emu.MAX_PROFILES = saved
+
+    def test_expired_ticket_does_not_pin_a_cached_profile(self):
+        srv = emu.BnBServer(udp_port=None)
+        saved = emu.MAX_PROFILES
+        emu.MAX_PROFILES = 1
+        try:
+            old = srv.profile_for("a-expired")
+            old.last_seen = -1
+            srv.tickets[(old.account, old.uid)] = {"ts": time.monotonic() - srv.ticket_ttl - 1}
+            srv.profile_for("z-recent")
+            self.assertNotIn("a-expired", srv.profiles)
+            self.assertIn("z-recent", srv.profiles)
+            self.assertNotIn((old.account, old.uid), srv.tickets)
+        finally:
+            emu.MAX_PROFILES = saved
 
     async def test_mid_round_disconnects_reap_rooms_sessions_and_pending_timers(self):
         """Long-run stability: a hard drop (transport.abort, like kill -9) of every player in a

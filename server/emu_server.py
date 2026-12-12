@@ -1278,33 +1278,42 @@ class BnBServer:
             return str(ent["name"])
         return self.channel_name if (world, channel) == (1, 0) else f"World{world}-Ch{channel}"
 
-    def _evict_profiles(self) -> None:
-        """Bound the profile cache. Evict least-recently-seen OFFLINE accounts first: an
-        account with a live session keeps its row (uid/wins/lucci must survive the round)."""
+    def _evict_profiles(self, protected: Optional[str] = None) -> None:
+        """Soft cap: retain live identities, unexpired transfer identities, and an in-flight login."""
         if len(self.profiles) <= MAX_PROFILES:
             return
-        online = {sess.accounts[0] for sess in self.active_sessions
-                  if sess.logged_in and sess.accounts}
+        self._prune_tickets()
+        retained = {sess.accounts[0] for sess in self.active_sessions
+                    if sess.logged_in and sess.accounts}
+        # Only an identity-matching ticket protects a profile; stale tickets cannot pin a
+        # replacement with the same name. Expired tickets were removed above.
+        retained.update(account for (account, uid) in self.tickets
+                        if account in self.profiles and self.profiles[account].uid == uid)
+        if protected is not None:
+            retained.add(protected)
         excess = len(self.profiles) - MAX_PROFILES
         # Trim in batches so eviction is amortised: evicting exactly one row per insert would
         # make every login O(n log n) on a large cache.
         target = max(excess, MAX_PROFILES // 10)
         candidates = heapq.nsmallest(
             target, ((p.last_seen, acct) for acct, p in self.profiles.items()
-                     if acct not in online))
+                     if acct not in retained))
         for _ts, acct in candidates:
             self.profiles.pop(acct, None)
         if len(self.profiles) > MAX_PROFILES:
-            LOG.warning("profile cache still over cap (%d > %d): every account is online",
+            LOG.warning("profile cache still over cap (%d > %d): retained active or pending identities",
                         len(self.profiles), MAX_PROFILES)
 
-    def profile_for(self, account: str, nick: Optional[str] = None) -> UserProfile:
+    def profile_for(self, account: str, nick: Optional[str] = None, *,
+                    protect_new: bool = False) -> UserProfile:
         prof = self.profiles.get(account)
         if prof is None:
             prof = UserProfile(account=account, uid=self.alloc_uid(),
-                               nick=nick or account)
+                               nick=nick or account, last_seen=time.monotonic())
             self.profiles[account] = prof
-            self._evict_profiles()
+            # A login has not acquired its ticket or logged-in session yet, so protect its
+            # new identity explicitly until send_login_success has established both.
+            self._evict_profiles(account if protect_new else None)
         elif nick and prof.nick != nick:
             prof.nick = nick
         prof.last_seen = time.monotonic()
@@ -1711,7 +1720,7 @@ class BnBServer:
             return
         sess.accounts[0] = primary
         n_acct = len(sess.accounts)
-        prof = self.profile_for(primary)
+        prof = self.profile_for(primary, protect_new=True)
         sess.profile = prof
         sess.uid = prof.uid
         sess.nick = prof.nick
@@ -1805,9 +1814,17 @@ class BnBServer:
                 sess.closed = True
                 sess.writer.close()
                 return
+            # A ticket is only a snapshot, not permission to recreate or rename a profile.
+            # No await occurs between this lookup and session assignment.
+            prof = self.profiles.get(primary[0])
+            if prof is None or prof.uid != primary[1]:
+                LOG.warning("[%s] op6 Channel_TransferAuth rejected: profile identity changed", sess.peer)
+                sess.closed = True
+                sess.writer.close()
+                return
             LOG.info("[%s] op6 Channel_TransferAuth acct=%r uid=%d flag=%d ticket=MATCH",
                      sess.peer, primary[0], primary[1], flag)
-            prof = self.profile_for(ticket["accounts"][0], ticket["nick"])
+            prof.last_seen = time.monotonic()
             sess.profile = prof
             sess.uid = prof.uid
             sess.nick = prof.nick
