@@ -17,6 +17,7 @@
  * `session.phase`, not on the opcode alone.
  */
 import { PacketReader, PacketWriter } from '../wire/packet.ts';
+import { PacketCodecError } from '../wire/errors.ts';
 import { encodeChannelList } from '../wire/channel-list.ts';
 import { replyStageB, sendStageA } from './handshake.ts';
 import { handleRegistration, isRegistrationOp } from './registration.ts';
@@ -58,6 +59,8 @@ export interface LoginConfig {
    * path happens to create it first -- the dialog reports success and then login fails.
    */
   readonly ensureAccount?: (account: string) => void;
+  /** Resolve the same persistent identity the channel will load; not an authentication check. */
+  readonly resolveIdentity?: (account: string) => { uid: number; nick: string };
   /**
    * Live count of logged-in, connected sessions in `(world, channel)`.
    *
@@ -66,6 +69,8 @@ export interface LoginConfig {
    * Omitted means "not tracked"; the roster's static `population` is used unchanged.
    */
   readonly populationOf?: (world: number, channel: number) => number;
+  /** Unexpired in-flight redirects, excluding the same account/uid (replacement). */
+  readonly reservationsOf?: (world: number, channel: number, account: string, uid: number) => number;
 }
 
 export interface ChannelEntry {
@@ -157,12 +162,19 @@ export class LoginDispatcher implements Dispatcher {
       case 31: {
         // Account list: two encstrings (account + secret) per slot.
         const count = r.u8();
-        for (let i = 0; i < Math.min(count, 2); i++) {
-          const account = decodeEncstring(r, 0x11223344);
+        if (count < 1 || count > 2) throw new PacketCodecError(`invalid account count ${count}`);
+        const accounts: string[] = [];
+        for (let i = 0; i < count; i++) {
+          const account = decodeEncstring(r, 0x11223344).trim().slice(0, 32);
           const secret = decodeEncstring(r, 0x44332211);
-          session.account = account.trim().slice(0, 32);
-          this.log(`[${session.peer}] C->S 31 account=${JSON.stringify(session.account)} secret_len=${secret.length}`);
+          accounts.push(account);
+          this.log(`[${session.peer}] C->S 31 account=${JSON.stringify(account)} secret_len=${secret.length}`);
         }
+        // Client sub_5D893D sends entries in original order; the first is the primary.
+        // Do not carry an earlier S->C 4 UID across a change of identity.
+        if (session.account !== accounts[0]) { session.uid = 0; session.nick = ''; }
+        session.account = accounts[0]!;
+        session.loginAccountCount = count;
         return;
       }
 
@@ -226,7 +238,7 @@ export class LoginDispatcher implements Dispatcher {
       case 9: {
         // Gated on the phase, exactly as `emu_server.py:1568` (`if op == 9 and
         // sess.phase == "select_channel"`). Accepting it at any time lets a client ask for the
-        // resource table before it has authenticated.
+        // resource table before the Stage B exchange; this phase is NOT proof of authentication.
         if (session.phase !== 'select_channel') {
           this.log(`[${session.peer}] C->S 9 ignored: phase=${session.phase}, not select_channel`);
           return;
@@ -300,7 +312,10 @@ export class LoginDispatcher implements Dispatcher {
         const live = entry === undefined
           ? 0
           : this.populationFor(world, channel, entry.capacity, entry.population);
-        const ok = entry !== undefined && live < entry.capacity;
+        // Reservations prevent two simultaneous redirects both consuming the last slot.
+        // This is a simulator admission policy, not a recovered retail-server rule.
+        const reserved = this.cfg.reservationsOf?.(world, channel, session.account, session.uid) ?? 0;
+        const ok = entry !== undefined && live + reserved < entry.capacity;
         // code 1 = success; anything outside REDIRECT_ERROR_CODES is treated as a success
         // code by the client, so the redirect fields must be appended only when it is one.
         const code = ok ? 1 : 0;
@@ -337,7 +352,28 @@ export class LoginDispatcher implements Dispatcher {
     // S->C 4 `Login_Result` (sub_566E08). The layout is fixed by spec L3582-3587; this used to
     // write `u8(1)` here -- code 1 is *wrong password*, so a web-auth fallback login told the
     // client its credentials were rejected and then never finished the handshake.
-    session.uid = session.uid || 1001;
+    // sub_5D85A0 only sends web-auth for one local player. A one-record success after a
+    // two-account C->S 31 violates sub_566E08's count check; do not pretend it succeeded.
+    if (session.loginAccountCount !== 1) {
+      this.log(`[${session.peer}] web auth refused for ${session.loginAccountCount} local accounts`);
+      session.send(new PacketWriter(4, S2C_MODE).u8(1));
+      return;
+    }
+    if (this.cfg.resolveIdentity === undefined) {
+      this.log(`[${session.peer}] login identity provider missing`);
+      session.send(new PacketWriter(4, S2C_MODE).u8(1));
+      return;
+    }
+    let identity: { uid: number; nick: string };
+    try {
+      identity = this.cfg.resolveIdentity(session.account);
+    } catch (err) {
+      this.log(`[${session.peer}] login identity unavailable: ${String(err)}`);
+      session.send(new PacketWriter(4, S2C_MODE).u8(1));
+      return;
+    }
+    session.uid = identity.uid;
+    session.nick = identity.nick;
     const w = new PacketWriter(4, S2C_MODE);
     w.u8(0); // success
     w.u16(1); // loginKeyOrVer

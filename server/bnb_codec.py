@@ -312,7 +312,7 @@ def smartstream_decode_inner(buf: bytes, max_raw_len: int = MAX_SMARTSTREAM_RAW_
             raw = d.decompress(body[5:], raw_len + 1)
         except zlib.error as exc:
             raise PacketCodecError(f"COSmartStream zlib error: {exc}") from exc
-        if d.unconsumed_tail or not d.eof or len(raw) != raw_len:
+        if d.unconsumed_tail or d.unused_data or not d.eof or len(raw) != raw_len:
             raise PacketCodecError("COSmartStream rawLen mismatch or trailing compressed data")
         return raw, 5 + blen
     raise PacketCodecError(f"Unknown COSmartStream flag {flag}")

@@ -416,6 +416,16 @@ class TestStringsSmartStreamUdp(unittest.TestCase):
         self.assertEqual(r.smartstream(), blob)
         self.assertEqual(r.remaining, 0)
 
+    def test_smartstream_rejects_bytes_after_zlib_stream_inside_body(self):
+        import struct
+        import zlib
+        payload = b'A' * 4096
+        compressed = zlib.compress(payload) + b'\x00\x01\x02'
+        body = b'\x01' + struct.pack('<I', len(payload)) + compressed
+        inner = b'\x18' + struct.pack('<I', len(body)) + body
+        with self.assertRaises(bc.PacketCodecError):
+            bc.smartstream_decode_inner(inner)
+
     def test_malformed_smartstream_and_oversized_frame_guards(self):
         import struct
         import zlib

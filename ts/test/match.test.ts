@@ -2498,7 +2498,8 @@ describe('thrown bomb over the wire', () => {
 describe('the C->S 9 reply compares the client hash against the real version', () => {
   test('a client whose hash matches the served payload is told there is no update', async () => {
     const channels = [{ name: 'a'.repeat(32), world: 1, capacity: 20 }];
-    const payload = encodeChannelList([{ ...channels[0]!, population: 0 }]);
+    // loginToChannel redeems C->S 6 before this query, so the live roster includes itself.
+    const payload = encodeChannelList([{ ...channels[0]!, population: 1 }]);
     server = new BnbServer({
       host: '127.0.0.1', loginPort: 0, channelPort: 0, redirectIp: '127.0.0.1',
       defaultMapId: 0, defaultMapName: 'Village00', assetRoot: ROOT,

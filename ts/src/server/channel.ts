@@ -260,14 +260,14 @@ export class ChannelDispatcher implements Dispatcher {
    * Count of authenticated, connected sessions in `(world, channel)`.
    *
    * The reference computes exactly this before each channel-list rebuild and clamps it to the
-   * channel's capacity (emu_server.py:1205-1215). `lobbyReady` is the gateway's equivalent of
-   * `logged_in`: a session that has not passed C->S 6 has not chosen a world/channel yet and
-   * would otherwise be counted against channel 0 of world 1.
+   * channel's capacity (emu_server.py:1224-1237). Phase leaves channel_auth only after C->S 6
+   * redeems a ticket. `lobbyReady` controls lobby-list visibility and is false immediately after
+   * auth and after room leave, so it is not a proxy for logged-in occupancy.
    */
   populationOf(world: number, channel: number): number {
     let n = 0;
     for (const s of this.sessions) {
-      if (!s.closed && s.lobbyReady && s.world === world && s.channel === channel) n += 1;
+      if (!s.closed && s.phase !== 'channel_auth' && s.world === world && s.channel === channel) n += 1;
     }
     return n;
   }
@@ -408,7 +408,20 @@ export class ChannelDispatcher implements Dispatcher {
     // One-shot: remove before doing anything else so a replay cannot succeed.
     this.cfg.tickets.delete(key);
 
+    // A nonzero UID came from S->C 4. Do not silently replace it with a new row if an
+    // operator deleted/recreated the account while the transfer was in flight. UID 0 is the
+    // legacy no-S->C-4 simulator path and has no persistent identity to compare yet.
+    if (ticket.uid !== 0 && this.store.get(ticket.account)?.uid !== ticket.uid) {
+      this.log(`[${session.peer}] C->S 6 rejected: persistent identity changed during transfer`);
+      session.close();
+      return;
+    }
     const row = this.store.ensure(ticket.account, ticket.nick, Date.now());
+    if (ticket.uid !== 0 && row.uid !== ticket.uid) {
+      this.log(`[${session.peer}] C->S 6 rejected: persistent identity changed during transfer`);
+      session.close();
+      return;
+    }
     session.uid = row.uid;
     session.account = row.account;
     session.nick = row.nick;

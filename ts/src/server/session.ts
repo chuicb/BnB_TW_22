@@ -165,6 +165,8 @@ export class Session {
 
   uid = 0;
   account = '';
+  /** Number of local accounts in the most recent C->S 31; web auth is one-player only. */
+  loginAccountCount = 1;
   nick = '';
   /** A deferred S->C 182 is owed to this session (see GameChannels.flushLoadRequests). */
   loadRequestPending = false;

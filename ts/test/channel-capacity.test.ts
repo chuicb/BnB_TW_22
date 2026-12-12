@@ -43,7 +43,7 @@ async function make(capacity: number): Promise<{ loginPort: number; channelPort:
 
 /**
  * Full login, select `(world, channel)`, and -- when admitted -- actually connect to the channel
- * server and become lobby-ready, because that is what puts the session in the live population.
+ * server and become lobby-ready. Occupancy begins at ticket redemption, not lobby readiness.
  * Returns S->C 7's code.
  */
 async function join(ports: { loginPort: number; channelPort: number }, nick: string): Promise<{ code: number; cli: Client | null }> {
@@ -63,8 +63,7 @@ async function join(ports: { loginPort: number; channelPort: number }, nick: str
   await ch.next(0, true);
   ch.send(new PacketWriter(6, 2).u8(1).string(nick).u32(0).u32(1).u8(0).u32(0).u32(0));
   await ch.until(16);
-  // C->S 64 marks the session lobby-ready, which is the reference's `logged_in` -- without it the
-  // session is not counted and the gate would never have anything to refuse.
+  // C->S 64/80 marks the session lobby-ready for display; authentication already counted it.
   ch.send(new PacketWriter(64, 2).u16(0));
   ch.send(new PacketWriter(80, 2).u16(0));
   await ch.until(78);
@@ -112,3 +111,37 @@ async function joinOtherWorld(ports: { loginPort: number }, nick: string): Promi
   const { pkt } = await c.until(7);
   return new PacketReader(pkt.payload, 3).u8();
 }
+
+test('channel population counts a redeemed ticket before lobby-ready', async () => {
+  const ports = await make(1);
+  const login = await stageAandB(ports.loginPort); clients.push(login);
+  sendAccountName(login, 'notReady');
+  login.send(new PacketWriter(5, 2).u8(2).u32(0));
+  expect(new PacketReader((await login.until(7)).pkt.payload, 3).u8()).toBe(1);
+  const channel = await Client.connect(ports.channelPort); clients.push(channel);
+  await channel.next(0, true);
+  channel.send(new PacketWriter(6, 2).u8(1).string('notReady').u32(0).u32(1).u8(0).u32(0).u32(0));
+  await channel.until(16);
+  // Do not send C->S 64/80: the connection is nevertheless authenticated and occupies a slot.
+  const second = await stageAandB(ports.loginPort); clients.push(second);
+  sendAccountName(second, 'second');
+  second.send(new PacketWriter(5, 2).u8(2).u32(0));
+  expect(new PacketReader((await second.until(7)).pkt.payload, 3).u8()).toBe(0);
+});
+
+test('an outstanding redirect reserves the last capacity slot until redemption or expiry', async () => {
+  const ports = await make(1);
+  const a = await stageAandB(ports.loginPort); clients.push(a);
+  sendAccountName(a, 'resA');
+  a.send(new PacketWriter(5, 2).u8(2).u32(0));
+  expect(new PacketReader((await a.until(7)).pkt.payload, 3).u8()).toBe(1);
+  // The first client deliberately does not connect to the channel yet.
+  const b = await stageAandB(ports.loginPort); clients.push(b);
+  sendAccountName(b, 'resB');
+  b.send(new PacketWriter(5, 2).u8(2).u32(0));
+  expect(new PacketReader((await b.until(7)).pkt.payload, 3).u8()).toBe(0);
+  const tickets = (servers.at(-1)! as unknown as { tickets: Map<string, { issuedAt: number }> }).tickets;
+  for (const ticket of tickets.values()) ticket.issuedAt = Date.now() - 61000;
+  b.send(new PacketWriter(5, 2).u8(2).u32(0));
+  expect(new PacketReader(await b.nthOpcode(7, 1), 3).u8()).toBe(1);
+});

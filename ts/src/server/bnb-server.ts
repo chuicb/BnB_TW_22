@@ -9,7 +9,7 @@
  */
 import { AccountStore, LUCCI_MULTIPLIER_NORMAL } from '../db/accounts.ts';
 import { openDatabase } from '../db/schema.ts';
-import { ChannelDispatcher } from './channel.ts';
+import { ChannelDispatcher, TICKET_TTL_SEC } from './channel.ts';
 import type { Ticket } from './channel.ts';
 import { LoginDispatcher } from './login.ts';
 import type { StageBResources } from './handshake.ts';
@@ -282,12 +282,26 @@ export class BnbServer {
       // reference does before every channel-list rebuild (emu_server.py:1205-1215). The static
       // `population: 0` above is only the fallback when the dispatcher is not reachable.
       populationOf: (world, channel) => this.channelDispatcher.populationOf(world, channel),
+      reservationsOf: (world, channel, account, uid) => {
+        const currentKey = ChannelDispatcher.ticketKey(account, uid);
+        const now = Date.now();
+        let count = 0;
+        for (const [key, ticket] of this.tickets) {
+          if (key !== currentKey && ticket.world === world && ticket.channel === channel &&
+              now - ticket.issuedAt <= TICKET_TTL_SEC * 1000) count++;
+        }
+        return count;
+      },
       log: this.log,
       // Registration reserves the row so the id keeps one uid from the moment it is created.
       ensureAccount: (account) => {
-        this.accounts.ensure(account, account, Math.floor(Date.now() / 1000));
+        this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
       },
-      // Issuing a ticket is the login server's only durable side effect.
+      resolveIdentity: (account) => {
+        const existing = this.accounts.get(account);
+        return this.accounts.ensure(account, existing?.nick ?? account, Date.now());
+      },
+      // The transfer ticket identifies the same row returned in S->C 4.
       issueTicket: (account, uid, nick, world, channel) => {
         this.tickets.set(ChannelDispatcher.ticketKey(account, uid), {
           account,
@@ -412,7 +426,7 @@ export class BnbServer {
       // hook the login dispatcher gets, for the same reason: without it the dialog reports
       // success and the first login of that account then fails.
       ensureAccount: (account) => {
-        this.accounts.ensure(account, account, Math.floor(Date.now() / 1000));
+        this.accounts.ensure(account, this.accounts.get(account)?.nick ?? account, Date.now());
       },
     });
 

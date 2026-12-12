@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   lucci         INTEGER NOT NULL DEFAULT 500,
   wins          INTEGER NOT NULL DEFAULT 0,
   losses        INTEGER NOT NULL DEFAULT 0,
-  -- Monotonic ms of last login; drives LRU eviction, never gameplay.
+  -- Unix epoch ms of last login; drives LRU ordering, never gameplay.
   last_seen     INTEGER NOT NULL DEFAULT 0,
   created_at    INTEGER NOT NULL DEFAULT (unixepoch()),
   CHECK (grade >= 1), CHECK (exp >= 0), CHECK (lucci >= 0),

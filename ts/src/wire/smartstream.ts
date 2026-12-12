@@ -26,8 +26,8 @@ const MAGIC = 0x18;
 
 /**
  * Bun.deflateSync emits *raw* deflate; CA.exe's sub_6985C0 stores a zlib stream
- * (0x78 header + Adler-32 trailer), matching Python's zlib.compress(level=9). These two
- * helpers add and strip that wrapper. Compressed bytes can differ between implementations.
+ * (0x78 header + Adler-32 trailer), matching Python's zlib.compress(level=9). This helper
+ * adds the wrapper; decoding uses bounded Node-compatible zlib. Compressed bytes can differ.
  */
 function zlibWrap(rawDeflate: Uint8Array, source: Uint8Array): Uint8Array {
   const out = new Uint8Array(rawDeflate.length + 6);
