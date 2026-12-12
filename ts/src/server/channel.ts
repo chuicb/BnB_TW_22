@@ -425,6 +425,8 @@ export class ChannelDispatcher implements Dispatcher {
     session.uid = row.uid;
     session.account = row.account;
     session.nick = row.nick;
+    const cash = this.store.cashSnapshot(ticket.account);
+    session.cashInventoryRevision = cash.revision;
     session.profile = {
       nick: row.nick,
       grade: row.grade,
@@ -435,7 +437,7 @@ export class ChannelDispatcher implements Dispatcher {
       // database handle -- can mirror it into the loadout. Loading it anywhere later would be
       // too late: `makeLoadout` builds an empty `cashItems` map, and the spend path only ever
       // *decrements* what is already there.
-      cashItems: this.store.cashItems(ticket.account),
+      cashItems: cash.items,
     };
     session.world = ticket.world;
     session.channel = ticket.channel;

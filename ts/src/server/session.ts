@@ -164,6 +164,8 @@ export class Session {
   }
 
   uid = 0;
+  /** Revision of the account-wide cash inventory snapshot held by this session. */
+  cashInventoryRevision = 0;
   account = '';
   /** Number of local accounts in the most recent C->S 31; web auth is one-player only. */
   loginAccountCount = 1;

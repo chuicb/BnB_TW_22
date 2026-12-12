@@ -1203,6 +1203,7 @@ describe('C->S 120 dart / C->S 142 scatter over the wire', () => {
     // All three inventory copies must agree: the production spend verifies the persisted count.
     server!.accountStore.setCashItem(chiefSession.account, TYPE_ID_REMOTE_BOMB, 1);
     chiefSession.profile.cashItems.set(TYPE_ID_REMOTE_BOMB, 1);
+    chiefSession.cashInventoryRevision = server!.accountStore.cashSnapshot(chiefSession.account).revision;
     cp.loadout.cashItems.set(TYPE_ID_REMOTE_BOMB, 1);
     // The base carries px/py and act 0 *moves* the sender there (setPosition), so a placeholder
     // (40, 40) teleports the chief off `spot` and the following placement fails adjacency -- which

@@ -230,30 +230,49 @@ export class AccountStore {
     );
   }
 
-  /**
-   * Apply a spend only if the durable account identity and the cached count still agree.
-   * Every mutation is one SQLite statement, so two connections with the same snapshot cannot
-   * both spend it. This compares counts, not revisions: an ABA change can still go unnoticed.
-   */
-  compareAndSetCashItem(account: string, uid: number, typeId: number, expected: number, next: number): boolean {
-    if (!Number.isSafeInteger(expected) || !Number.isSafeInteger(next) || expected < 0 || next < 0 || next > expected) {
+  /** One SQLite statement reads the inventory and its account-wide revision consistently. */
+  cashSnapshot(account: string): { items: Map<number, number>; revision: number } {
+    const rows = this.db.query<{ type_id: number | null; count: number | null; revision: number }, [string]>(
+      `SELECT c.type_id, c.count, coalesce(v.revision, 0) AS revision FROM accounts a
+       LEFT JOIN cash_inventory_revisions v ON v.account = a.account
+       LEFT JOIN cash_items c ON c.account = a.account WHERE a.account = ? ORDER BY c.type_id`,
+    ).all(account);
+    if (rows.length === 0) throw new Error('cash inventory account missing');
+    const items = new Map<number, number>();
+    for (const row of rows) if (row.type_id !== null && row.count !== null) items.set(row.type_id, row.count);
+    return { items, revision: rows[0]!.revision };
+  }
+
+  /** Compare identity, count and account-wide revision under the same write transaction. */
+  compareAndSetCashItem(
+    account: string, uid: number, typeId: number, expected: number, next: number, expectedRevision: number,
+  ): number | null {
+    if (!Number.isSafeInteger(expected) || !Number.isSafeInteger(next) || expected < 0 || next < 0 || next > expected ||
+        !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       throw new RangeError('invalid cash inventory transition');
     }
-    if (expected === 0) {
-      // No row represents zero. No update is needed for a previously-deducted report, but
-      // both the identity and the absence of stock still have to match.
-      return this.db.query<{ ok: number }, [string, number, number]>(
-        `SELECT 1 AS ok FROM accounts a WHERE a.account = ? AND a.uid = ?
-         AND NOT EXISTS (SELECT 1 FROM cash_items c WHERE c.account = a.account AND c.type_id = ?)`,
-      ).get(account, uid, typeId) !== null;
-    }
-    const identity = 'EXISTS (SELECT 1 FROM accounts a WHERE a.account = cash_items.account AND a.uid = ?)';
-    const result = next === 0
-      ? this.db.run(`DELETE FROM cash_items WHERE account = ? AND type_id = ? AND count = ? AND ${identity}`,
-        [account, typeId, expected, uid])
-      : this.db.run(`UPDATE cash_items SET count = ? WHERE account = ? AND type_id = ? AND count = ? AND ${identity}`,
-        [next, account, typeId, expected, uid]);
-    return result.changes === 1;
+    return this.db.transaction(() => {
+      const row = this.db.query<{ uid: number; count: number; revision: number }, [number, string]>(
+        `SELECT a.uid, coalesce(c.count, 0) AS count, coalesce(v.revision, 0) AS revision
+         FROM accounts a LEFT JOIN cash_inventory_revisions v ON v.account = a.account
+         LEFT JOIN cash_items c ON c.account = a.account AND c.type_id = ? WHERE a.account = ?`,
+      ).get(typeId, account);
+      if (row === null || row.uid !== uid || row.count !== expected || row.revision !== expectedRevision) return null;
+      if (expected > 0) {
+        if (next === 0) this.db.run('DELETE FROM cash_items WHERE account = ? AND type_id = ?', [account, typeId]);
+        else this.db.run('UPDATE cash_items SET count = ? WHERE account = ? AND type_id = ?', [next, account, typeId]);
+        const after = this.db.query<{ revision: number }, [string]>(
+          'SELECT revision FROM cash_inventory_revisions WHERE account = ?',
+        ).get(account);
+        // If a required trigger was removed or broken, abort rather than commit an untracked
+        // spend. This does not detect a trigger that was tampered with and later restored.
+        if (after === null || !Number.isSafeInteger(after.revision) || after.revision <= expectedRevision) {
+          throw new Error('cash inventory revision failed to advance');
+        }
+        return after.revision;
+      }
+      return row.revision;
+    }).immediate();
   }
 
   /** Cash item inventory, loaded into the session profile at login. */

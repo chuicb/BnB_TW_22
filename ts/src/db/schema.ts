@@ -42,6 +42,34 @@ CREATE TABLE IF NOT EXISTS cash_items (
   CHECK (count > 0)
 );`;
 
+/** Monotonic per-account inventory revision; preserved even when the last item is deleted. */
+const CASH_REVISIONS = `
+CREATE TABLE IF NOT EXISTS cash_inventory_revisions (
+  account TEXT PRIMARY KEY REFERENCES accounts(account) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision BETWEEN 1 AND 9007199254740991)
+);`;
+
+/** Track ordinary SQL writes too, including delete/reinsert and updates from other connections. */
+const CASH_REVISION_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS cash_inventory_insert AFTER INSERT ON cash_items BEGIN
+  INSERT INTO cash_inventory_revisions(account, revision)
+  SELECT NEW.account, 1 WHERE EXISTS (SELECT 1 FROM accounts WHERE account = NEW.account)
+  ON CONFLICT(account) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS cash_inventory_delete AFTER DELETE ON cash_items BEGIN
+  INSERT INTO cash_inventory_revisions(account, revision)
+  SELECT OLD.account, 1 WHERE EXISTS (SELECT 1 FROM accounts WHERE account = OLD.account)
+  ON CONFLICT(account) DO UPDATE SET revision = revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS cash_inventory_update AFTER UPDATE ON cash_items BEGIN
+  INSERT INTO cash_inventory_revisions(account, revision)
+  SELECT OLD.account, 1 WHERE OLD.account != NEW.account AND EXISTS (SELECT 1 FROM accounts WHERE account = OLD.account)
+  ON CONFLICT(account) DO UPDATE SET revision = revision + 1;
+  INSERT INTO cash_inventory_revisions(account, revision)
+  SELECT NEW.account, 1 WHERE EXISTS (SELECT 1 FROM accounts WHERE account = NEW.account)
+  ON CONFLICT(account) DO UPDATE SET revision = revision + 1;
+END;`;
+
 /**
  * Rooms live in memory while the server runs.
  *
@@ -112,10 +140,12 @@ CREATE INDEX IF NOT EXISTS idx_round_log_room ON round_log(room_id);
 export const SCHEMA_STATEMENTS: readonly string[] = [
   ACCOUNTS,
   CASH_ITEMS,
+  CASH_REVISIONS,
   ROOMS,
   ROUND_LOG,
   SEQUENCES,
   INDEXES,
+  CASH_REVISION_TRIGGERS,
 ];
 
 /**

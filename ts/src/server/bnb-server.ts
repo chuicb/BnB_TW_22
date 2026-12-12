@@ -537,9 +537,11 @@ export class BnbServer {
           // The alive list is passed in because by the time this runs the round is being torn down.
           saveCashItem: (session, typeId, previous, count) => {
             if (session.account === '') return;
-            if (!this.accounts.compareAndSetCashItem(session.account, session.uid, typeId, previous, count)) {
-              throw new Error('cash inventory or account identity changed; reconnect to refresh');
-            }
+            const revision = this.accounts.compareAndSetCashItem(
+              session.account, session.uid, typeId, previous, count, session.cashInventoryRevision,
+            );
+            if (revision === null) throw new Error('cash inventory or account identity changed; reconnect to refresh');
+            session.cashInventoryRevision = revision;
           },
           recordRoundResult: (room, round, winner) => {
             const alive = new Set(round.aliveSlots());

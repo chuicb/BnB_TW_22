@@ -1116,6 +1116,51 @@ describe('the cap follows the map chosen on the start button', () => {
  * stock, and the ride autofill lookup that also reads this map never triggers.
  */
 describe('cash items reach the round and survive a spend', () => {
+  test('login loads an atomic inventory revision and sequential spends advance it', async () => {
+    const ports = await start();
+    server!.accountStore.ensure('e2e0', 'e2e0', Date.now());
+    server!.accountStore.setCashItem('e2e0', TYPE_ID_DART, 3);
+    const initial = server!.accountStore.cashSnapshot('e2e0');
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const session = room.members.get(0)!.session;
+    const loadout = server!.games!.roundOf(room)!.players.get(0)!.loadout;
+    expect(session.cashInventoryRevision).toBe(initial.revision);
+    expect(loadout.cashItems.get(TYPE_ID_DART)).toBe(3);
+    const spend = () => chief.send(new PacketWriter(113, 2)
+      .u8(0).u16(80).u16(80).u8(0).u8(TYPE_ID_DART).u8(1));
+    spend(); await guest.until(144, 3000);
+    expect(session.cashInventoryRevision).toBe(initial.revision + 1);
+    expect(session.profile.cashItems.get(TYPE_ID_DART)).toBe(2);
+    spend(); await guest.until(144, 3000);
+    expect(session.cashInventoryRevision).toBe(initial.revision + 2);
+    expect(session.profile.cashItems.get(TYPE_ID_DART)).toBe(1);
+    expect(server!.accountStore.cashSnapshot('e2e0').items.get(TYPE_ID_DART)).toBe(1);
+  }, 20000);
+
+  test('ABA inventory changes invalidate a round snapshot even if the count returns', async () => {
+    const ports = await start();
+    const { chief, guest } = await startRound(ports);
+    const room = server!.channelDispatcher.lobby.all()[0]!;
+    const session = room.members.get(0)!.session;
+    const round = server!.games!.roundOf(room)!;
+    const loadout = round.players.get(0)!.loadout;
+    server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 3);
+    session.profile.cashItems.set(TYPE_ID_DART, 3);
+    session.cashInventoryRevision = server!.accountStore.cashSnapshot(session.account).revision;
+    loadout.cashItems.set(TYPE_ID_DART, 3);
+    loadout.activeType = TYPE_ID_DART;
+    loadout.activeCount = 2;
+    // Change the stored value away and back; a count-only compare cannot detect this.
+    server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 1);
+    server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 3);
+    chief.send(new PacketWriter(113, 2).u8(0).u16(80).u16(80).u8(1).u8(TYPE_ID_DART).u8(1));
+    expect(await guest.until(144, 700).then(() => true, () => false)).toBe(false);
+    expect(server!.accountStore.cashItems(session.account).get(TYPE_ID_DART)).toBe(3);
+    expect([loadout.activeCount, loadout.cashItems.get(TYPE_ID_DART)]).toEqual([2, 3]);
+    expect(round.hasCredit(0, USE_ACTION_DART, Date.now())).toBe(false);
+  }, 20000);
+
   test('a stale cash snapshot cannot overwrite another database update', async () => {
     let notifyConflict!: () => void;
     const conflict = new Promise<void>(resolve => { notifyConflict = resolve; });
@@ -1127,6 +1172,7 @@ describe('cash items reach the round and survive a spend', () => {
     const loadout = round.players.get(0)!.loadout;
     server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 3);
     session.profile.cashItems.set(TYPE_ID_DART, 3);
+    session.cashInventoryRevision = server!.accountStore.cashSnapshot(session.account).revision;
     loadout.cashItems.set(TYPE_ID_DART, 3);
     loadout.activeType = TYPE_ID_DART;
     loadout.activeCount = 2;
@@ -1141,8 +1187,9 @@ describe('cash items reach the round and survive a spend', () => {
     expect(session.profile.cashItems.get(TYPE_ID_DART)).toBe(3);
     expect(round.hasCredit(0, USE_ACTION_DART, Date.now())).toBe(false);
 
-    // Positive control: when the snapshot matches again, the exact same action is accepted.
+    // Positive control: explicitly refresh the fixture's revision. Production needs reconnect.
     server!.accountStore.setCashItem(session.account, TYPE_ID_DART, 3);
+    session.cashInventoryRevision = server!.accountStore.cashSnapshot(session.account).revision;
     spend();
     await guest.until(144, 3000);
     expect(server!.accountStore.cashItems(session.account).get(TYPE_ID_DART)).toBe(2);
@@ -1161,6 +1208,7 @@ describe('cash items reach the round and survive a spend', () => {
     const loadout = round.players.get(0)!.loadout;
     server!.database.run('INSERT INTO cash_items (account, type_id, count) VALUES (?, ?, ?)', [session.account, 91, 3]);
     session.profile.cashItems.set(91, 3);
+    session.cashInventoryRevision = server!.accountStore.cashSnapshot(session.account).revision;
     loadout.cashItems.set(91, 3);
     loadout.activeType = 91;
     loadout.activeCount = 2;
@@ -1196,6 +1244,7 @@ describe('cash items reach the round and survive a spend', () => {
     );
     const session = room.members.get(0)!.session;
     session.profile.cashItems.set(91, 3);
+    session.cashInventoryRevision = server!.accountStore.cashSnapshot(session.account).revision;
 
     ready(guest, 1);
     ready(chief, 0);
