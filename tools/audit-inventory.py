@@ -87,7 +87,7 @@ def section_oracle_attrs() -> list[str]:
     resolved = {
         # same concept, different name
         "active_sessions": "TcpServer/ChannelDispatcher `sessions` Set",
-        "channel_payload": "LobbyResource.payload for op 1 in ChannelConfig.resources",
+        "channel_payload": "LoginDispatcher.channelPayload(), shared with ChannelConfig.channelPayload",
         "load_request_delay": "LOAD_REQUEST_DELAY_MS",
         "load_timeout": "LOAD_TIMEOUT_MS",
         "need_prepare_sync": "ChannelDispatcher.prepareSync Map",

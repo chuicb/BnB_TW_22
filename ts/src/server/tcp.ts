@@ -92,6 +92,7 @@ export class TcpServer {
       socket: {
         open: (socket) => this.open(socket),
         data: (socket, chunk) => this.data(socket, chunk),
+        drain: (socket) => this.drain(socket),
         close: (socket) => this.close(socket),
         error: (socket, err) => {
           this.log(`[${socket.data.peer}] socket error: ${String(err)}`);
@@ -113,7 +114,7 @@ export class TcpServer {
    * Checked after a batch rather than per packet: a single reply is normally far below the
    * watermark, so checking every frame would just add a comparison to the hot path.
    */
-  private applyBackpressure(session: Session): void {
+  private applyBackpressure(session: Session, socket: Socket<Session>): void {
     // A paused peer is not making progress, so the backlog can only grow. Past the abort mark
     // there is no recovery worth attempting: closing frees the memory now and the client can
     // reconnect, whereas buffering further risks taking the whole process down.
@@ -125,11 +126,15 @@ export class TcpServer {
       return;
     }
     if (session.readPaused) {
-      if (session.writeBacklogBytes <= WRITE_LOW_WATER_BYTES) session.readPaused = false;
+      if (session.writeBacklogBytes <= WRITE_LOW_WATER_BYTES) {
+        session.readPaused = false;
+        socket.resume();
+      }
       return;
     }
     if (session.writeBacklogBytes > WRITE_HIGH_WATER_BYTES) {
       session.readPaused = true;
+      socket.pause();
       this.log(
         `[${session.peer}] read paused: ${session.writeBacklogBytes}B backed up (high water ${WRITE_HIGH_WATER_BYTES}B)`,
       );
@@ -180,10 +185,8 @@ export class TcpServer {
   private data(socket: Socket<Session>, chunk: Uint8Array): void {
     const session = socket.data;
     if (session.closed) return;
-    // Reads stay paused until the backlog drains, so anything still in flight is dropped rather
-    // than expanded into more output. The peer re-sends nothing (TCP), so this is only reached
-    // for bytes already queued in the socket when the pause took effect.
-    if (session.readPaused) return;
+    // Process any already-delivered data even if pause was requested: dropping bytes would
+    // corrupt framing and cipher counters. socket.pause() stops future reads instead.
     let frames: IterableIterator<import('../wire/frame.ts').DecodedPacket>;
     try {
       frames = session.ingest(chunk);
@@ -205,10 +208,21 @@ export class TcpServer {
           this.packetFailed(session, pkt.opcode, err);
         }
       }
-      this.applyBackpressure(session);
+      this.applyBackpressure(session, socket);
     } catch (err) {
       this.fatal(session, err);
     }
+  }
+
+  private drain(socket: Socket<Session>): void {
+    const session = socket.data;
+    if (session === undefined || session.closed) return;
+    if (!session.drain()) {
+      this.log(`[${session.peer}] closing: TCP backlog drain failed`);
+      session.close();
+      return;
+    }
+    this.applyBackpressure(session, socket);
   }
 
   /** One bad packet: log and continue. The stream is still in sync. */

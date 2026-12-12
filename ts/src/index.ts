@@ -212,6 +212,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
  */
 export function toServerConfig(o: CliOptions, extra: { assetRoot?: string; log?: (m: string) => void } = {}): BnbServerConfig {
   const redirectIp = o.redirectIp ?? o.loginIp;
+  if (!isIpv4(o.loginIp)) throw new Error(`--login-ip must be an IPv4 literal, got ${JSON.stringify(o.loginIp)}`);
   // The relay address reaches the client inside S->C 7 and S->C 135 as a 4-byte field
   // (`inet_aton` / `ipToNetworkU32`), so an IPv6 literal cannot be represented at all -- it used
   // to surface as a thrown `invalid IPv4 address` in the middle of round start, after some
@@ -255,7 +256,10 @@ export function toServerConfig(o: CliOptions, extra: { assetRoot?: string; log?:
     // command line disables the timer rather than scheduling in the past.
     fuseFallbackMs: Math.max(0, o.fuseFallback) * 1000,
     bubbleBackstopMs: Math.max(0, o.bubbleTimeout) * 1000,
-    ...(extra.assetRoot === undefined ? {} : { assetRoot: extra.assetRoot }),
+    ...(extra.assetRoot === undefined ? {} : {
+      assetRoot: extra.assetRoot,
+      stageBBootstrap: { assetRoot: extra.assetRoot, loginIp: o.loginIp },
+    }),
     ...(extra.log === undefined ? {} : { log: extra.log }),
   };
 }

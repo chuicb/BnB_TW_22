@@ -17,6 +17,7 @@
 import { XOR_U32 } from './constants.ts';
 import { usesScalarXor } from './primitives.ts';
 import { PacketCodecError } from './errors.ts';
+import * as zlib from 'node:zlib';
 
 /** 16 MiB decompressed cap -- the zip-bomb guard the reference uses. */
 export const MAX_SMARTSTREAM_RAW_BYTES = 16 << 20;
@@ -26,7 +27,7 @@ const MAGIC = 0x18;
 /**
  * Bun.deflateSync emits *raw* deflate; CA.exe's sub_6985C0 stores a zlib stream
  * (0x78 header + Adler-32 trailer), matching Python's zlib.compress(level=9). These two
- * helpers add and strip that wrapper so the bytes are identical to the Python oracle.
+ * helpers add and strip that wrapper. Compressed bytes can differ between implementations.
  */
 function zlibWrap(rawDeflate: Uint8Array, source: Uint8Array): Uint8Array {
   const out = new Uint8Array(rawDeflate.length + 6);
@@ -42,14 +43,15 @@ function zlibWrap(rawDeflate: Uint8Array, source: Uint8Array): Uint8Array {
   return out;
 }
 
-function zlibUnwrap(stream: Uint8Array): Uint8Array {
-  if (stream.length < 6) throw new PacketCodecError('zlib stream too short');
-  const cmf = stream[0]!;
-  const flg = stream[1]!;
-  if ((cmf & 0x0f) !== 8 || ((cmf << 8) | flg) % 31 !== 0) {
-    throw new PacketCodecError('bad zlib header');
-  }
-  return Bun.inflateSync(new Uint8Array(stream.subarray(2, stream.length - 4)));
+function zlibUnwrap(stream: Uint8Array, rawLen: number): Uint8Array {
+  // Use a bounded zlib decoder: stripping the wrapper and inflating raw deflate ignored the
+  // Adler trailer, accepted garbage after the stream and allocated before enforcing rawLen.
+  // Bun supports Node's info option at runtime; its bundled typings omit that overload.
+  const result = zlib.inflateSync(stream, { maxOutputLength: Math.max(1, rawLen), info: true }) as unknown as {
+    buffer: Uint8Array; engine: { bytesWritten: number };
+  };
+  if (result.engine.bytesWritten !== stream.length) throw new PacketCodecError('trailing zlib data');
+  return new Uint8Array(result.buffer);
 }
 
 function u32le(b: Uint8Array, off: number): number {
@@ -126,7 +128,7 @@ export function smartstreamDecodeInner(
     }
     let raw: Uint8Array;
     try {
-      raw = zlibUnwrap(new Uint8Array(body.subarray(5)));
+      raw = zlibUnwrap(new Uint8Array(body.subarray(5)), rawLen);
     } catch (exc) {
       throw new PacketCodecError(`COSmartStream zlib error: ${String(exc)}`);
     }

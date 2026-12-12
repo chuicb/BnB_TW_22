@@ -265,7 +265,7 @@ export class Session {
    *
    * The sink returns how many bytes it accepted; a sink that transmits everything can simply
    * return the array length. Returning fewer is treated as backpressure and the remainder is
-   * retried on the next write.
+   * retried on the next write or socket drain event.
    */
   attachSink(sink: (bytes: Uint8Array) => number | void): void {
     this.sink = sink;
@@ -275,11 +275,17 @@ export class Session {
   write(bytes: Uint8Array): boolean {
     if (this.closed || this.sink === null) return false;
     try {
-      this.flushBacklog();
+      if (!this.flushBacklog()) { this.close(); return false; }
       // An earlier frame is still partly unwritten, so this one has to queue behind it. Writing
       // now would put the newer bytes on the wire ahead of the older tail and the peer would
       // resume mid-frame.
       if (this.writeBacklog.length > 0) {
+        if (this.writeBacklog.length + bytes.length > WRITE_ABORT_BYTES) {
+          this.lastWriteError = 'socket backlog exceeds limit';
+          this.writeFailures += 1;
+          this.close();
+          return false;
+        }
         this.appendBacklog(bytes);
         return true;
       }
@@ -289,15 +295,35 @@ export class Session {
       if (took < 0) {
         this.lastWriteError = 'socket closed';
         this.writeFailures += 1;
+        this.close();
         return false;
       }
-      if (took < bytes.length) this.writeBacklog = bytes.slice(took);
+      if (took < bytes.length) {
+        if (bytes.length - took > WRITE_ABORT_BYTES) {
+          this.lastWriteError = 'socket backlog exceeds limit';
+          this.writeFailures += 1;
+          this.close();
+          return false;
+        }
+        this.writeBacklog = bytes.slice(took);
+      }
       return true;
     } catch (err) {
-      // A write failure is not necessarily fatal: the frame is already built and encrypted,
-      // so a sink that rejects one write (backpressure, a half-closed peer) says nothing about
-      // the integrity of the cipher stream. Closing the session here used to make a single
-      // failed broadcast silently kill every later packet to that client.
+      // An exception does not establish how many bytes the peer received. A built frame has
+      // already advanced cipher state, so later packets cannot safely continue on this socket.
+      this.lastWriteError = err instanceof Error ? err.message : String(err);
+      this.writeFailures += 1;
+      this.close();
+      return false;
+    }
+  }
+
+  /** Retry a queued tail when Bun signals writable, even if no later packet is sent. */
+  drain(): boolean {
+    if (this.closed || this.sink === null) return false;
+    try {
+      return this.flushBacklog();
+    } catch (err) {
       this.lastWriteError = err instanceof Error ? err.message : String(err);
       this.writeFailures += 1;
       return false;
@@ -310,18 +336,19 @@ export class Session {
    * Called at the head of every `write` so ordering is preserved: whatever the sink refused last
    * time is offered again before the new frame rather than after it.
    */
-  private flushBacklog(): void {
-    if (this.writeBacklog.length === 0 || this.sink === null) return;
+  private flushBacklog(): boolean {
+    if (this.writeBacklog.length === 0 || this.sink === null) return true;
     const pending = this.writeBacklog;
     const accepted = this.sink(pending);
     const took = accepted === undefined ? pending.length : accepted;
     if (took < 0) {
       this.lastWriteError = 'socket closed';
       this.writeFailures += 1;
-      return;
+      return false;
     }
     // `slice`, not `subarray`: the source may be a large frame buffer that must not be pinned.
     this.writeBacklog = took >= pending.length ? new Uint8Array(0) : pending.slice(took);
+    return true;
   }
 
   /** Queue bytes behind an existing backlog, preserving order. */
@@ -335,6 +362,7 @@ export class Session {
 
   /** Send one packet built by `writer`, honouring its own mode. */
   send(writer: PacketWriter, gap = 0): boolean {
+    if (this.closed || this.sink === null) return false;
     return this.write(writer.build(this.crypto, gap));
   }
 
@@ -367,6 +395,7 @@ export class Session {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.writeBacklog = new Uint8Array(0);
     try {
       this.socket?.end();
     } catch {

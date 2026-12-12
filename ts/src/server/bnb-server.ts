@@ -13,6 +13,7 @@ import { ChannelDispatcher } from './channel.ts';
 import type { Ticket } from './channel.ts';
 import { LoginDispatcher } from './login.ts';
 import type { StageBResources } from './handshake.ts';
+import { DefaultStageBResources } from './stage-b-resources.ts';
 import { DEFAULT_TCP_BIND_HOST, TcpServer } from './tcp.ts';
 import { sendStageA } from './handshake.ts';
 import { ipToNetworkU32, ipToWireU32 } from '../protocol/ip.ts';
@@ -161,6 +162,8 @@ export interface BnbServerConfig {
   /** Directory holding Fx.idd / Fx.idx. Omitted disables match starts (rooms stay in prepare). */
   readonly assetRoot?: string;
   readonly resources?: StageBResources;
+  /** Opt in to disk-backed Stage B and a synthetic single-server multisvr. */
+  readonly stageBBootstrap?: { readonly assetRoot: string; readonly loginIp: string };
   readonly forceResourceSync?: boolean;
   readonly log?: (msg: string) => void;
 }
@@ -230,6 +233,7 @@ export class BnbServer {
   readonly channelDispatcher: ChannelDispatcher;
   private readonly log: (msg: string) => void;
   private readonly loginDispatcher: LoginDispatcher;
+  private readonly stageBBootstrap: DefaultStageBResources | null;
   readonly udp: UdpRelayHost | null;
   readonly assets: GameAssets | null;
   readonly games: GameChannels | null;
@@ -255,11 +259,16 @@ export class BnbServer {
         throw new RangeError(`channel capacity must be in 0..255, got ${ch.capacity}`);
       }
     }
+    if (cfg.resources !== undefined && cfg.stageBBootstrap !== undefined) {
+      throw new Error('resources and stageBBootstrap are mutually exclusive');
+    }
+    this.stageBBootstrap = cfg.stageBBootstrap === undefined ? null
+      : new DefaultStageBResources(cfg.stageBBootstrap.assetRoot, cfg.stageBBootstrap.loginIp, this.log);
     this.db = openDatabase(cfg.databasePaths ?? ':memory:');
     this.accounts = new AccountStore(this.db);
     const hostname = cfg.host ?? DEFAULT_TCP_BIND_HOST;
     // Stage B resources are distinct from the dynamically generated channel2 roster.
-    const resources = cfg.resources ?? { payloads: new Map(), versions: new Map() };
+    const resources = cfg.resources ?? this.stageBBootstrap ?? { payloads: new Map(), versions: new Map() };
 
     this.loginDispatcher = new LoginDispatcher({
       resources,
@@ -598,6 +607,7 @@ export class BnbServer {
       // live from `this.udp.port` (the `relay` dependency), so it tracks this too.
       this.loginDispatcher.setRedirectPort(this.channel.port);
       this.login.start();
+      this.stageBBootstrap?.setLoginPort(this.login.port);
     } catch (err) {
       // Undo whatever did bind. `stop()` is idempotent on every part (`TcpServer` null-checks
       // its listener, `UdpRelayHost.stop` null-checks its socket), so this is safe from any

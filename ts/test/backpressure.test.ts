@@ -6,10 +6,11 @@
  * the cipher counters before it is written, so a dropped tail does not merely lose one packet --
  * the peer decrypts every later frame against the wrong offset and the connection is useless.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, spyOn } from 'bun:test';
 import {
   Session,
   WRITE_HIGH_WATER_BYTES,
+  WRITE_ABORT_BYTES,
   WRITE_LOW_WATER_BYTES,
 } from '../src/server/session.ts';
 import { PacketWriter } from '../src/wire/packet.ts';
@@ -103,5 +104,74 @@ describe('backpressure watermarks', () => {
     s.send(new PacketWriter(78, 2).u16(0));
     expect(bytes).toBeGreaterThan(0);
     expect(bytes).toBeLessThan(WRITE_HIGH_WATER_BYTES / 1000);
+  });
+});
+
+describe('TCP drain and read backpressure', () => {
+  test('the Bun listener actually registers the drain callback', async () => {
+    const { TcpServer } = await import('../src/server/tcp.ts');
+    let options: { socket: { drain?: (s: unknown) => void } } | undefined;
+    const spy = spyOn(Bun, 'listen').mockImplementation(((opts: typeof options) => {
+      options = opts;
+      return { port: 12345, stop() {} };
+    }) as never);
+    const tcp = new TcpServer({ port: 0, role: 'login', dispatcher: { dispatch() {} } });
+    try {
+      tcp.start();
+      expect(typeof options?.socket.drain).toBe('function');
+      const session = new Session('login', 'peer');
+      let ready = false; const out: number[] = [];
+      session.attachSink((b) => { if (!ready) return 0; out.push(...b); return b.length; });
+      session.write(Uint8Array.of(5, 6)); ready = true;
+      options!.socket.drain!({ data: session, pause() {}, resume() {} });
+      expect(out).toEqual([5, 6]);
+    } finally { tcp.stop(); spy.mockRestore(); }
+  });
+
+  test('broadcast writes cannot grow the application backlog past its limit', () => {
+    const s = new Session('channel', 'slow reader');
+    s.attachSink(() => 0);
+    expect(s.write(new Uint8Array(WRITE_ABORT_BYTES))).toBe(true);
+    expect(s.write(Uint8Array.of(1))).toBe(false);
+    expect(s.closed).toBe(true);
+    expect(s.writeBacklogBytes).toBe(0);
+    expect(s.lastWriteError).toContain('backlog exceeds limit');
+  });
+
+  test('drain retries the last partial write even when no more frames are sent', async () => {
+    const { TcpServer } = await import('../src/server/tcp.ts');
+    const s = new Session('login', 'peer');
+    let ready = false;
+    const output: number[] = [];
+    s.attachSink((b) => { if (!ready) return 0; output.push(...b); return b.length; });
+    const fake = { data: s, pause() {}, resume() {} };
+    const tcp = new TcpServer({ port: 0, role: 'login', dispatcher: { dispatch() {} } });
+    s.write(Uint8Array.of(1, 2, 3));
+    expect(s.writeBacklogBytes).toBe(3);
+    ready = true;
+    (tcp as unknown as { drain(s: unknown): void }).drain(fake);
+    expect(output).toEqual([1, 2, 3]);
+    expect(s.writeBacklogBytes).toBe(0);
+  });
+
+  test('pausing uses the actual socket, and in-flight bytes are not discarded', async () => {
+    const { TcpServer } = await import('../src/server/tcp.ts');
+    const s = new Session('login', 'peer');
+    let ready = false; let pauses = 0; let resumes = 0; let dispatched = 0;
+    s.attachSink((b) => ready ? b.length : 0);
+    // Isolate the TCP flow-control state machine from framing, which has separate tests.
+    s.ingest = function* () { yield { opcode: 42, payload: new Uint8Array(0) } as never; };
+    const fake = { data: s, pause() { pauses++; }, resume() { resumes++; } };
+    const tcp = new TcpServer({ port: 0, role: 'login', dispatcher: { dispatch() { dispatched++; } } });
+    const internal = tcp as unknown as { applyBackpressure(s: Session, socket: unknown): void; data(socket: unknown, chunk: Uint8Array): void; drain(socket: unknown): void };
+    s.write(new Uint8Array(WRITE_HIGH_WATER_BYTES + 1));
+    internal.applyBackpressure(s, fake);
+    expect(s.readPaused).toBe(true); expect(pauses).toBe(1);
+    internal.data(fake, Uint8Array.of(1)); // a callback already in flight when pause occurred
+    expect(dispatched).toBe(1);
+    ready = true;
+    internal.drain(fake);
+    expect(s.readPaused).toBe(false); expect(resumes).toBe(1);
+    expect(s.writeBacklogBytes).toBe(0);
   });
 });
