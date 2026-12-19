@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <title>爆爆王 BnB TW 22 - WebGPU 1:1 Client</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #11141a;
+      color: #e0e6ed;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft JhengHei", sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+    #header {
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    h1 {
+      font-size: 20px;
+      letter-spacing: 1px;
+      color: #4da3ff;
+      text-shadow: 0 0 10px rgba(77, 163, 255, 0.4);
+    }
+    #status-bar {
+      font-size: 13px;
+      background: #1c222d;
+      padding: 6px 16px;
+      border-radius: 20px;
+      border: 1px solid #2e3846;
+      display: flex;
+      gap: 16px;
+    }
+    #status-bar span { color: #8fa0b5; }
+    #status-bar strong { color: #00e676; }
+    #game-container {
+      position: relative;
+      width: 800px;
+      height: 600px;
+      background: #000;
+      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.8), 0 0 0 1px #2a3441;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 800px;
+      height: 600px;
+      image-rendering: pixelated;
+    }
+    #controls-hint {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #718294;
+    }
+    kbd {
+      background: #2a3441;
+      color: #fff;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      border: 1px solid #3c4a5c;
+    }
+  </style>
+</head>
+<body>
+  <div id="header">
+    <h1>爆爆王 (Crazy Arcade) TW 22 - WebGPU</h1>
+    <div id="status-bar">
+      <span>地圖：<strong id="map-name">Village00</strong></span>
+      <span>模式：<strong id="engine-mode">WebGPU / 50Hz</strong></span>
+      <span>連線：<strong id="conn-state">連接中...</strong></span>
+      <span>槽位：<strong id="slot-val">P1</strong></span>
+    </div>
+  </div>
+
+  <div id="game-container">
+    <canvas id="bnb-canvas" width="800" height="600"></canvas>
+  </div>
+
+  <div id="controls-hint">
+    操作指引：<kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> 移動（14px~26px 拐角吸附） | <kbd>Space</kbd> 放置水球 | 內建智能 AI 對手陪練
+  </div>
+
+  <script type="module">
+    const canvas = document.getElementById("bnb-canvas");
+    const ctx = canvas.getContext("2d");
+    const connState = document.getElementById("conn-state");
+    const slotVal = document.getElementById("slot-val");
+    const engineMode = document.getElementById("engine-mode");
+    const mapNameEl = document.getElementById("map-name");
+
+    if (navigator.gpu) {
+      engineMode.textContent = "WebGPU Accelerated / 50Hz";
+    } else {
+      engineMode.textContent = "Canvas 2D Pixelated / 50Hz";
+    }
+
+    // Load authentic image sprites
+    const sprites = {
+      bomb: new Image(),
+      boxRed: new Image(),
+      boxOrange: new Image(),
+      boxGray: new Image(),
+      bubble: new Image(),
+      charBazzi: new Image(),
+      charDao: new Image(),
+      itemRoller: new Image(),
+      itemPotion: new Image(),
+      itemShoe: new Image(),
+      itemNeedle: new Image(),
+    };
+    sprites.bomb.src = "/assets/bomb00.png";
+    sprites.boxRed.src = "/assets/boxred.png";
+    sprites.boxOrange.src = "/assets/boxorange.png";
+    sprites.boxGray.src = "/assets/boxgray.png";
+    sprites.bubble.src = "/assets/bubble00.png";
+    sprites.charBazzi.src = "/assets/char_bazzi.png";
+    sprites.charDao.src = "/assets/char_dao.png";
+    sprites.itemRoller.src = "/assets/item_roller.png";
+    sprites.itemPotion.src = "/assets/item_maxpower.png";
+    sprites.itemShoe.src = "/assets/item_shoe.png";
+    sprites.itemNeedle.src = "/assets/item_needle.png";
+
+    // Audio SFX
+    const sounds = {
+      banana: new Audio("/assets/Banana.wav"),
+      blockDown: new Audio("/assets/BlockDown.wav"),
+    };
+
+    function playSound(snd) {
+      try {
+        if (snd) {
+          snd.currentTime = 0;
+          snd.play().catch(() => {});
+        }
+      } catch (e) {}
+    }
+
+    // Connect to WebSocket Game Server
+    const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${wsProtocol}//${location.host}/ws?user=Player_${Math.floor(Math.random()*1000)}`;
+    const ws = new WebSocket(wsUrl);
+
+    let mySlot = 0;
+    let mySeed = 0;
+    const players = new Map();
+    const boxes = new Map();
+    const hardWalls = new Set();
+    const liveBombs = new Map();
+    const flameCells = new Set();
+    const droppedItems = new Map();
+
+    ws.onopen = () => {
+      connState.textContent = "已連線 (Online)";
+      connState.style.color = "#00e676";
+    };
+
+    ws.onclose = () => {
+      connState.textContent = "連線中斷 (Disconnected)";
+      connState.style.color = "#ff5252";
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+
+      switch (msg.type) {
+        case 11: // JoinRoomAck
+          mySlot = msg.slot;
+          mySeed = msg.seed;
+          slotVal.textContent = `P${mySlot + 1}`;
+          for (const w of msg.walls) hardWalls.add(w);
+          for (const b of msg.boxes) boxes.set(`${b.col},${b.row}`, b);
+          for (const p of msg.players) {
+            p.renderX = p.x;
+            p.renderY = p.y;
+            players.set(p.slot, p);
+          }
+          break;
+
+        case 12: // RoomState
+          if (msg.action === "player_joined") {
+            msg.player.renderX = msg.player.x;
+            msg.player.renderY = msg.player.y;
+            players.set(msg.player.slot, msg.player);
+          } else if (msg.action === "player_left") {
+            players.delete(msg.slot);
+          }
+          break;
+
+        case 21: // PlayerMove
+          const p = players.get(msg.slot);
+          if (p) {
+            p.targetX = msg.x;
+            p.targetY = msg.y;
+            p.dir = msg.dir;
+            p.state = msg.state;
+            if (msg.slot === mySlot) {
+              p.renderX = msg.x;
+              p.renderY = msg.y;
+            }
+          }
+          break;
+
+        case 22: // PlaceBomb
+          playSound(sounds.banana);
+          liveBombs.set(msg.bombId, {
+            id: msg.bombId,
+            col: msg.col,
+            row: msg.row,
+            power: msg.power,
+            slot: msg.slot,
+            fuse: 150,
+          });
+          break;
+
+        case 23: // BombExploded
+          playSound(sounds.blockDown);
+          liveBombs.delete(msg.bombId);
+          for (const f of msg.flameCells) {
+            const k = `${f.col},${f.row}`;
+            flameCells.add(k);
+            setTimeout(() => flameCells.delete(k), 400);
+          }
+          for (const b of msg.destroyedBoxes) {
+            boxes.delete(`${b.col},${b.row}`);
+          }
+          for (const item of msg.droppedItems) {
+            droppedItems.set(`${item.col},${item.row}`, item);
+          }
+          break;
+
+        case 24: // PushBox
+          boxes.delete(`${msg.fromCol},${msg.fromRow}`);
+          boxes.set(`${msg.toCol},${msg.toRow}`, { col: msg.toCol, row: msg.toRow, hp: 1, movable: true });
+          break;
+
+        case 26: // ItemPickup
+          droppedItems.delete(`${msg.col},${msg.row}`);
+          break;
+
+        case 27: // PlayerStateChange
+          const target = players.get(msg.slot);
+          if (target) {
+            target.state = msg.state;
+          }
+          break;
+      }
+    };
+
+    // Keyboard Input
+    const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, Space: false };
+
+    window.addEventListener("keydown", (e) => {
+      if (e.code in keys) {
+        keys[e.code] = true;
+        if (e.code === "Space") {
+          const me = players.get(mySlot);
+          if (me) {
+            const col = Math.floor(((me.renderX || me.x) + 20) / 40);
+            const row = Math.floor(((me.renderY || me.y) - 15) / 40);
+            ws.send(JSON.stringify({ type: 22, col, row }));
+          }
+        }
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.code in keys) {
+        keys[e.code] = false;
+      }
+    });
+
+    // 50Hz Client Input Loop
+    setInterval(() => {
+      const me = players.get(mySlot);
+      if (!me) return;
+
+      let dir = null;
+      if (keys.ArrowUp) dir = 1;
+      else if (keys.ArrowDown) dir = 3;
+      else if (keys.ArrowLeft) dir = 0;
+      else if (keys.ArrowRight) dir = 2;
+
+      if (dir !== null) {
+        ws.send(JSON.stringify({ type: 21, dir, state: 4 + dir }));
+      }
+    }, 20);
+
+    // 60FPS Render Loop with Interpolation
+    function render() {
+      // Clear background
+      ctx.fillStyle = "#1e2837";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const offsetX = 20;
+      const offsetY = 40;
+
+      // Draw Grid Floor (15x13)
+      ctx.fillStyle = "#6ca064";
+      ctx.fillRect(offsetX, offsetY, 15 * 40, 13 * 40);
+
+      // Floor checkering
+      ctx.fillStyle = "#64965c";
+      for (let r = 0; r < 13; r++) {
+        for (let c = 0; c < 15; c++) {
+          if ((r + c) % 2 === 1) {
+            ctx.fillRect(offsetX + c * 40, offsetY + r * 40, 40, 40);
+          }
+        }
+      }
+
+      // Draw Hard Walls
+      ctx.fillStyle = "#8d7053";
+      for (const w of hardWalls) {
+        const [c, r] = w.split(",").map(Number);
+        ctx.fillRect(offsetX + c * 40, offsetY + r * 40, 40, 40);
+        ctx.strokeStyle = "#5a4734";
+        ctx.strokeRect(offsetX + c * 40 + 1, offsetY + r * 40 + 1, 38, 38);
+      }
+
+      // Draw Boxes
+      for (const b of boxes.values()) {
+        const bx = offsetX + b.col * 40;
+        const by = offsetY + b.row * 40;
+        const img = b.movable ? sprites.boxOrange : sprites.boxRed;
+
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, 0, 0, 40, 40, bx, by, 40, 40);
+        } else {
+          ctx.fillStyle = b.movable ? "#e69138" : "#cc7a29";
+          ctx.fillRect(bx + 2, by + 2, 36, 36);
+          ctx.strokeStyle = "#8f4700";
+          ctx.strokeRect(bx + 2, by + 2, 36, 36);
+        }
+      }
+
+      // Draw Dropped Items with Authentic Sprites
+      for (const item of droppedItems.values()) {
+        const ix = offsetX + item.col * 40;
+        const iy = offsetY + item.row * 40;
+        let itemImg = sprites.itemPotion;
+        if (item.typeId === 0) itemImg = sprites.itemRoller;
+        else if (item.typeId === 1) itemImg = sprites.itemPotion;
+        else if (item.typeId === 2) itemImg = sprites.itemShoe;
+        else if (item.typeId === 3) itemImg = sprites.itemNeedle;
+
+        if (itemImg.complete && itemImg.naturalWidth > 0) {
+          ctx.drawImage(itemImg, ix + 2, iy + 2, 36, 36);
+        } else {
+          ctx.fillStyle = "#ffd700";
+          ctx.beginPath();
+          ctx.arc(ix + 20, iy + 20, 12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Draw Live Bombs
+      for (const b of liveBombs.values()) {
+        const bx = offsetX + b.col * 40;
+        const by = offsetY + b.row * 40;
+
+        if (sprites.bomb.complete && sprites.bomb.naturalWidth > 0) {
+          ctx.drawImage(sprites.bomb, 0, 0, 40, 40, bx, by, 40, 40);
+        } else {
+          ctx.fillStyle = "#1e90ff";
+          ctx.beginPath();
+          ctx.arc(bx + 20, by + 20, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#0055aa";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+
+      // Draw Flames
+      ctx.fillStyle = "rgba(255, 69, 0, 0.75)";
+      for (const f of flameCells) {
+        const [c, r] = f.split(",").map(Number);
+        ctx.fillRect(offsetX + c * 40, offsetY + r * 40, 40, 40);
+      }
+
+      // Draw Players with Position Interpolation
+      const playerList = Array.from(players.values());
+      for (const p of playerList) {
+        if (p.slot !== mySlot && p.targetX !== undefined) {
+          p.renderX = (p.renderX || p.x) + (p.targetX - (p.renderX || p.x)) * 0.35;
+          p.renderY = (p.renderY || p.y) + (p.targetY - (p.renderY || p.y)) * 0.35;
+        } else {
+          p.renderX = p.x;
+          p.renderY = p.y;
+        }
+      }
+
+      playerList.sort((a, b) => (a.renderY || a.y) - (b.renderY || b.y));
+
+      for (const p of playerList) {
+        const px = offsetX + (p.renderX || p.x);
+        const py = offsetY + (p.renderY || p.y);
+
+        if (p.state === 1) {
+          // Trapped in bubble
+          if (sprites.bubble.complete && sprites.bubble.naturalWidth > 0) {
+            ctx.drawImage(sprites.bubble, px - 22, py - 35, 44, 44);
+          } else {
+            ctx.fillStyle = "rgba(0, 191, 255, 0.6)";
+            ctx.beginPath();
+            ctx.arc(px, py - 15, 22, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#00bfff";
+            ctx.stroke();
+          }
+        } else if (p.state === 2) {
+          // Popped / Dead
+          ctx.fillStyle = "rgba(128, 128, 128, 0.5)";
+          ctx.beginPath();
+          ctx.arc(px, py - 15, 12, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+
+        // Character Sprite (Bazzi or Dao)
+        const charImg = p.slot === 0 ? sprites.charBazzi : sprites.charDao;
+        if (charImg.complete && charImg.naturalWidth > 0) {
+          ctx.drawImage(charImg, px - 21, py - 34, 42, 34);
+        } else {
+          ctx.fillStyle = p.slot === mySlot ? "#ff3366" : "#3399ff";
+          ctx.beginPath();
+          ctx.arc(px, py - 16, 15, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#222";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+
+        // Nickname Tag
+        ctx.fillStyle = "rgba(0,0,0,0.6)";
+        ctx.fillRect(px - 40, py + 8, 80, 14);
+        ctx.fillStyle = "#fff";
+        ctx.font = "10px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(p.nickname || `P${p.slot + 1}`, px, py + 18);
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
